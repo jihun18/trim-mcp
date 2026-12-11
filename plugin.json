@@ -1,0 +1,17 @@
+{
+  "name": "trim-mcp",
+  "version": "1.0.0",
+  "description": "Zero-dependency MCP server & Agent Skill implementing TRIM's research-backed token-saving techniques (LongLLMLingua, Plan-and-Budget, TALE, CONCISON, and log compression).",
+  "author": "jihun18",
+  "license": "MIT",
+  "repository": "https://github.com/jihun18/trim-mcp",
+  "mcpServers": {
+    "trim": {
+      "command": "node",
+      "args": ["./mcp-server.js"]
+    }
+  },
+  "skills": [
+    "./skills/trim-token-saver"
+  ]
+}
