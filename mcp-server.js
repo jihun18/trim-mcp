@@ -59,7 +59,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.5.1',
+  version: '2.6.0',
 };
 
 const DASHBOARD_URI = 'ui://trim/dashboard.html';
@@ -103,6 +103,7 @@ function buildToolsForProfile(profile) {
           },
           startLine: { type: 'number', description: '1-based start line (range mode).' },
           endLine: { type: 'number', description: '1-based end line (range mode).' },
+          page: { type: 'number', description: '1-based physical PDF page number to read directly.' },
           maxChars: {
             type: 'number',
             description: `Max output chars (default ${profile.defaultMaxChars}).`,
@@ -389,6 +390,7 @@ function handleRequest(req) {
           mode: args.mode || 'excerpt',
           startLine: args.startLine,
           endLine: args.endLine,
+          page: args.page,
           allowedRoots: cliAllowedRoots,
         });
         recordTrimStat({
@@ -408,7 +410,10 @@ function handleRequest(req) {
               ? ` · PARTIAL/TRUNCATED (${res.warning})`
               : (res.ocrNeeded ? ` · PARTIAL/OCR NEEDED (${res.warning})` : ` · WARNING (${res.warning})`))
           : (res.truncated ? ' · TRUNCATED' : '');
-        if (res.mode === 'outline') {
+        if (res.mode === 'page') {
+          const meta = `TRIM Page: ${res.file} (${res.format.toUpperCase()}${encTag}) · p.${res.page}/${res.totalPages} · status=${res.pageStatus} · -${res.savedPct}%${cacheTag}${warnTag}`;
+          textResult = formatToolOutput(activeProfile, 'page', meta, res.text);
+        } else if (res.mode === 'outline') {
           const meta = `TRIM Outline: ${res.file} (${res.format.toUpperCase()}${encTag}) · ${res.totalLines} lines · ${res.outlineItems} items · -${res.savedPct}%${cacheTag}${warnTag}`;
           textResult = formatToolOutput(activeProfile, 'outline', meta, res.text);
         } else if (res.mode === 'range') {

@@ -1,6 +1,6 @@
 <div align="center">
   <img src="assets/trim-mcp-logo.svg" width="72" height="72" alt="TRIM Token Saver Logo" />
-  <h1>trim-mcp (v2.5)</h1>
+  <h1>trim-mcp (v2.6)</h1>
   <p><strong>Zero-dependency, zero-friction automatic token saver &amp; interactive MCP App dashboard</strong></p>
   <p>Works out of the box on <strong>Claude Desktop (Free/Pro)</strong>, <strong>Claude Code</strong>, <strong>Antigravity</strong>, <strong>Gemini CLI</strong>, <strong>OpenAI Codex / ChatGPT</strong>, and <strong>Cursor</strong></p>
 </div>
@@ -57,8 +57,8 @@ bash "$HOME/.trim-mcp-src/install.sh" --target auto
 ## MCP Tools, Resources & Prompts
 
 **Model-visible Tools (6):**
-1. **`trim_read_excerpt`** — `path`, `query?`, `mode?` (`excerpt` | `outline` | `range`), `startLine?`, `endLine?`, `maxChars?`
-2. **`trim_search_files`** — `dir`, `query?`, `mode?` (`search` | `tree`), `extensions?`, `maxResults?`, `maxFiles?`, `offset?`, `maxChars?` (reports partial scan & next `offset` when directory exceeds `maxFiles`)
+1. **`trim_read_excerpt`** — `path`, `query?`, `mode?` (`excerpt` | `outline` | `range`), `startLine?`, `endLine?`, `page?` (1-based physical PDF page), `maxChars?`
+2. **`trim_search_files`** — `dir`, `query?`, `mode?` (`search` | `tree`), `extensions?`, `maxResults?`, `maxFiles?`, `offset?`, `maxChars?` (reports PDF physical page citations `p.N`, unverified/OCR-needed pages, and partial scan `offset`)
 3. **`trim_compress_log`** — `text`, `maxLines?` (strips ANSI, folds `node_modules` frames, keeps test summaries, collapses noisy lockfiles/context in `git diff` while keeping all code hunks, and losslessly compacts JSON arrays)
 4. **`trim_budget_check`** — `prompt`, `concise?` (includes 5-min prompt cache advice)
 5. **`trim_checkpoint`** — `action` (`save` | `load` | `list` | `delete`), `id?`, `goal?`, `decisions?`, `files?`, `next?`, `notes?`

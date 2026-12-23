@@ -711,6 +711,11 @@ function loadFileTextCached(filePath, options = {}) {
   let docWarning = null;
   let docOcrNeeded = false;
   let docOcrPages = null;
+  let docPartialPages = null;
+  let docFailedPages = null;
+  let docUnverifiedPages = null;
+  let pages = null;
+  let pageLineRanges = null;
   if (isBinaryDocumentExt(ext)) {
     const parsed = extractDocumentText(buf, name, { maxChars: 2_000_000, pdfEngine: options && options.pdfEngine });
     rawText = parsed && parsed.text ? parsed.text : '';
@@ -719,13 +724,35 @@ function loadFileTextCached(filePath, options = {}) {
     docWarning = (parsed && parsed.warning) || null;
     docOcrNeeded = Boolean(parsed && parsed.ocrNeeded);
     docOcrPages = (parsed && Array.isArray(parsed.ocrPages) && parsed.ocrPages.length > 0) ? parsed.ocrPages : null;
+    docPartialPages = (parsed && Array.isArray(parsed.partialPages) && parsed.partialPages.length > 0) ? parsed.partialPages : null;
+    docFailedPages = (parsed && Array.isArray(parsed.failedPages) && parsed.failedPages.length > 0) ? parsed.failedPages : null;
+    docUnverifiedPages = (parsed && Array.isArray(parsed.unverifiedPages) && parsed.unverifiedPages.length > 0) ? parsed.unverifiedPages : null;
+    pages = (parsed && Array.isArray(parsed.pages) && parsed.pages.length > 0) ? parsed.pages : null;
+    pageLineRanges = (parsed && Array.isArray(parsed.pageLineRanges) && parsed.pageLineRanges.length > 0) ? parsed.pageLineRanges : null;
   } else {
     const decoded = decodeTextBuffer(buf);
     rawText = decoded.text;
     encoding = decoded.encoding;
   }
 
-  const entry = { file: name, path: resolved, ext, format, encoding, rawText, size: stat.size, docTruncated, docWarning, docOcrNeeded, docOcrPages };
+  const entry = {
+    file: name,
+    path: resolved,
+    ext,
+    format,
+    encoding,
+    rawText,
+    size: stat.size,
+    docTruncated,
+    docWarning,
+    docOcrNeeded,
+    docOcrPages,
+    docPartialPages,
+    docFailedPages,
+    docUnverifiedPages,
+    pages,
+    pageLineRanges,
+  };
   fileCache.set(cacheKey, entry);
   if (fileCache.size > FILE_CACHE_MAX) {
     const oldestKey = fileCache.keys().next().value;
@@ -738,9 +765,78 @@ function clearFileCache() {
   fileCache.clear();
 }
 
+function resolveLineToPdfPage(lineNo, pageLineRanges) {
+  if (!Array.isArray(pageLineRanges) || pageLineRanges.length === 0) return null;
+  for (const r of pageLineRanges) {
+    if (r.startLine !== null && r.endLine !== null && lineNo >= r.startLine && lineNo <= r.endLine) {
+      return r.page;
+    }
+  }
+  return null;
+}
+
 function readFileExcerpt(filePath, query = '', maxChars = 4800, options = {}) {
   const loaded = loadFileTextCached(filePath, options);
-  const mode = String(options.mode || 'excerpt').toLowerCase();
+  const hasPageParam = options && options.page !== undefined && options.page !== null && options.page !== '';
+  const mode = hasPageParam ? 'page' : String(options.mode || 'excerpt').toLowerCase();
+
+  if (hasPageParam) {
+    const pageNum = Number(options.page);
+    if (!Number.isInteger(pageNum) || pageNum < 1) {
+      throw new Error(`Invalid page "${options.page}": must be a 1-based physical page integer.`);
+    }
+    if (!Array.isArray(loaded.pages) || loaded.pages.length === 0) {
+      throw new Error(`page option is only supported for PDF files with page metadata: ${loaded.file}`);
+    }
+    if (pageNum > loaded.pages.length) {
+      throw new Error(`Page ${pageNum} out of range (1..${loaded.pages.length}) for ${loaded.file}`);
+    }
+    const rec = loaded.pages[pageNum - 1];
+    const limit = Math.max(200, Math.min(20000, Number(maxChars) || 4800));
+    const rawPageText = rec.text || '';
+    let outText = rawPageText;
+    let charTruncated = false;
+    if (outText.length > limit) {
+      outText = outText.slice(0, limit) + '\n... (page text truncated)';
+      charTruncated = true;
+    } else if (!outText) {
+      if (rec.status === 'empty') outText = '(Empty page)';
+      else if (rec.status === 'ocr-needed') outText = '(Scanned page with no extracted text — OCR or visual inspection needed)';
+      else if (rec.status === 'failed') outText = `(Failed to extract page${rec.reason ? `: ${rec.reason}` : ''})`;
+    }
+    const origLen = loaded.rawText.length || rawPageText.length;
+    const savedPct = origLen > 0 ? Math.max(0, Math.round((1 - outText.length / origLen) * 100)) : 0;
+    const isUnverified = rec.status === 'ocr-needed' || rec.status === 'partial' || rec.status === 'failed';
+    const pageWarning = isUnverified
+      ? (rec.status === 'ocr-needed'
+          ? `pdf-no-text-layer-ocr-needed:pages=${pageNum}`
+          : `pdf-page-${rec.status}:pages=${pageNum}${rec.reason ? ` (${rec.reason})` : ''}`)
+      : null;
+    const out = {
+      file: loaded.file,
+      path: loaded.path,
+      format: loaded.format,
+      encoding: loaded.encoding,
+      mode: 'page',
+      cached: loaded.cached,
+      page: pageNum,
+      totalPages: loaded.pages.length,
+      pageStatus: rec.status,
+      text: outText,
+      sliced: loaded.pages.length > 1 || charTruncated,
+      truncated: Boolean(charTruncated || rec.status === 'partial' || rec.status === 'failed'),
+      originalChars: origLen,
+      outputChars: outText.length,
+      savedPct,
+    };
+    if (rec.reason) out.pageReason = rec.reason;
+    if (pageWarning) out.warning = pageWarning;
+    if (rec.status === 'ocr-needed') {
+      out.ocrNeeded = true;
+      out.ocrPages = [pageNum];
+    }
+    return out;
+  }
 
   const attachDocMeta = (res) => {
     const out = {
@@ -752,6 +848,7 @@ function readFileExcerpt(filePath, query = '', maxChars = 4800, options = {}) {
       cached: loaded.cached,
       ...res,
     };
+    if (loaded.pages) out.totalPages = loaded.pages.length;
     if (loaded.docTruncated) {
       out.truncated = true;
       out.docTruncated = true;
@@ -761,6 +858,9 @@ function readFileExcerpt(filePath, query = '', maxChars = 4800, options = {}) {
       out.ocrNeeded = true;
       if (loaded.docOcrPages) out.ocrPages = loaded.docOcrPages;
     }
+    if (loaded.docPartialPages) out.partialPages = loaded.docPartialPages;
+    if (loaded.docFailedPages) out.failedPages = loaded.docFailedPages;
+    if (loaded.docUnverifiedPages) out.unverifiedPages = loaded.docUnverifiedPages;
     return out;
   };
 
@@ -883,11 +983,16 @@ function searchFiles(dirPath, query = '', options = {}) {
       partialFiles.push({ rel: f.rel, warning: (err && err.message ? err.message : 'read-error').slice(0, 120) });
       continue;
     }
-    if (loaded.docTruncated || loaded.docWarning) {
-      partialFiles.push({
+    if (loaded.docTruncated || loaded.docWarning || (loaded.docUnverifiedPages && loaded.docUnverifiedPages.length > 0)) {
+      const pf = {
         rel: f.rel,
         warning: loaded.docWarning || 'document-truncated',
-      });
+      };
+      if (loaded.docUnverifiedPages) pf.unverifiedPages = loaded.docUnverifiedPages;
+      if (loaded.docOcrPages) pf.ocrPages = loaded.docOcrPages;
+      if (loaded.docPartialPages) pf.partialPages = loaded.docPartialPages;
+      if (loaded.docFailedPages) pf.failedPages = loaded.docFailedPages;
+      partialFiles.push(pf);
     }
     const text = loaded.rawText.replace(/\r\n/g, '\n');
     const lines = text.split('\n');
@@ -927,13 +1032,24 @@ function searchFiles(dirPath, query = '', options = {}) {
       }
       if (rawQueryLower.length >= 3 && lineLow.includes(rawQueryLower)) lineScore += 2;
       if (lineScore > 0) {
-        lineHits.push({ lineNo: i + 1, lineScore, text: lines[i].trim().slice(0, 140) });
+        const pg = resolveLineToPdfPage(i + 1, loaded.pageLineRanges);
+        const hit = { lineNo: i + 1, lineScore, text: lines[i].trim().slice(0, 140) };
+        if (pg !== null) hit.page = pg;
+        lineHits.push(hit);
       }
     }
     lineHits.sort((a, b) => b.lineScore - a.lineScore || a.lineNo - b.lineNo);
     const topLines = lineHits.slice(0, 3).sort((a, b) => a.lineNo - b.lineNo);
+    const matchedPages = [...new Set(topLines.map((l) => l.page).filter((p) => p !== undefined))].sort((a, b) => a - b);
 
-    fileMatches.push({ rel: f.rel, score, totalLines: lines.length, topLines });
+    fileMatches.push({
+      rel: f.rel,
+      score,
+      totalLines: lines.length,
+      totalPages: loaded.pages ? loaded.pages.length : null,
+      matchedPages,
+      topLines,
+    });
   }
 
   fileMatches.sort((a, b) => b.score - a.score || a.rel.localeCompare(b.rel));
@@ -943,15 +1059,20 @@ function searchFiles(dirPath, query = '', options = {}) {
   if (partialFiles.length > 0) {
     const shown = partialFiles.slice(0, 10).map((p) => `  - ${p.rel}: ${p.warning}`).join('\n');
     const extra = partialFiles.length > 10 ? `\n  ... (+${partialFiles.length - 10} more)` : '';
-    warningsNotice = `\n\n[PARTIAL/UNREADABLE DOCUMENTS (${partialFiles.length}) — matches inside omitted sections may be missed:\n${shown}${extra}]`;
+    warningsNotice = `\n\n[PARTIAL/UNREADABLE DOCUMENTS (${partialFiles.length}) — matches inside omitted/unverified pages may be missed:\n${shown}${extra}]`;
   }
 
   const blocks = [];
   let used = 0;
   const budget = Math.max(200, maxChars - partialNotice.length - warningsNotice.length);
   for (const m of topFiles) {
-    const header = `${m.rel} (${m.totalLines} lines)`;
-    const snippets = m.topLines.map((l) => `  L${l.lineNo}: ${l.text}`).join('\n');
+    const pageMeta = m.totalPages
+      ? `, ${m.totalPages} pages${m.matchedPages.length > 0 ? `, p.${m.matchedPages.join(',')}` : ''}`
+      : '';
+    const header = `${m.rel} (${m.totalLines} lines${pageMeta})`;
+    const snippets = m.topLines
+      .map((l) => (l.page !== undefined ? `  L${l.lineNo} (p.${l.page}): ${l.text}` : `  L${l.lineNo}: ${l.text}`))
+      .join('\n');
     const block = snippets ? `${header}\n${snippets}` : header;
     if (used + block.length + 2 > budget && blocks.length > 0) break;
     blocks.push(block);

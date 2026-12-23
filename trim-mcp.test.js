@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.5.1');
+    assert.equal(initRes.result.serverInfo.version, '2.6.0');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -2471,6 +2471,150 @@ test('v2.5.1 audit round-23 regressions: mixed text+scan PDF flags OCR-needed pa
       const searchText = mcpSearch.result.content[0].text;
       assert.ok(searchText.includes('1 PARTIAL DOC(S)'), `MCP search header must note partial doc: ${searchText}`);
       assert.ok(searchText.includes('mixed-report.pdf') && searchText.includes('pages=2'), `MCP search body must show page 2 OCR warning: ${searchText}`);
+    } finally {
+      child.kill();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.6.0 per-page status model (ok/empty/ocr-needed/partial/failed), drawn-image geometry, physical PDF page citations, and E2E MCP search->page flow', async () => {
+  const { extractDocumentText } = require('./doc-parser');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v260-test-'));
+  const makeStream = (id, ops) => {
+    const st = zlib.deflateSync(Buffer.from(ops, 'latin1'));
+    return Buffer.concat([
+      Buffer.from(`${id} 0 obj\n<< /Length ${st.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      st,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+    ]);
+  };
+  try {
+    // 5-page realistic PDF:
+    // p.1: Text cover + small 80x30 logo drawn via cm -> ok (no false OCR alarm)
+    // p.2: Scanned appendix (500x700 drawn image) + digital "Page 2" footer -> ocr-needed (preserves "Page 2")
+    // p.3: Blank page with UNUSED /Image resource registered in /Resources (never drawn) -> empty (no false OCR alarm)
+    // p.4: Pure text page with target evidence ("Quarterly revenue target is 420M KRW for Q4.") -> ok
+    // p.5: Large drawn table image (500x450, ~46% area) + moderate 80-char caption/header -> partial
+    const pdf5 = Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R] /Count 5 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 8 0 R >> /XObject << /Logo 14 0 R >> >> /Contents 9 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 8 0 R >> /XObject << /Scan 14 0 R >> >> /Contents 10 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('5 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /UnusedImg 14 0 R >> >> /Contents 11 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('6 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 8 0 R >> >> /Contents 12 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('7 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 8 0 R >> /XObject << /Tbl 14 0 R >> >> /Contents 13 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('8 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+      makeStream(9, 'q 80 0 0 30 50 740 cm /Logo Do Q\nBT /F1 14 Tf 72 700 Td (Annual Financial Report 2026) Tj ET'),
+      makeStream(10, 'q 500 0 0 700 56 60 cm /Scan Do Q\nBT /F1 10 Tf 280 30 Td (Page 2) Tj ET'),
+      makeStream(11, 'q Q'),
+      makeStream(12, 'BT /F1 12 Tf 72 720 Td (Quarterly revenue target is 420M KRW for Q4.) Tj ET'),
+      makeStream(13, 'q 500 0 0 450 56 200 cm /Tbl Do Q\nBT /F1 12 Tf 72 720 Td (Appendix Table 5: Regional breakdown and margin summary across all quarterly business units.) Tj ET'),
+      Buffer.from('14 0 obj\n<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 12 >>\nstream\n', 'latin1'),
+      Buffer.alloc(12, 0x80),
+      Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+
+    const workDir = path.join(tmpDir, 'reports');
+    fs.mkdirSync(workDir);
+    const pdfPath = path.join(workDir, 'annual-2026.pdf');
+    fs.writeFileSync(pdfPath, pdf5);
+
+    // 1. Verify exact 5-page status classification in BOTH builtin and auto engines
+    for (const eng of ['builtin', 'auto']) {
+      const doc = extractDocumentText(pdf5, 'annual-2026.pdf', { maxChars: 0, pdfEngine: eng });
+      assert.equal(doc.pages.length, 5, `engine=${eng} must report all 5 physical pages`);
+      assert.equal(doc.pages[0].status, 'ok', `engine=${eng} p.1 cover+small logo must be ok`);
+      assert.equal(doc.pages[1].status, 'ocr-needed', `engine=${eng} p.2 scan+Page 2 footer must be ocr-needed`);
+      assert.equal(doc.pages[1].text, 'Page 2', `engine=${eng} p.2 must preserve extracted footer text`);
+      assert.equal(doc.pages[2].status, 'empty', `engine=${eng} p.3 blank page with unused image must be empty`);
+      assert.equal(doc.pages[3].status, 'ok', `engine=${eng} p.4 text evidence page must be ok`);
+      assert.equal(doc.pages[4].status, 'partial', `engine=${eng} p.5 large table image + caption must be partial`);
+      assert.deepEqual(doc.ocrPages, [2], `engine=${eng} ocrPages`);
+      assert.deepEqual(doc.partialPages, [5], `engine=${eng} partialPages`);
+      assert.deepEqual(doc.unverifiedPages, [2, 5], `engine=${eng} unverifiedPages`);
+    }
+
+    // 2. Verify 'failed' status when a page fails to decode (LZWDecode on p.2, ok text on p.1)
+    const failedPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+      makeStream(6, 'BT /F1 12 Tf 72 720 Td (Readable page one) Tj ET'),
+      Buffer.from('7 0 obj\n<< /Length 12 /Filter /LZWDecode >>\nstream\nfake-lzwdata\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const failDoc = extractDocumentText(failedPdf, 'failed-p2.pdf', { maxChars: 0, pdfEngine: 'builtin' });
+    assert.equal(failDoc.pages[0].status, 'ok');
+    assert.equal(failDoc.pages[1].status, 'failed');
+    assert.deepEqual(failDoc.failedPages, [2]);
+    assert.equal(failDoc.truncated, true);
+
+    // 3. E2E MCP Flow: trim_search_files -> physical page citation p.4 -> trim_read_excerpt(page=4 / page=2 / page=3) + 0-hit unverified warning
+    const cpFile = path.join(tmpDir, 'cp.json');
+    const statsFile = path.join(tmpDir, 'stats.jsonl');
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: cpFile, TRIM_STATS_FILE: statsFile },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (msg) => child.stdin.write(`${JSON.stringify(msg)}\n`);
+    const waitForId = (id) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const t = setInterval(() => {
+          const found = responses.find((r) => r.id === id);
+          if (found) { clearInterval(t); resolve(found); }
+          else if (Date.now() - start > 5000) { clearInterval(t); reject(new Error(`Timeout id=${id}`)); }
+        }, 20);
+      });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } } });
+      await waitForId(1);
+
+      // 3a. Search finds target on physical page 4 and links p.4
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'trim_search_files', arguments: { dir: workDir, query: '420M KRW' } } });
+      const searchHit = (await waitForId(2)).result.content[0].text;
+      assert.ok(searchHit.includes('annual-2026.pdf'), searchHit);
+      assert.ok(searchHit.includes('(p.4):') && searchHit.includes('420M KRW'), `must cite physical page p.4: ${searchHit}`);
+      assert.ok(searchHit.includes('pages=2') && searchHit.includes('pages=5'), `must also report unverified pages 2 & 5: ${searchHit}`);
+
+      // 3b. Read physical page 4 directly via trim_read_excerpt(page: 4)
+      send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: pdfPath, page: 4 } } });
+      const page4Out = (await waitForId(3)).result.content[0].text;
+      assert.ok(page4Out.includes('p.4/5') && page4Out.includes('status=ok'), page4Out);
+      assert.ok(page4Out.includes('Quarterly revenue target is 420M KRW for Q4.'), page4Out);
+
+      // 3c. Read physical page 2 (footer + scan) -> preserves "Page 2" and flags ocr-needed
+      send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: pdfPath, page: 2 } } });
+      const page2Out = (await waitForId(4)).result.content[0].text;
+      assert.ok(page2Out.includes('p.2/5') && page2Out.includes('status=ocr-needed'), page2Out);
+      assert.ok(page2Out.includes('Page 2'), page2Out);
+      assert.ok(page2Out.includes('OCR NEEDED'), page2Out);
+
+      // 3d. Read physical page 3 (blank page with unused image) -> status=empty, NO OCR warning
+      send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: pdfPath, page: 3 } } });
+      const page3Out = (await waitForId(5)).result.content[0].text;
+      assert.ok(page3Out.includes('p.3/5') && page3Out.includes('status=empty'), page3Out);
+      assert.ok(!page3Out.includes('OCR NEEDED'), `blank page 3 must not warn OCR needed: ${page3Out}`);
+
+      // 3e. 0-hit search for text inside scanned page 2 still reports unverified pages 2 & 5
+      send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'trim_search_files', arguments: { dir: workDir, query: 'unsearchable_scanned_clause_xyz' } } });
+      const searchZero = (await waitForId(6)).result.content[0].text;
+      assert.ok(searchZero.includes('0/1 files matched'), searchZero);
+      assert.ok(searchZero.includes('1 PARTIAL DOC(S)'), searchZero);
+      assert.ok(searchZero.includes('pages=2') && searchZero.includes('pages=5'), searchZero);
     } finally {
       child.kill();
     }
