@@ -389,13 +389,40 @@ const AGL_GLYPH_MAP = {
   colon: ':', semicolon: ';', less: '<', equal: '=', greater: '>', question: '?', at: '@',
   bracketleft: '[', backslash: '\\', bracketright: ']', asciicircum: '^', underscore: '_', grave: '`',
   braceleft: '{', bar: '|', braceright: '}', asciitilde: '~',
-  endash: '\u2013', emdash: '\u2014', bullet: '\u2022', ellipsis: '\u2026',
-  quoteleft: '\u2018', quoteright: '\u2019', quotedblleft: '\u201C', quotedblright: '\u201D',
   nbspace: ' ', nonbreakingspace: ' ',
+  // Standard WinAnsi / Latin-1 / Adobe Glyph List names
+  Euro: '\u20AC', quotesinglbase: '\u201A', florin: '\u0192', quotedblbase: '\u201E',
+  ellipsis: '\u2026', dagger: '\u2020', daggerdbl: '\u2021', circumflex: '\u02C6',
+  perthousand: '\u2030', Scaron: '\u0160', guilsinglleft: '\u2039', OE: '\u0152', Zcaron: '\u017D',
+  quoteleft: '\u2018', quoteright: '\u2019', quotedblleft: '\u201C', quotedblright: '\u201D',
+  bullet: '\u2022', endash: '\u2013', emdash: '\u2014', tilde: '\u02DC', trademark: '\u2122',
+  scaron: '\u0161', guilsinglright: '\u203A', oe: '\u0153', zcaron: '\u017E', Ydieresis: '\u0178',
+  exclamdown: '\u00A1', cent: '\u00A2', sterling: '\u00A3', currency: '\u00A4', yen: '\u00A5',
+  brokenbar: '\u00A6', section: '\u00A7', dieresis: '\u00A8', copyright: '\u00A9', ordfeminine: '\u00AA',
+  guillemotleft: '\u00AB', logicalnot: '\u00AC', registered: '\u00AE', macron: '\u00AF',
+  degree: '\u00B0', plusminus: '\u00B1', twosuperior: '\u00B2', threesuperior: '\u00B3',
+  acute: '\u00B4', mu: '\u00B5', paragraph: '\u00B6', periodcentered: '\u00B7', cedilla: '\u00B8',
+  onesuperior: '\u00B9', ordmasculine: '\u00BA', guillemotright: '\u00BB',
+  onequarter: '\u00BC', onehalf: '\u00BD', threequarters: '\u00BE', questiondown: '\u00BF',
+  Agrave: '\u00C0', Aacute: '\u00C1', Acircumflex: '\u00C2', Atilde: '\u00C3', Adieresis: '\u00C4',
+  Aring: '\u00C5', AE: '\u00C6', Ccedilla: '\u00C7', Egrave: '\u00C8', Eacute: '\u00C9',
+  Ecircumflex: '\u00CA', Edieresis: '\u00CB', Igrave: '\u00CC', Iacute: '\u00CD', Icircumflex: '\u00CE',
+  Idieresis: '\u00CF', Eth: '\u00D0', Ntilde: '\u00D1', Ograve: '\u00D2', Oacute: '\u00D3',
+  Ocircumflex: '\u00D4', Otilde: '\u00D5', Odieresis: '\u00D6', multiply: '\u00D7', Oslash: '\u00D8',
+  Ugrave: '\u00D9', Uacute: '\u00DA', Ucircumflex: '\u00DB', Udieresis: '\u00DC', Yacute: '\u00DD',
+  Thorn: '\u00DE', germandbls: '\u00DF',
+  agrave: '\u00E0', aacute: '\u00E1', acircumflex: '\u00E2', atilde: '\u00E3', adieresis: '\u00E4',
+  aring: '\u00E5', ae: '\u00E6', ccedilla: '\u00E7', egrave: '\u00E8', eacute: '\u00E9',
+  ecircumflex: '\u00EA', edieresis: '\u00EB', igrave: '\u00EC', iacute: '\u00ED', icircumflex: '\u00EE',
+  idieresis: '\u00EF', eth: '\u00F0', ntilde: '\u00F1', ograve: '\u00F2', oacute: '\u00F3',
+  ocircumflex: '\u00F4', otilde: '\u00F5', odieresis: '\u00F6', divide: '\u00F7', oslash: '\u00F8',
+  ugrave: '\u00F9', uacute: '\u00FA', ucircumflex: '\u00FB', udieresis: '\u00FC', yacute: '\u00FD',
+  thorn: '\u00FE', ydieresis: '\u00FF',
+  fi: 'fi', fl: 'fl', ff: 'ff', ffi: 'ffi', ffl: 'ffl',
 };
 
 function glyphNameToChar(name) {
-  if (!name) return null;
+  if (!name || name === '.notdef') return null;
   if (name.length === 1) return name;
   if (Object.prototype.hasOwnProperty.call(AGL_GLYPH_MAP, name)) return AGL_GLYPH_MAP[name];
   const uni = name.match(/^uni([0-9A-Fa-f]{4})$/);
@@ -420,7 +447,8 @@ function parseEncodingDifferences(dictText) {
       curCode = parseInt(tm[1], 10);
     } else if (tm[2] !== undefined && curCode !== null) {
       const ch = glyphNameToChar(tm[2]);
-      if (ch !== null) map.set(curCode, ch);
+      // Explicitly map unknown overridden glyphs to visible placeholder instead of falling back to wrong ASCII
+      map.set(curCode, ch !== null ? ch : '\u25A1');
       curCode += 1;
     }
   }
@@ -784,19 +812,51 @@ function extractPdfText(buf) {
     }
   };
 
+  const streamByObjId = new Map();
+  for (const s of decodedContentStreams) {
+    if (s.objId >= 0) streamByObjId.set(s.objId, s);
+  }
+
+  // Resolve /Contents whether it is a direct stream ref, inline array, or indirect array object
+  const resolveContentsStreamIds = (bodyStr) => {
+    const ids = [];
+    const seenRef = new Set();
+    const expandRef = (refId, depth = 0) => {
+      if (depth > 4 || !Number.isFinite(refId) || seenRef.has(refId)) return;
+      seenRef.add(refId);
+      if (streamByObjId.has(refId)) {
+        ids.push(refId);
+        return;
+      }
+      const refBody = objects.get(refId);
+      if (!refBody) return;
+      const arrMatch = refBody.match(/^\s*\[([\s\S]*?)\]\s*$/);
+      if (arrMatch) {
+        for (const rm of arrMatch[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
+          expandRef(Number(rm[1]), depth + 1);
+        }
+      }
+    };
+    const arr = bodyStr.match(/\/Contents\s*\[([^\]]+)\]/);
+    if (arr) {
+      for (const rm of arr[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
+        expandRef(Number(rm[1]), 0);
+      }
+      return ids;
+    }
+    const single = bodyStr.match(/\/Contents\s+(\d+)\s+\d+\s+R/);
+    if (single) expandRef(Number(single[1]), 0);
+    return ids;
+  };
+
   for (const [, body] of objects.entries()) {
     collectFontsFromBody(body, globalFontAliasToCmap);
     if (/\/Contents\b/.test(body)) {
       const pageMap = new Map();
       collectFontsFromBody(body, pageMap);
       if (pageMap.size > 0) {
-        const single = body.match(/\/Contents\s+(\d+)\s+\d+\s+R/);
-        if (single) contentObjToFontMap.set(Number(single[1]), pageMap);
-        const arr = body.match(/\/Contents\s*\[([^\]]+)\]/);
-        if (arr) {
-          for (const rm of arr[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
-            contentObjToFontMap.set(Number(rm[1]), pageMap);
-          }
+        for (const sid of resolveContentsStreamIds(body)) {
+          contentObjToFontMap.set(sid, pageMap);
         }
       }
     }
@@ -817,12 +877,8 @@ function extractPdfText(buf) {
     }
   }
 
-  // 4. Order content streams by PDF Page Tree (/Catalog -> /Pages -> /Kids) instead of raw file order
-  const streamByObjId = new Map();
-  for (const s of decodedContentStreams) {
-    if (s.objId >= 0) streamByObjId.set(s.objId, s);
-  }
-
+  // 4. Order content streams by PDF Page Tree (/Catalog -> /Pages -> /Kids)
+  //    When a Page Tree exists, ONLY include streams actually referenced by pages (skip unreferenced/orphan streams).
   let rootPagesId = null;
   for (const [, body] of objects.entries()) {
     if (/\/Type\s*\/Catalog\b/.test(body)) {
@@ -844,6 +900,7 @@ function extractPdfText(buf) {
 
   const orderedStreamIds = [];
   const visitedNodes = new Set();
+  let pageNodesFound = 0;
   const walkPageTree = (nodeId) => {
     if (!Number.isFinite(nodeId) || visitedNodes.has(nodeId)) return;
     visitedNodes.add(nodeId);
@@ -856,31 +913,30 @@ function extractPdfText(buf) {
       }
       return;
     }
-    // Leaf /Page object: collect its /Contents stream IDs in exact order
-    const single = body.match(/\/Contents\s+(\d+)\s+\d+\s+R/);
-    if (single) orderedStreamIds.push(Number(single[1]));
-    const arr = body.match(/\/Contents\s*\[([^\]]+)\]/);
-    if (arr) {
-      for (const rm of arr[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
-        orderedStreamIds.push(Number(rm[1]));
+    if (/\/Type\s*\/Page\b/.test(body) || /\/Contents\b/.test(body)) {
+      pageNodesFound += 1;
+      for (const sid of resolveContentsStreamIds(body)) {
+        orderedStreamIds.push(sid);
       }
     }
   };
   if (rootPagesId !== null) walkPageTree(rootPagesId);
 
   const orderedStreams = [];
-  const seenStreams = new Set();
-  for (const sid of orderedStreamIds) {
-    if (seenStreams.has(sid)) continue;
-    const s = streamByObjId.get(sid);
-    if (s) {
-      orderedStreams.push(s);
-      seenStreams.add(sid);
+  if (pageNodesFound > 0) {
+    // Valid Page Tree exists: strictly emit ONLY referenced page streams in exact Page Tree order
+    const seenStreams = new Set();
+    for (const sid of orderedStreamIds) {
+      if (seenStreams.has(sid)) continue;
+      const s = streamByObjId.get(sid);
+      if (s) {
+        orderedStreams.push(s);
+        seenStreams.add(sid);
+      }
     }
-  }
-  // Append any remaining streams not referenced by a Page Tree (e.g., synthetic minimal PDFs)
-  for (const s of decodedContentStreams) {
-    if (s.objId < 0 || !seenStreams.has(s.objId)) {
+  } else {
+    // Synthetic minimal PDF without /Pages tree: include all decoded content streams
+    for (const s of decodedContentStreams) {
       orderedStreams.push(s);
     }
   }
@@ -913,8 +969,8 @@ function sanitizeExtractedText(str) {
 function isReadablePdfText(str) {
   const compact = String(str || '').replace(/\s+/g, '');
   if (compact.length < 1) return false;
-  // Count standard printable ASCII, Korean Hangul, CJK, and common punctuation
-  const readable = (compact.match(/[A-Za-z0-9\uAC00-\uD7A3\u3131-\u318E\u4E00-\u9FFF.,!?;:()[\]{}'"`~@#$%^&*+=_\-/<>\\|]/g) || []).length;
+  // Count standard printable ASCII, Latin-1 accented letters, Korean Hangul, CJK, and common punctuation
+  const readable = (compact.match(/[A-Za-z0-9\u00C0-\u024F\uAC00-\uD7A3\u3131-\u318E\u4E00-\u9FFF.,!?;:()[\]{}'"`~@#$%^&*+=_\-/<>\\|\u2013\u2014\u2018-\u2026\u20AC\u25A1]/g) || []).length;
   return readable / compact.length >= 0.72;
 }
 

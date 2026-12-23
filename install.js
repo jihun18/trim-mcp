@@ -490,17 +490,20 @@ function validateTomlStructure(text) {
   const inlineTables = new Set();
   const arrayTableCounts = new Map();
   let currentPath = [];
-  let activeArrayPrefix = null; // { rawSegments, scopedSegments }
+  // Stack of active enclosing [[array_of_tables]] scopes: { rawSegments, scopedSegments }
+  const activeArrayStack = [];
 
-  const scopeSegments = (segments) => {
-    if (
-      activeArrayPrefix &&
-      segments.length > activeArrayPrefix.rawSegments.length &&
-      activeArrayPrefix.rawSegments.every((s, idx) => segments[idx] === s)
-    ) {
-      return [...activeArrayPrefix.scopedSegments, ...segments.slice(activeArrayPrefix.rawSegments.length)];
+  const isStrictPrefix = (prefix, target) =>
+    prefix.length < target.length && prefix.every((seg, idx) => target[idx] === seg);
+
+  const applyActiveArrayScopes = (rawSegments) => {
+    // Keep only stack entries that are strict prefixes of rawSegments
+    while (activeArrayStack.length > 0 && !isStrictPrefix(activeArrayStack[activeArrayStack.length - 1].rawSegments, rawSegments)) {
+      activeArrayStack.pop();
     }
-    return segments;
+    if (activeArrayStack.length === 0) return rawSegments;
+    const top = activeArrayStack[activeArrayStack.length - 1];
+    return [...top.scopedSegments, ...rawSegments.slice(top.rawSegments.length)];
   };
 
   for (let i = 0; i < lines.length; i++) {
@@ -514,31 +517,30 @@ function validateTomlStructure(text) {
           if (!hdr) {
             return { ok: false, error: `Invalid TOML table header at line ${i + 1}: ${trimmed}` };
           }
+          const parentScoped = applyActiveArrayScopes(hdr.segments);
           if (hdr.isArrayTable) {
-            const rawKey = JSON.stringify(hdr.segments);
-            if (definedTables.has(rawKey) || inlineTables.has(rawKey)) {
+            const scopedArrayKey = JSON.stringify(parentScoped);
+            if (definedTables.has(scopedArrayKey) || inlineTables.has(scopedArrayKey)) {
               return { ok: false, error: `TOML conflict at line ${i + 1}: cannot define array table ${trimmed} over existing table` };
             }
-            const itemIdx = arrayTableCounts.get(rawKey) || 0;
-            arrayTableCounts.set(rawKey, itemIdx + 1);
-            const scoped = [...hdr.segments, `#${itemIdx}`];
-            activeArrayPrefix = { rawSegments: hdr.segments, scopedSegments: scoped };
-            currentPath = scoped;
+            const itemIdx = arrayTableCounts.get(scopedArrayKey) || 0;
+            arrayTableCounts.set(scopedArrayKey, itemIdx + 1);
+            const scopedItem = [...parentScoped, `#${itemIdx}`];
+            activeArrayStack.push({ rawSegments: hdr.segments, scopedSegments: scopedItem });
+            currentPath = scopedItem;
           } else {
-            const scoped = scopeSegments(hdr.segments);
-            if (scoped === hdr.segments) activeArrayPrefix = null;
-            const keyStr = JSON.stringify(scoped);
+            const keyStr = JSON.stringify(parentScoped);
             if (definedTables.has(keyStr) || dottedImplicitTables.has(keyStr) || definedKeys.has(keyStr)) {
               return { ok: false, error: `Duplicate TOML table definition at line ${i + 1}: ${trimmed}` };
             }
             definedTables.add(keyStr);
-            for (let depth = 1; depth <= scoped.length; depth++) {
-              const anc = JSON.stringify(scoped.slice(0, depth));
+            for (let depth = 1; depth <= parentScoped.length; depth++) {
+              const anc = JSON.stringify(parentScoped.slice(0, depth));
               if (inlineTables.has(anc)) {
                 return { ok: false, error: `TOML conflict at line ${i + 1}: cannot open ${trimmed} when parent is an inline table` };
               }
             }
-            currentPath = scoped;
+            currentPath = parentScoped;
           }
         } else {
           const assign = extractAssignmentKeySegments(line);

@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.4.3');
+    assert.equal(initRes.result.serverInfo.version, '2.4.4');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -1230,6 +1230,84 @@ test('v2.4.3 audit round-4 regressions: multiple [[skills.config]] entries, PDF 
     const ordRes = readFileExcerpt(ordPath, '', 1200);
     assert.ok(ordRes.text.indexOf('Page One') !== -1 && ordRes.text.indexOf('Page Two') !== -1);
     assert.ok(ordRes.text.indexOf('Page One') < ordRes.text.indexOf('Page Two'), `expected Page One before Page Two, got:\n${ordRes.text}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.4.4 audit round-5 regressions: indirect PDF /Contents array & orphan stream exclusion, /eacute glyph, nested TOML [[array]] + subtables', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-r5-test-'));
+  try {
+    // 1. PDF with indirect /Contents array objects AND an unreferenced orphan stream
+    const orphanStream = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (ORPHAN UNREFERENCED TEXT) Tj ET', 'latin1'));
+    const p2Stream = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (Page Two Indirect) Tj ET', 'latin1'));
+    const p1Stream = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (Page One Indirect) Tj ET', 'latin1'));
+    const indirectPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n', 'latin1'),
+      Buffer.from('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [6 0 R 3 0 R] /Count 2 >>\nendobj\n', 'latin1'),
+      // Page Two (obj 3) points to indirect array obj 4 -> [5 0 R]
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('4 0 obj\n[5 0 R]\nendobj\n', 'latin1'),
+      Buffer.from(`5 0 obj\n<< /Length ${p2Stream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), p2Stream, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      // Page One (obj 6) points to indirect array obj 7 -> [8 0 R]
+      Buffer.from('6 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('7 0 obj\n[8 0 R]\nendobj\n', 'latin1'),
+      Buffer.from(`8 0 obj\n<< /Length ${p1Stream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), p1Stream, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      // Unreferenced orphan stream (obj 9) must NOT appear in output
+      Buffer.from(`9 0 obj\n<< /Length ${orphanStream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), orphanStream, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const indPath = path.join(tmpDir, 'indirect-contents.pdf');
+    fs.writeFileSync(indPath, indirectPdf);
+    const indRes = readFileExcerpt(indPath, '', 1200);
+    assert.ok(indRes.text.indexOf('Page One Indirect') !== -1 && indRes.text.indexOf('Page Two Indirect') !== -1);
+    assert.ok(indRes.text.indexOf('Page One Indirect') < indRes.text.indexOf('Page Two Indirect'), 'indirect /Contents array must preserve Page One -> Page Two order');
+    assert.ok(!indRes.text.includes('ORPHAN UNREFERENCED TEXT'), 'unreferenced orphan stream must not leak into document text');
+
+    // 2. PDF /Encoding /Differences [66 /eacute] -> must extract "가é가é"
+    const cmap = zlib.deflateSync(Buffer.from('begincmap\n1 beginbfchar\n<41> <AC00>\nendbfchar\nendcmap', 'latin1'));
+    const eStream = zlib.deflateSync(Buffer.from('BT /F1 12 Tf <41424142> Tj ET', 'latin1'));
+    const ePdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Page /Resources << /Font << /F1 2 0 R >> >> /Contents 4 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Font /ToUnicode 3 0 R /Encoding << /Type /Encoding /Differences [66 /eacute] >> >>\nendobj\n', 'latin1'),
+      Buffer.from(`3 0 obj\n<< /Length ${cmap.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), cmap, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Length ${eStream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), eStream, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const ePath = path.join(tmpDir, 'eacute.pdf');
+    fs.writeFileSync(ePath, ePdf);
+    const eRes = readFileExcerpt(ePath, '', 1200);
+    assert.equal(eRes.text, '가é가é', '/Differences [66 /eacute] must decode to 가é가é');
+
+    // 3. Nested TOML array-of-tables + subtables across multiple outer items
+    const fakeHome = path.join(tmpDir, 'nested-toml-home');
+    const codexDir = path.join(fakeHome, '.codex');
+    fs.mkdirSync(codexDir, { recursive: true });
+    const cfgPath = path.join(codexDir, 'config.toml');
+    const nestedToml = [
+      'model = "gpt-5"',
+      '',
+      '[[profiles]]',
+      'name = "first"',
+      '  [[profiles.rules]]',
+      '  id = "r1"',
+      '    [profiles.rules.meta]',
+      '    owner = "team-a"',
+      '',
+      '[[profiles]]',
+      'name = "second"',
+      '  [[profiles.rules]]',
+      '  id = "r2"',
+      '    [profiles.rules.meta]',
+      '    owner = "team-b"',
+      '',
+    ].join('\n');
+    fs.writeFileSync(cfgPath, nestedToml, 'utf8');
+
+    const res = runInstaller(['--target', 'codex', '--home', fakeHome], {});
+    assert.equal(res.ok, true);
+    const outToml = fs.readFileSync(cfgPath, 'utf8');
+    assert.ok(outToml.includes('owner = "team-a"') && outToml.includes('owner = "team-b"'));
+    assert.ok(outToml.includes('[mcp_servers.trim]'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
