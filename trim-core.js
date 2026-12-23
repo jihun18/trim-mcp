@@ -2470,21 +2470,23 @@ function formatRawSpans(ranges, lines = null, maxRanges = 4) {
 
 const TSC_DIAG_LINE_RE = /^(?:[^\s].*?(?:\(\d+,\d+\):|:\d+:\d+\s+-)\s+(?:error|warning)\s+TS\d{4,5}:|(?:error|warning)\s+TS\d{4,5}:)/;
 const ESLINT_SIGNAL_LINE_RE = /^(?:\s+\d+:\d+\s+(?:error|warning)\s+\S|[^\s].+?:\s+line\s+\d+,\s+col\s+\d+,\s+(?:Error|Warning)\s+-|[^\s].+?:\d+:\d+:\s+.+\[(?:Error|Warning)(?:\/[@a-z0-9_/-]+)?\]|[✖×]\s+\d+\s+problems?\s+\(\d+\s+errors?,\s+\d+\s+warnings?\))/i;
+const PYTEST_SIGNAL_LINE_RE = /^(?:=+\s*(?:test session starts|FAILURES|ERRORS|short test summary info)\s*=+|=+\s*(?:\d+\s+(?:failed|passed|skipped|errors?|xfailed|xpassed|warnings?|deselected)[\s,]*)+in\s+[\d.]+s.*=+)$/i;
+const NON_TSC_FAILURE_LINE_RE = /^\s*(?:(?:npm|pnpm|yarn|bun)\s+(?:err!|warn\b)|error:\s+command\s+failed|command\s+failed|exited\s+with\s+(?:exit\s+)?code|elife?cycle|traceback\s+\(most\s+recent\s+call\s+last\)|=+\s*(?:test session starts|failures|errors|short\s+test\s+summary\s+info)\s*=+)/i;
 const CLI_CMD_ECHO_RE = /^(?:[>$]\s+\S|npm\s+run\s+|pnpm\s+run\s+|yarn\s+run\s+)/i;
 
 /**
  * Deterministic TypeScript (`tsc` standard & `--pretty`) CLI output compressor.
  * Preserves file, line, column, severity, TS error code, and message; collapses pretty code frames,
  * squiggles, and summary tables with exact raw line spans so any omitted detail is recoverable via `refId`.
- * Never hijacks mixed-tool logs (e.g. tsc + eslint) and never silently drops unparsed non-tsc lines.
+ * Never hijacks mixed-tool logs (e.g. tsc + eslint/pytest) and never silently drops unparsed non-tsc lines.
  */
 function tryCompressTscOutput(rawInput, maxLines = 80) {
   const clean = String(rawInput || '').replace(ANSI_RE, '').replace(/\r\n/g, '\n');
   const lines = clean.split('\n');
   const limit = Math.max(20, Math.min(300, Number(maxLines) || 80));
 
-  // If output mixes tsc with ESLint diagnostics/summaries, do not hijack as single-tool tsc output
-  if (lines.some((l) => ESLINT_SIGNAL_LINE_RE.test(l))) {
+  // If output mixes tsc with ESLint or pytest diagnostics/summaries, do not hijack as single-tool tsc output
+  if (lines.some((l) => ESLINT_SIGNAL_LINE_RE.test(l) || PYTEST_SIGNAL_LINE_RE.test(l))) {
     return null;
   }
 
@@ -2583,6 +2585,10 @@ function tryCompressTscOutput(rawInput, maxLines = 80) {
       if (line.trim() === '') {
         consumed[i] = 1;
         continue;
+      }
+      if (NON_TSC_FAILURE_LINE_RE.test(line)) {
+        // Never swallow indented npm ERR! / command failure lines as tsc detail frames
+        break;
       }
       if (TSC_FRAME_LINE_RE.test(line)) {
         consumed[i] = 1;
@@ -2701,8 +2707,8 @@ function tryCompressEslintOutput(rawInput, maxLines = 80) {
   const lines = clean.split('\n');
   const limit = Math.max(20, Math.min(300, Number(maxLines) || 80));
 
-  // Do not hijack mixed tsc + eslint output as single-tool eslint output
-  if (lines.some((l) => TSC_DIAG_LINE_RE.test(l))) {
+  // Do not hijack mixed tsc/pytest + eslint output as single-tool eslint output
+  if (lines.some((l) => TSC_DIAG_LINE_RE.test(l) || PYTEST_SIGNAL_LINE_RE.test(l))) {
     return null;
   }
 
@@ -2952,6 +2958,352 @@ function tryCompressEslintOutput(rawInput, maxLines = 80) {
   };
 }
 
+/**
+ * Deterministic pytest CLI output compressor.
+ * Separates collection/setup errors from test failures, preserves test/module names, locations,
+ * and failure reasons, collapses verbose PASSED lines and full tracebacks behind exact `raw Lstart-Lend`
+ * spans for verbatim `refId` recovery, and cross-checks counts against pytest's final summary line.
+ */
+function extractPytestReason(blockLines) {
+  const eLines = [];
+  let location = null;
+  let locReason = null;
+  for (const raw of blockLines) {
+    const em = raw.match(/^E\s+(.+)$/);
+    if (em) {
+      eLines.push(em[1].trim());
+      continue;
+    }
+    const lm = raw.match(/^([^\s:]+\.py):(\d+):\s*(\S.*)$/);
+    if (lm) {
+      location = `${lm[1]}:${lm[2]}`;
+      locReason = lm[3].trim();
+    }
+  }
+
+  let reason = null;
+  // Prefer explicit exception line (last wins for SyntaxError frames where `File ...` precedes `SyntaxError: ...`)
+  for (const el of eLines) {
+    if (/^[A-Za-z_]\w*(?:Error|Exception|Exit|Interrupt|Warning)\b/.test(el)) {
+      reason = el;
+    }
+  }
+  if (!reason) {
+    const primary = eLines.find((el) => !/^(?:[+\-?]\s|File\s+"|\^+$)/.test(el));
+    reason = primary || eLines[0] || locReason || null;
+  }
+  if (!reason) {
+    const fallback = blockLines.find((l) => /(?:Error|Exception|AssertionError|FAILED|ImportError|SyntaxError):/i.test(l));
+    if (fallback) reason = fallback.trim();
+  }
+  return { reason: reason || '(see traceback via refId)', location };
+}
+
+function tryCompressPytestOutput(rawInput, maxLines = 80) {
+  const clean = String(rawInput || '').replace(ANSI_RE, '').replace(/\r\n/g, '\n');
+  const lines = clean.split('\n');
+  const limit = Math.max(20, Math.min(300, Number(maxLines) || 80));
+
+  // Do not hijack mixed logs containing tsc or eslint diagnostics
+  if (lines.some((l) => TSC_DIAG_LINE_RE.test(l) || ESLINT_SIGNAL_LINE_RE.test(l))) {
+    return null;
+  }
+
+  const SESSION_START_RE = /^=+\s*test session starts\s*=+$/i;
+  const SECTION_RE = /^=+\s*(ERRORS|FAILURES|short test summary info|warnings summary)\s*=+$/i;
+  const BLOCK_HEADER_RE = /^_+\s+(.+?)\s+_+$/;
+  const FINAL_SUMMARY_RE = /^=+\s*((?:\d+\s+(?:failed|passed|skipped|errors?|xfailed|xpassed|warnings?|deselected)[\s,]*)+)\s+in\s+([\d.]+s).*?=+$/i;
+  const INTERRUPTED_RE = /^!+\s*(Interrupted:.+?)\s*!+$/i;
+  const SHORT_FAILED_RE = /^FAILED\s+(\S+)(?:\s+-\s+(.+))?$/;
+  const SHORT_ERROR_RE = /^ERROR\s+(\S+)(?:\s+-\s+(.+))?$/;
+
+  let hasSessionStart = false;
+  let hasSection = false;
+  let finalSummary = null;
+  let interruptedNote = null;
+  let interruptedLine = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (SESSION_START_RE.test(t)) hasSessionStart = true;
+    else if (SECTION_RE.test(t)) hasSection = true;
+    else {
+      const fm = t.match(FINAL_SUMMARY_RE);
+      if (fm) {
+        const countsStr = fm[1];
+        const duration = fm[2];
+        const getNum = (pat) => {
+          const m = countsStr.match(pat);
+          return m ? Number(m[1]) : 0;
+        };
+        finalSummary = {
+          failed: getNum(/(\d+)\s+failed/i),
+          errors: getNum(/(\d+)\s+errors?/i),
+          passed: getNum(/(\d+)\s+passed/i),
+          skipped: getNum(/(\d+)\s+skipped/i),
+          xfailed: getNum(/(\d+)\s+xfailed/i),
+          xpassed: getNum(/(\d+)\s+xpassed/i),
+          warnings: getNum(/(\d+)\s+warnings?/i),
+          duration,
+          lineNo: i + 1,
+        };
+      } else {
+        const im = t.match(INTERRUPTED_RE);
+        if (im) {
+          interruptedNote = im[1].trim();
+          interruptedLine = i + 1;
+        }
+      }
+    }
+  }
+
+  if (!hasSessionStart && !hasSection && !finalSummary) {
+    return null;
+  }
+  if (!hasSessionStart && !finalSummary && !lines.some((l) => BLOCK_HEADER_RE.test(l.trim()) || SHORT_FAILED_RE.test(l.trim()) || SHORT_ERROR_RE.test(l.trim()))) {
+    return null;
+  }
+
+  // Parse ERRORS, FAILURES, and short test summary info sections
+  const errors = [];
+  const failures = [];
+  const shortSummaryErrors = [];
+  const shortSummaryFailures = [];
+  const extraNonPytestLines = [];
+
+  let activeSection = null;
+  let currentBlock = null;
+
+  const flushBlock = (endLineExclusive) => {
+    if (!currentBlock) return;
+    let end = endLineExclusive;
+    while (end > currentBlock.rawStartLine && (lines[end - 1] || '').trim() === '') {
+      end -= 1;
+    }
+    const blockBody = lines.slice(currentBlock.rawStartLine, end);
+    const { reason, location } = extractPytestReason(blockBody);
+    const title = currentBlock.title;
+    if (currentBlock.section === 'ERRORS') {
+      const isCollection = /^ERROR\s+collecting\s+/i.test(title);
+      const name = title.replace(/^ERROR\s+(?:collecting\s+|at\s+(?:setup|teardown)\s+of\s+)?/i, '').trim() || title;
+      const subtype = isCollection ? 'collection' : (/at\s+(?:setup|teardown)\s+of/i.test(title) ? 'fixture' : 'error');
+      errors.push({
+        subtype,
+        name,
+        rawTitle: title,
+        location,
+        reason,
+        rawStartLine: currentBlock.rawStartLine,
+        rawEndLine: Math.max(currentBlock.rawStartLine, end),
+      });
+    } else if (currentBlock.section === 'FAILURES') {
+      failures.push({
+        name: title,
+        location,
+        reason,
+        rawStartLine: currentBlock.rawStartLine,
+        rawEndLine: Math.max(currentBlock.rawStartLine, end),
+      });
+    }
+    currentBlock = null;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (FINAL_SUMMARY_RE.test(trimmed) || INTERRUPTED_RE.test(trimmed)) {
+      flushBlock(i);
+      activeSection = null;
+      continue;
+    }
+
+    const secM = trimmed.match(SECTION_RE);
+    if (secM) {
+      flushBlock(i);
+      activeSection = secM[1].toUpperCase();
+      continue;
+    }
+
+    if (activeSection === 'ERRORS' || activeSection === 'FAILURES') {
+      const bh = trimmed.match(BLOCK_HEADER_RE);
+      if (bh) {
+        flushBlock(i);
+        currentBlock = { section: activeSection, title: bh[1].trim(), rawStartLine: i + 1 };
+      }
+      continue;
+    }
+
+    if (activeSection === 'SHORT TEST SUMMARY INFO') {
+      const sf = trimmed.match(SHORT_FAILED_RE);
+      if (sf) {
+        shortSummaryFailures.push({ nodeId: sf[1], reason: sf[2] ? sf[2].trim() : null, rawLine: i + 1 });
+        continue;
+      }
+      const se = trimmed.match(SHORT_ERROR_RE);
+      if (se) {
+        shortSummaryErrors.push({ nodeId: se[1], reason: se[2] ? se[2].trim() : null, rawLine: i + 1 });
+        continue;
+      }
+      continue;
+    }
+
+    // Outside sections (e.g. after final summary): preserve explicit non-pytest command failure lines
+    if (finalSummary && i + 1 > finalSummary.lineNo && trimmed && !CLI_CMD_ECHO_RE.test(trimmed)) {
+      extraNonPytestLines.push({ lineNo: i + 1, text: trimmed });
+    }
+  }
+  flushBlock(lines.length);
+
+  // Enrich FAILURES / ERRORS with full nodeIds from short test summary info, or add summary-only entries (--tb=no / --tb=line)
+  const matchesNodeId = (itemName, nodeId) => {
+    if (!itemName || !nodeId) return false;
+    if (itemName === nodeId) return true;
+    const normItem = itemName.replace(/\./g, '::');
+    return nodeId.endsWith(`::${normItem}`) || nodeId.endsWith(`::${itemName}`) || nodeId.endsWith(itemName);
+  };
+
+  for (const sf of shortSummaryFailures) {
+    const existing = failures.find((f) => !f.matchedSummary && matchesNodeId(f.name, sf.nodeId));
+    if (existing) {
+      existing.nodeId = sf.nodeId;
+      existing.matchedSummary = true;
+      if ((!existing.reason || existing.reason === '(see traceback via refId)') && sf.reason) {
+        existing.reason = sf.reason;
+      }
+    } else {
+      failures.push({
+        name: sf.nodeId,
+        nodeId: sf.nodeId,
+        location: null,
+        reason: sf.reason || '(see raw output via refId)',
+        rawStartLine: sf.rawLine,
+        rawEndLine: sf.rawLine,
+        matchedSummary: true,
+      });
+    }
+  }
+
+  for (const se of shortSummaryErrors) {
+    const existing = errors.find((e) => !e.matchedSummary && matchesNodeId(e.name, se.nodeId));
+    if (existing) {
+      existing.nodeId = se.nodeId;
+      existing.matchedSummary = true;
+      if ((!existing.reason || existing.reason === '(see traceback via refId)') && se.reason) {
+        existing.reason = se.reason;
+      }
+    } else {
+      errors.push({
+        subtype: se.nodeId.includes('::') ? 'error' : 'collection',
+        name: se.nodeId,
+        nodeId: se.nodeId,
+        location: null,
+        reason: se.reason || '(see raw output via refId)',
+        rawStartLine: se.rawLine,
+        rawEndLine: se.rawLine,
+        matchedSummary: true,
+      });
+    }
+  }
+
+  // Bail out if too many non-pytest trailing lines are mixed in
+  if (extraNonPytestLines.length > 4) {
+    return null;
+  }
+
+  const parsedFailed = failures.length;
+  const parsedErrors = errors.length;
+  const reportedFailed = finalSummary ? finalSummary.failed : null;
+  const reportedErrors = finalSummary ? finalSummary.errors : null;
+  const passedCount = finalSummary ? finalSummary.passed : 0;
+  const skippedCount = finalSummary ? finalSummary.skipped : 0;
+  const duration = finalSummary ? finalSummary.duration : null;
+
+  const countMismatch =
+    (reportedFailed !== null && reportedFailed !== parsedFailed) ||
+    (reportedErrors !== null && reportedErrors !== parsedErrors);
+
+  const summaryParts = [];
+  if (countMismatch) {
+    summaryParts.push(`parsed ${parsedFailed} failed, ${parsedErrors} error${parsedErrors === 1 ? '' : 's'} vs reported ${reportedFailed} failed, ${reportedErrors} error${reportedErrors === 1 ? '' : 's'}`);
+  } else {
+    summaryParts.push(`${parsedFailed} failed`);
+    if (parsedErrors > 0) summaryParts.push(`${parsedErrors} error${parsedErrors === 1 ? '' : 's'}`);
+  }
+  if (passedCount > 0) summaryParts.push(`${passedCount} passed`);
+  if (skippedCount > 0) summaryParts.push(`${skippedCount} skipped`);
+
+  const header = `pytest${countMismatch ? ' (partial parse)' : ''}: ${summaryParts.join(', ')}${duration ? ` (${duration})` : ''}`;
+
+  const extraReserve = (interruptedNote ? 1 : 0) + (extraNonPytestLines.length > 0 ? extraNonPytestLines.length + 1 : 0);
+  const effectiveLimit = Math.max(10, limit - extraReserve);
+  const outLines = [header];
+  if (interruptedNote) {
+    outLines.push(`! ${interruptedNote} [raw L${interruptedLine}]`);
+  }
+
+  const omittedItems = [];
+  const emitGroup = (title, items, formatItem) => {
+    if (items.length === 0) return;
+    if (outLines.length + 2 > effectiveLimit) {
+      omittedItems.push(...items);
+      return;
+    }
+    outLines.push(`${title} (${items.length}):`);
+    for (let k = 0; k < items.length; k++) {
+      const remaining = items.length - k;
+      const slotsLeft = effectiveLimit - outLines.length;
+      if (slotsLeft <= 1 && (remaining > 1 || omittedItems.length > 0)) {
+        omittedItems.push(...items.slice(k));
+        break;
+      }
+      outLines.push(formatItem(items[k]));
+    }
+  };
+
+  emitGroup('COLLECTION / SETUP ERRORS', errors, (e) => {
+    const label = e.nodeId || e.name;
+    const loc = e.location ? ` (${e.location})` : '';
+    const span = formatRawSpan(e.rawStartLine, e.rawEndLine);
+    return `  [${e.subtype}] ${label}${loc}: ${e.reason} [traceback raw ${span}]`;
+  });
+
+  emitGroup('FAILURES', failures, (f) => {
+    const label = f.nodeId || f.name;
+    const loc = f.location ? ` (${f.location})` : '';
+    const span = formatRawSpan(f.rawStartLine, f.rawEndLine);
+    return `  ${label}${loc}: ${f.reason} [traceback raw ${span}]`;
+  });
+
+  if (omittedItems.length > 0) {
+    const omRanges = omittedItems.map((it) => [it.rawStartLine, it.rawEndLine]);
+    outLines.push(`... [${omittedItems.length} more pytest failures/errors omitted, raw ${formatRawSpans(omRanges, lines)}] ...`);
+  }
+
+  if (extraNonPytestLines.length > 0) {
+    outLines.push(`additional non-pytest lines (${extraNonPytestLines.length}):`);
+    for (const ex of extraNonPytestLines) {
+      outLines.push(`  [raw L${ex.lineNo}] ${ex.text}`);
+    }
+  }
+
+  const out = outLines.join('\n');
+  const savedPct = rawInput.length > 0 ? Math.max(0, Math.round((1 - out.length / rawInput.length) * 100)) : 0;
+  return {
+    text: out,
+    originalLines: lines.length,
+    outputLines: outLines.length,
+    failedCount: parsedFailed,
+    errorCount: parsedErrors,
+    passedCount,
+    reportedFailedCount: reportedFailed,
+    reportedErrorCount: reportedErrors,
+    partialParse: countMismatch,
+    savedPct,
+    mode: 'cli-pytest',
+  };
+}
+
 function compressLogText(logText, maxLines = 80, options = {}) {
   const rawInput = String(logText || '');
   const attachCache = (result) => {
@@ -2980,6 +3332,9 @@ function compressLogText(logText, maxLines = 80, options = {}) {
 
   const eslintCompact = tryCompressEslintOutput(rawInput, maxLines);
   if (eslintCompact) return attachCache(eslintCompact);
+
+  const pytestCompact = tryCompressPytestOutput(rawInput, maxLines);
+  if (pytestCompact) return attachCache(pytestCompact);
 
   const raw = rawInput.replace(ANSI_RE, '').replace(/\r\n/g, '\n');
   const lines = raw.split('\n');

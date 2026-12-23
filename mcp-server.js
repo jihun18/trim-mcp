@@ -60,7 +60,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.9.1',
+  version: '2.10.0',
 };
 
 const DASHBOARD_URI = 'ui://trim/dashboard.html';
@@ -546,6 +546,7 @@ function handleRequest(req) {
                 : res.mode === 'git-diff' ? `git-diff (${res.originalLines}L)`
                 : res.mode === 'cli-tsc' ? `tsc (${res.errorCount}E)`
                 : res.mode === 'cli-eslint' ? `eslint (${res.errorCount}E/${res.warningCount}W)`
+                : res.mode === 'cli-pytest' ? `pytest (${res.failedCount}F/${res.errorCount}E)`
                 : `${res.originalLines} lines`,
             originalChars: rawText.length,
             outputChars: res.text.length,
@@ -567,7 +568,9 @@ function handleRequest(req) {
                     ? `TRIM tsc${res.partialParse ? ` (partial parse: ${res.errorCount}E vs ${res.reportedErrorCount}E reported)` : `: ${res.errorCount}E${res.warningCount ? `/${res.warningCount}W` : ''}`} · ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)${refTag}`
                     : res.mode === 'cli-eslint'
                       ? `TRIM eslint${res.partialParse ? ` (partial parse: ${res.errorCount}E/${res.warningCount}W vs ${res.reportedErrorCount}E/${res.reportedWarningCount}W reported)` : `: ${res.errorCount}E/${res.warningCount}W`} · ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)${refTag}`
-                      : `TRIM Compressed Log: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)${refTag}`;
+                      : res.mode === 'cli-pytest'
+                        ? `TRIM pytest${res.partialParse ? ` (partial parse: ${res.failedCount}F/${res.errorCount}E vs ${res.reportedFailedCount}F/${res.reportedErrorCount}E reported)` : `: ${res.failedCount}F${res.errorCount ? `/${res.errorCount}E` : ''}/${res.passedCount}P`} · ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)${refTag}`
+                        : `TRIM Compressed Log: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)${refTag}`;
           textResult = formatToolOutput(activeProfile, 'log', meta, res.text);
         }
       } else if (toolName === 'trim_budget_check') {

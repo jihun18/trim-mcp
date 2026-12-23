@@ -464,7 +464,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.9.1');
+    assert.equal(initRes.result.serverInfo.version, '2.10.0');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -4277,6 +4277,201 @@ test('v2.9.1 CLI compression safety: mixed tsc+eslint+npm output never drops dia
       const misMcp = (await waitForId(4)).result.content[0].text;
       assert.ok(misMcp.includes('partial parse: 1E/0W vs 2E/0W reported'), misMcp);
       assert.ok(misMcp.includes('CUSTOM_UNPARSED_DIAGNOSTIC'), misMcp);
+    } finally {
+      child.kill();
+    }
+  } finally {
+    clearLogCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.10.0 tsc indented failure guard and pytest CLI compression (collection errors, assertion failures, traceback refId recovery over MCP)', async () => {
+  clearLogCache();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v2100-test-'));
+  try {
+    // 1. Indented npm ERR! right after a tsc diagnostic must NOT be folded into tsc code frame
+    const tscIndentedErr = [
+      'src/auth.ts(10,3): error TS2345: Argument of type \'string\' is not assignable to parameter of type \'number\'.',
+      '  Type \'string\' is not assignable to type \'number\'.',
+      '  npm ERR! Lifecycle script `typecheck` failed with error',
+      '  npm ERR!   code ELIFECYCLE',
+    ].join('\n');
+    const tscIndRes = compressLogText(tscIndentedErr, 20);
+    assert.equal(tscIndRes.mode, 'cli-tsc');
+    assert.ok(tscIndRes.text.includes('10:3 error TS2345:') && tscIndRes.text.includes('[raw L1-L2]'), tscIndRes.text);
+    assert.ok(tscIndRes.text.includes('additional non-tsc lines (2):'), tscIndRes.text);
+    assert.ok(tscIndRes.text.includes('[raw L3] npm ERR! Lifecycle script `typecheck` failed with error'), tscIndRes.text);
+    assert.ok(tscIndRes.text.includes('[raw L4] npm ERR!   code ELIFECYCLE'), tscIndRes.text);
+
+    // 2. Realistic verbose pytest output mixing 40 PASSED lines, 1 collection error, and 2 assertion/exception failures
+    const pytestLines = [
+      '============================= test session starts ==============================',
+      'platform linux -- Python 3.12.3, pytest-8.3.2, pluggy-1.5.0',
+      'rootdir: /workspace',
+      'collected 42 items / 1 error',
+      '',
+    ];
+    for (let i = 1; i <= 40; i++) {
+      pytestLines.push(`tests/test_ok.py::test_case_${i} \x1b[32mPASSED\x1b[0m [${String(Math.round((i / 42) * 100)).padStart(3)}%]`);
+    }
+    pytestLines.push(
+      '',
+      '==================================== ERRORS ====================================',
+      '____________________ ERROR collecting tests/test_broken.py _____________________',
+      'ImportError while importing test module \'/workspace/tests/test_broken.py\'.',
+      'Traceback:',
+      '/usr/lib/python3.12/importlib/__init__.py:90: in import_module',
+      '    return _bootstrap._gcd_import(name[level:], package, level)',
+      'tests/test_broken.py:2: in <module>',
+      '    import nonexistent_pkg',
+      '\x1b[31mE   ModuleNotFoundError: No module named \'nonexistent_pkg\'\x1b[0m',
+      '=================================== FAILURES ===================================',
+      '_______________________________ test_divide_zero _______________________________',
+      '',
+      '    def test_divide_zero():',
+      '        result = divide(10, 2)',
+      '>       assert result == 4',
+      '\x1b[31mE       assert 5.0 == 4\x1b[0m',
+      '',
+      'tests/test_math.py:18: AssertionError',
+      '__________________________ TestAuth.test_expired_jwt ___________________________',
+      '',
+      '    def test_expired_jwt(self):',
+      '>       verify_token("expired")',
+      '\x1b[31mE       ValueError: Token expired at 2026-01-01\x1b[0m',
+      '',
+      'tests/test_auth.py:44: ValueError',
+      '=========================== short test summary info ============================',
+      'ERROR tests/test_broken.py',
+      'FAILED tests/test_math.py::test_divide_zero - assert 5.0 == 4',
+      'FAILED tests/test_auth.py::TestAuth::test_expired_jwt - ValueError: Token expired at 2026-01-01',
+      '=================== 2 failed, 40 passed, 1 error in 0.84s ======================'
+    );
+    const rawPytest = pytestLines.join('\n');
+
+    const pyRes = compressLogText(rawPytest, 25);
+    assert.equal(pyRes.mode, 'cli-pytest');
+    assert.equal(pyRes.failedCount, 2);
+    assert.equal(pyRes.errorCount, 1);
+    assert.equal(pyRes.passedCount, 40);
+    assert.equal(pyRes.partialParse, false);
+    assert.ok(pyRes.savedPct >= 65, `expected strong pytest compression, got -${pyRes.savedPct}%`);
+    assert.ok(pyRes.text.includes('COLLECTION / SETUP ERRORS (1):'), pyRes.text);
+    assert.ok(pyRes.text.includes('[collection] tests/test_broken.py') && pyRes.text.includes('ModuleNotFoundError'), pyRes.text);
+    assert.ok(pyRes.text.includes('FAILURES (2):'), pyRes.text);
+    assert.ok(pyRes.text.includes('tests/test_math.py::test_divide_zero (tests/test_math.py:18): assert 5.0 == 4'), pyRes.text);
+    assert.ok(pyRes.text.includes('tests/test_auth.py::TestAuth::test_expired_jwt (tests/test_auth.py:44): ValueError: Token expired at 2026-01-01'), pyRes.text);
+
+    // 3. Collection-only SyntaxError with Interrupted banner
+    const syntaxCollectLog = [
+      '============================= test session starts ==============================',
+      'collected 0 items / 1 error',
+      '==================================== ERRORS ====================================',
+      '____________________ ERROR collecting tests/test_syntax.py _____________________',
+      'E     File "/workspace/tests/test_syntax.py", line 3',
+      'E       def broken( :',
+      'E                   ^',
+      'E   SyntaxError: invalid syntax',
+      '!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!',
+      '=============================== 1 error in 0.11s ===============================',
+    ].join('\n');
+    const synRes = compressLogText(syntaxCollectLog, 20);
+    assert.equal(synRes.mode, 'cli-pytest');
+    assert.equal(synRes.errorCount, 1);
+    assert.equal(synRes.failedCount, 0);
+    assert.ok(synRes.text.includes('SyntaxError: invalid syntax'), synRes.text);
+    assert.ok(synRes.text.includes('Interrupted: 1 error during collection'), synRes.text);
+
+    // 4. All-passing verbose run compresses cleanly to 1 summary line
+    const allPassLog = [
+      '============================= test session starts ==============================',
+      ...Array.from({ length: 30 }, (_, idx) => `tests/test_ok.py::test_${idx + 1} PASSED`),
+      '============================== 30 passed in 0.25s ==============================',
+    ].join('\n');
+    const passRes = compressLogText(allPassLog, 20);
+    assert.equal(passRes.mode, 'cli-pytest');
+    assert.equal(passRes.outputLines, 1);
+    assert.equal(passRes.text, 'pytest: 0 failed, 30 passed (0.25s)');
+
+    // 5. Truncated pytest run whose summary disagrees with parsed failure count flags partialParse
+    const truncPytest = [
+      '============================= test session starts ==============================',
+      '=================================== FAILURES ===================================',
+      '_______________________________ test_one _______________________________',
+      'E   AssertionError: boom',
+      'tests/test_a.py:5: AssertionError',
+      '=================== 3 failed, 10 passed in 0.40s ======================',
+    ].join('\n');
+    const truncRes = compressLogText(truncPytest, 20);
+    assert.equal(truncRes.mode, 'cli-pytest');
+    assert.equal(truncRes.partialParse, true);
+    assert.ok(truncRes.text.includes('partial parse') && truncRes.text.includes('parsed 1 failed, 0 errors vs reported 3 failed, 0 errors'), truncRes.text);
+
+    // 6. Live MCP stdio E2E: compress pytest -> follow traceback raw spans via refId -> verify verbatim ANSI traceback + indented npm ERR! in tsc
+    const cpFile = path.join(tmpDir, 'cp.json');
+    const statsFile = path.join(tmpDir, 'stats.jsonl');
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: cpFile, TRIM_STATS_FILE: statsFile },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (msg) => child.stdin.write(`${JSON.stringify(msg)}\n`);
+    const waitForId = (id) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const t = setInterval(() => {
+          const found = responses.find((r) => r.id === id);
+          if (found) { clearInterval(t); resolve(found); }
+          else if (Date.now() - start > 5000) { clearInterval(t); reject(new Error(`Timeout id=${id}`)); }
+        }, 15);
+      });
+    const parseMcpBody = (mcpText) => {
+      const idx = mcpText.indexOf('\n\n');
+      assert.ok(idx > 0);
+      return { header: mcpText.slice(0, idx), body: mcpText.slice(idx + 2) };
+    };
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'codex', version: '1.0' } } });
+      await waitForId(1);
+
+      // 6a. Indented npm ERR! in tsc preserved over MCP
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { text: tscIndentedErr } } });
+      const tscMcp = (await waitForId(2)).result.content[0].text;
+      assert.ok(tscMcp.includes('TS2345') && tscMcp.includes('npm ERR! Lifecycle script'), tscMcp);
+
+      // 6b. pytest over MCP -> recover BOTH collection error traceback and assertion failure traceback verbatim via refId
+      send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { text: rawPytest, maxLines: 25 } } });
+      const pyMcp = parseMcpBody((await waitForId(3)).result.content[0].text);
+      assert.ok(pyMcp.header.includes('TRIM pytest: 2F/1E/40P'), pyMcp.header);
+      const pyRef = pyMcp.header.match(/refId=(log-\d+-[0-9a-f]+)/)[1];
+
+      const errSpan = pyMcp.body.match(/\[collection\] tests\/test_broken\.py.*?\[traceback raw L(\d+)-L(\d+)\]/);
+      assert.ok(errSpan, `expected collection error traceback span: ${pyMcp.body}`);
+      send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { refId: pyRef, startLine: Number(errSpan[1]), endLine: Number(errSpan[2]) } } });
+      const rawErrTb = parseMcpBody((await waitForId(4)).result.content[0].text);
+      assert.ok(rawErrTb.body.includes('import nonexistent_pkg') && rawErrTb.body.includes('\x1b[31mE   ModuleNotFoundError'), rawErrTb.body);
+
+      const failSpan = pyMcp.body.match(/test_divide_zero.*?\[traceback raw L(\d+)-L(\d+)\]/);
+      assert.ok(failSpan, `expected failure traceback span: ${pyMcp.body}`);
+      send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { refId: pyRef, startLine: Number(failSpan[1]), endLine: Number(failSpan[2]) } } });
+      const rawFailTb = parseMcpBody((await waitForId(5)).result.content[0].text);
+      assert.ok(rawFailTb.body.includes('>       assert result == 4') && rawFailTb.body.includes('\x1b[31mE       assert 5.0 == 4\x1b[0m'), rawFailTb.body);
+
+      // 6c. Partial parse header surfaced over MCP
+      send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { text: truncPytest } } });
+      const truncMcp = (await waitForId(6)).result.content[0].text;
+      assert.ok(truncMcp.includes('partial parse: 1F/0E vs 3F/0E reported'), truncMcp);
     } finally {
       child.kill();
     }
