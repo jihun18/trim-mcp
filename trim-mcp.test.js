@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.6.5');
+    assert.equal(initRes.result.serverInfo.version, '2.6.6');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -2962,6 +2962,117 @@ test('v2.6.5 audit round-28 regressions: Poppler error attribution never taints 
     assert.equal(r3.pages[1].status, 'ok');
     assert.equal(r3.truncated, true, 'ambiguous error must still flag document-level truncated=true');
     assert.ok(r3.warning && r3.warning.includes('bad-lzw'), 'ambiguous error must still emit document-level warning');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.6.6 audit round-29 regressions: unlocated document warning persists from trim_search_files to trim_read_excerpt(page) while keeping pageStatus=ok and healthy sibling pages clean', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v266-test-'));
+  try {
+    const twoLzwPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+      Buffer.from('6 0 obj\n<< /Length 12 /Filter /LZWDecode >>\nstream\nvalidlzwdata\nendstream\nendobj\n', 'latin1'),
+      Buffer.from('7 0 obj\n<< /Length 12 /Filter /LZWDecode >>\nstream\nbadlzwstream\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const pdfDir = path.join(tmpDir, 'docs');
+    fs.mkdirSync(pdfDir);
+    const pdfPath = path.join(pdfDir, 'ambiguous-lzw.pdf');
+    fs.writeFileSync(pdfPath, twoLzwPdf);
+
+    // Cross-platform mock pdftotext returning p.1 + p.2 text with unlocated stderr "Bad LZW stream"
+    const mockScript = path.join(tmpDir, 'mock-poppler.js');
+    fs.writeFileSync(
+      mockScript,
+      `if (process.argv.includes('-v')) { process.stderr.write('pdftotext version 25.03.0\\n'); process.exit(0); }\n` +
+      `process.stderr.write('Syntax Error: Bad LZW stream\\n');\n` +
+      `process.stdout.write('Intro on page one\\n\\fTarget clause on page two\\n\\f');\n` +
+      `process.exit(0);\n`,
+      'utf8'
+    );
+    const mockBin = [process.execPath, mockScript];
+
+    // 1. Direct readFileExcerpt(page: 2) keeps pageStatus='ok' AND preserves unlocated document warning
+    const searchRes = searchFiles(pdfDir, 'Target clause', { pdfEngine: 'pdftotext', pdftotextBin: mockBin });
+    assert.ok(searchRes.text.includes('(p.2):'), searchRes.text);
+    assert.ok(searchRes.text.includes('pdf-pdftotext-stream-error:bad-lzw'), searchRes.text);
+
+    const page2Res = readFileExcerpt(pdfPath, '', 1200, { page: 2, pdfEngine: 'pdftotext', pdftotextBin: mockBin });
+    assert.equal(page2Res.pageStatus, 'ok', 'pageStatus must stay ok when error location is unknown');
+    assert.equal(page2Res.text, 'Target clause on page two');
+    assert.ok(page2Res.warning && page2Res.warning.includes('pdf-pdftotext-stream-error:bad-lzw'), `page read must carry unlocated doc warning: ${page2Res.warning}`);
+    assert.ok(page2Res.docWarning && page2Res.docWarning.includes('pdf-pdftotext-stream-error:bad-lzw'));
+
+    // 2. When error IS pinpointed via byte offset to p.2, reading healthy p.1 must NOT inherit p.2's warning
+    const obj7Off = twoLzwPdf.toString('latin1').indexOf('badlzwstream');
+    const pinnedScript = path.join(tmpDir, 'mock-poppler-pinned.js');
+    fs.writeFileSync(
+      pinnedScript,
+      `if (process.argv.includes('-v')) { process.stderr.write('pdftotext version 25.03.0\\n'); process.exit(0); }\n` +
+      `process.stderr.write('Syntax Error (${obj7Off}): Bad LZW stream\\n');\n` +
+      `process.stdout.write('Intro on page one\\n\\fTarget clause on page two\\n\\f');\n` +
+      `process.exit(0);\n`,
+      'utf8'
+    );
+    const pinnedBin = [process.execPath, pinnedScript];
+    const p1Clean = readFileExcerpt(pdfPath, '', 1200, { page: 1, pdfEngine: 'pdftotext', pdftotextBin: pinnedBin });
+    assert.equal(p1Clean.pageStatus, 'ok');
+    assert.equal(p1Clean.warning, undefined, 'healthy p.1 must not inherit page-scoped p.2 error');
+    const p2Pinned = readFileExcerpt(pdfPath, '', 1200, { page: 2, pdfEngine: 'pdftotext', pdftotextBin: pinnedBin });
+    assert.equal(p2Pinned.pageStatus, 'partial');
+    assert.ok(p2Pinned.warning && p2Pinned.warning.includes('bad-lzw'));
+
+    // 3. Live MCP end-to-end verification via TRIM_PDFTOTEXT_BIN wrapper
+    const isWin = process.platform === 'win32';
+    const wrapperPath = path.join(tmpDir, isWin ? 'mock-pdftotext.cmd' : 'mock-pdftotext.sh');
+    if (isWin) {
+      fs.writeFileSync(wrapperPath, `@"${process.execPath}" "${mockScript}" %*\r\n`, 'utf8');
+    } else {
+      fs.writeFileSync(wrapperPath, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}" "$@"\n`, 'utf8');
+      fs.chmodSync(wrapperPath, 0o755);
+    }
+    const cpFile = path.join(tmpDir, 'cp.json');
+    const statsFile = path.join(tmpDir, 'stats.jsonl');
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: cpFile, TRIM_STATS_FILE: statsFile, TRIM_PDF_ENGINE: 'pdftotext', TRIM_PDFTOTEXT_BIN: wrapperPath },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (msg) => child.stdin.write(`${JSON.stringify(msg)}\n`);
+    const waitForId = (id) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const t = setInterval(() => {
+          const found = responses.find((r) => r.id === id);
+          if (found) { clearInterval(t); resolve(found); }
+          else if (Date.now() - start > 5000) { clearInterval(t); reject(new Error(`Timeout id=${id}`)); }
+        }, 20);
+      });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } } });
+      await waitForId(1);
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: pdfPath, page: 2 } } });
+      const mcpPage2 = (await waitForId(2)).result.content[0].text;
+      assert.ok(mcpPage2.includes('p.2/2') && mcpPage2.includes('status=ok'), mcpPage2);
+      assert.ok(mcpPage2.includes('Target clause on page two'), mcpPage2);
+      assert.ok(mcpPage2.includes('WARNING (pdf-pdftotext-stream-error:bad-lzw)'), `MCP page read must preserve unlocated doc warning: ${mcpPage2}`);
+    } finally {
+      child.kill();
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

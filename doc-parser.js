@@ -3005,6 +3005,9 @@ function resolvePdftotextCommand(customBin = null) {
     return { cmd: customBin[0], prefixArgs: customBin.slice(1), cacheKey: null };
   }
   const bin = customBin || process.env.TRIM_PDFTOTEXT_BIN || 'pdftotext';
+  if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(bin)) {
+    return { cmd: process.env.ComSpec || 'cmd.exe', prefixArgs: ['/d', '/c', bin], cacheKey: customBin ? null : bin };
+  }
   return { cmd: bin, prefixArgs: [], cacheKey: customBin ? null : bin };
 }
 
@@ -3156,13 +3159,19 @@ function extractPdfWithPdftotext(buf, state = null) {
     }
 
     if (popplerStreamError) {
-      if (Array.isArray(state.warnings) && !state.warnings.includes(popplerStreamError)) {
-        state.warnings.push(popplerStreamError);
-      }
       if (!anyPageFlaggedForStreamErr) {
         // Location could not be pinned to a specific page -> keep individual page statuses untouched,
-        // and surface a clear document-level warning + truncated flag.
+        // and surface a clear document-level (unlocated) warning + truncated flag.
+        if (Array.isArray(state.warnings) && !state.warnings.includes(popplerStreamError)) {
+          state.warnings.push(popplerStreamError);
+        }
         state.truncated = true;
+      } else if (attributedPages.size > 0) {
+        // Page-scoped Poppler diagnostic so healthy sibling pages do not inherit this warning on page reads
+        const pageScopedWarn = `${popplerStreamError}:pages=${formatCompactPageList([...attributedPages].map((idx) => idx + 1).sort((a, b) => a - b))}`;
+        if (Array.isArray(state.warnings) && !state.warnings.includes(pageScopedWarn)) {
+          state.warnings.push(pageScopedWarn);
+        }
       }
     }
     applyPageStatusSummaryToState(state, pageRecords);

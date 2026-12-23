@@ -691,7 +691,7 @@ function loadFileTextCached(filePath, options = {}) {
   const name = path.basename(resolved);
   const ext = normalizeExt(name);
   const pdfEngineKey = ext === '.pdf'
-    ? String((options && options.pdfEngine) || process.env.TRIM_PDF_ENGINE || 'auto').toLowerCase()
+    ? `${String((options && options.pdfEngine) || process.env.TRIM_PDF_ENGINE || 'auto').toLowerCase()}|${options && options.pdftotextBin ? JSON.stringify(options.pdftotextBin) : (process.env.TRIM_PDFTOTEXT_BIN || '')}`
     : '';
   const cacheKey = `${resolved}|${stat.mtimeMs}|${stat.size}|${pdfEngineKey}`;
   if (fileCache.has(cacheKey)) {
@@ -717,7 +717,11 @@ function loadFileTextCached(filePath, options = {}) {
   let pages = null;
   let pageLineRanges = null;
   if (isBinaryDocumentExt(ext)) {
-    const parsed = extractDocumentText(buf, name, { maxChars: 2_000_000, pdfEngine: options && options.pdfEngine });
+    const parsed = extractDocumentText(buf, name, {
+      maxChars: 2_000_000,
+      pdfEngine: options && options.pdfEngine,
+      pdftotextBin: options && options.pdftotextBin,
+    });
     rawText = parsed && parsed.text ? parsed.text : '';
     format = (parsed && parsed.format) || format;
     docTruncated = Boolean(parsed && parsed.truncated);
@@ -812,6 +816,18 @@ function readFileExcerpt(filePath, query = '', maxChars = 4800, options = {}) {
           ? `pdf-no-text-layer-ocr-needed:pages=${pageNum}`
           : `pdf-page-${rec.status}:pages=${pageNum}${rec.reason ? ` (${rec.reason})` : ''}`)
       : null;
+    // Carry over unlocated document-level warnings (those without `:pages=`) without mutating pageStatus
+    const docLevelWarnings = loaded.docWarning
+      ? String(loaded.docWarning)
+          .split(/\s*;\s*/)
+          .filter((w) => w && !/:pages=/.test(w))
+      : [];
+    const warningParts = [];
+    if (pageWarning) warningParts.push(pageWarning);
+    for (const dw of docLevelWarnings) {
+      if (!warningParts.includes(dw)) warningParts.push(dw);
+    }
+    const combinedWarning = warningParts.length > 0 ? warningParts.join('; ') : null;
     const out = {
       file: loaded.file,
       path: loaded.path,
@@ -830,7 +846,8 @@ function readFileExcerpt(filePath, query = '', maxChars = 4800, options = {}) {
       savedPct,
     };
     if (rec.reason) out.pageReason = rec.reason;
-    if (pageWarning) out.warning = pageWarning;
+    if (combinedWarning) out.warning = combinedWarning;
+    if (docLevelWarnings.length > 0) out.docWarning = docLevelWarnings.join('; ');
     if (rec.status === 'ocr-needed') {
       out.ocrNeeded = true;
       out.ocrPages = [pageNum];
