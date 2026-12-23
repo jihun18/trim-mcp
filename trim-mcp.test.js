@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.4.12');
+    assert.equal(initRes.result.serverInfo.version, '2.4.13');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -1787,6 +1787,55 @@ test('v2.4.12 audit round-13 regressions: WinAnsi í width (íííííííí wor
       )
     );
     assert.equal(readFileExcerpt(pSym, '', 1200).text, 'αβχδ');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.4.13 audit round-14 regressions: Times-Roman ÆÆÆÆÆÆÆÆ word, MacRoman dotlessi ı, Symbol 25″', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-r14-test-'));
+  const makeFontPdf = (fontDict, ops) => {
+    const st = zlib.deflateSync(Buffer.from(ops, 'latin1'));
+    return Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Type /Font ${fontDict} >>\nendobj\n`, 'latin1'),
+      Buffer.from(`5 0 obj\n<< /Length ${st.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), st, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+  };
+  try {
+    // 1. Times-Roman 12pt: Æ (0xC6) width = 889 -> 8 * 889/1000 * 12 = 85.344pt, + 3.5pt space -> x = 160.844
+    const pAe = path.join(tmpDir, 'times-ae.pdf');
+    fs.writeFileSync(
+      pAe,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding',
+        'BT /F1 12 Tf 1 0 0 1 72 720 Tm <C6C6C6C6C6C6C6C6> Tj 1 0 0 1 160.844 720 Tm (word) Tj ET'
+      )
+    );
+    assert.equal(readFileExcerpt(pAe, '', 1200).text, 'ÆÆÆÆÆÆÆÆ word');
+
+    // 2. MacRomanEncoding 0xF5 -> dotlessi ı (\u0131), NOT õ
+    const pMac = path.join(tmpDir, 'macroman-dotlessi.pdf');
+    fs.writeFileSync(
+      pMac,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /Helvetica /Encoding /MacRomanEncoding',
+        'BT /F1 12 Tf (\\365) Tj ET'
+      )
+    );
+    assert.equal(readFileExcerpt(pMac, '', 1200).text, '\u0131');
+
+    // 3. Symbol font 0xB2 (\262) -> double prime ″ (25″)
+    const pSec = path.join(tmpDir, 'symbol-second.pdf');
+    fs.writeFileSync(
+      pSec,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /Symbol',
+        'BT /F1 12 Tf (25\\262) Tj ET'
+      )
+    );
+    assert.equal(readFileExcerpt(pSec, '', 1200).text, '25\u2033');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

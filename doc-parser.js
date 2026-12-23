@@ -465,24 +465,19 @@ const WINANSI_80_9F = {
   0x9E: '\u017E', 0x9F: '\u0178',
 };
 
-// PDF MacRomanEncoding 0x80..0xFF mappings (subset of codes differing from Latin-1)
-const MACROMAN_80_FF = {
-  0x80: '\u00C4', 0x81: '\u00C5', 0x82: '\u00C7', 0x83: '\u00C9', 0x84: '\u00D1', 0x85: '\u00D6', 0x86: '\u00DC', 0x87: '\u00E1',
-  0x88: '\u00E0', 0x89: '\u00E2', 0x8A: '\u00E4', 0x8B: '\u00E3', 0x8C: '\u00E5', 0x8D: '\u00E7', 0x8E: '\u00E9', 0x8F: '\u00E8',
-  0x90: '\u00EA', 0x91: '\u00EB', 0x92: '\u00ED', 0x93: '\u00EC', 0x94: '\u00EE', 0x95: '\u00EF', 0x96: '\u00F1', 0x97: '\u00F3',
-  0x98: '\u00F2', 0x99: '\u00F4', 0x9A: '\u00F6', 0x9B: '\u00F5', 0x9C: '\u00FA', 0x9D: '\u00F9', 0x9E: '\u00FB', 0x9F: '\u00FC',
-  0xA0: '\u2020', 0xA1: '\u00B0', 0xA2: '\u00A2', 0xA3: '\u00A3', 0xA4: '\u00A7', 0xA5: '\u2022', 0xA6: '\u00B6', 0xA7: '\u00DF',
-  0xA8: '\u00AE', 0xA9: '\u00A9', 0xAA: '\u2122', 0xAB: '\u00B4', 0xAC: '\u00A8', 0xAE: '\u00C6', 0xAF: '\u00D8',
-  0xB1: '\u00B1', 0xB4: '\u00A5', 0xB5: '\u00B5', 0xBA: '\u00AA', 0xBB: '\u00BA', 0xBE: '\u00E6', 0xBF: '\u00F8',
-  0xC0: '\u00BF', 0xC1: '\u00A1', 0xC2: '\u00AC', 0xC4: '\u0192', 0xC7: '\u00AB', 0xC8: '\u00BB', 0xC9: '\u2026', 0xCA: ' ',
-  0xCB: '\u00C0', 0xCC: '\u00C3', 0xCD: '\u00D5', 0xCE: '\u0152', 0xCF: '\u0153', 0xD0: '\u2013', 0xD1: '\u2014', 0xD2: '\u201C',
-  0xD3: '\u201D', 0xD4: '\u2018', 0xD5: '\u2019', 0xD6: '\u00F7', 0xD8: '\u00FF', 0xD9: '\u0178', 0xDB: '\u20AC', 0xDC: '\u2039',
-  0xDD: '\u203A', 0xDE: 'fi', 0xDF: 'fl', 0xE0: '\u2021', 0xE1: '\u00B7', 0xE2: '\u201A', 0xE3: '\u201E', 0xE4: '\u2030',
-  0xE5: '\u00C2', 0xE6: '\u00CA', 0xE7: '\u00C1', 0xE8: '\u00CB', 0xE9: '\u00C8', 0xEA: '\u00CD', 0xEB: '\u00CE', 0xEC: '\u00CF',
-  0xED: '\u00CC', 0xEE: '\u00D3', 0xEF: '\u00D4', 0xF1: '\u00D2', 0xF2: '\u00DA', 0xF3: '\u00DB', 0xF4: '\u00D9',
-};
+// Complete PDF 1.7 Annex D.2 MacRomanEncoding table for 0x80..0xFF (all 128 code points)
+const MACROMAN_80_FF = [
+  '\u00C4','\u00C5','\u00C7','\u00C9','\u00D1','\u00D6','\u00DC','\u00E1','\u00E0','\u00E2','\u00E4','\u00E3','\u00E5','\u00E7','\u00E9','\u00E8',
+  '\u00EA','\u00EB','\u00ED','\u00EC','\u00EE','\u00EF','\u00F1','\u00F3','\u00F2','\u00F4','\u00F6','\u00F5','\u00FA','\u00F9','\u00FB','\u00FC',
+  '\u2020','\u00B0','\u00A2','\u00A3','\u00A7','\u2022','\u00B6','\u00DF','\u00AE','\u00A9','\u2122','\u00B4','\u00A8','\u2260','\u00C6','\u00D8',
+  '\u221E','\u00B1','\u2264','\u2265','\u00A5','\u00B5','\u2202','\u2211','\u220F','\u03C0','\u222B','\u00AA','\u00BA','\u03A9','\u00E6','\u00F8',
+  '\u00BF','\u00A1','\u00AC','\u221A','\u0192','\u2248','\u2206','\u00AB','\u00BB','\u2026',' ',     '\u00C0','\u00C3','\u00D5','\u0152','\u0153',
+  '\u2013','\u2014','\u201C','\u201D','\u2018','\u2019','\u00F7','\u25CA','\u00FF','\u0178','\u2044','\u20AC','\u2039','\u203A','fi',    'fl',
+  '\u2021','\u00B7','\u201A','\u201E','\u2030','\u00C2','\u00CA','\u00C1','\u00CB','\u00C8','\u00CD','\u00CE','\u00CF','\u00CC','\u00D3','\u00D4',
+  '\uF8FF','\u00D2','\u00DA','\u00DB','\u00D9','\u0131','\u02C6','\u02DC','\u00AF','\u02D8','\u02D9','\u02DA','\u00B8','\u02DD','\u02DB','\u02C7',
+];
 
-// PDF Symbol font encoding (PDF 1.7 Annex D.5)
+// Complete PDF 1.7 Annex D.5 Symbol font encoding
 const SYMBOL_ENCODING = (() => {
   const m = new Map();
   const upper = 'ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ';
@@ -493,14 +488,25 @@ const SYMBOL_ENCODING = (() => {
   }
   const extras = {
     0x22: '\u2200', 0x24: '\u2203', 0x27: '\u220B', 0x2A: '\u2217', 0x2D: '\u2212', 0x40: '\u2245',
-    0x5C: '\u2234', 0x5E: '\u22A5', 0x60: '\u203E', 0x7E: '\u223C', 0xA0: '\u20AC', 0xA3: '\u2264',
-    0xA5: '\u221E', 0xA6: '\u0192', 0xAB: '\u2194', 0xAC: '\u2190', 0xAD: '\u2191', 0xAE: '\u2192',
-    0xAF: '\u2193', 0xB0: '\u00B0', 0xB1: '\u00B1', 0xB3: '\u2265', 0xB4: '\u00D7', 0xB5: '\u221D',
+    0x5C: '\u2234', 0x5E: '\u22A5', 0x60: '\u203E', 0x7E: '\u223C',
+    0xA0: '\u20AC', 0xA1: '\u03D2', 0xA2: '\u2032', 0xA3: '\u2264', 0xA4: '\u2044', 0xA5: '\u221E',
+    0xA6: '\u0192', 0xA7: '\u2663', 0xA8: '\u2666', 0xA9: '\u2665', 0xAA: '\u2660', 0xAB: '\u2194',
+    0xAC: '\u2190', 0xAD: '\u2191', 0xAE: '\u2192', 0xAF: '\u2193',
+    0xB0: '\u00B0', 0xB1: '\u00B1', 0xB2: '\u2033', 0xB3: '\u2265', 0xB4: '\u00D7', 0xB5: '\u221D',
     0xB6: '\u2202', 0xB7: '\u2022', 0xB8: '\u00F7', 0xB9: '\u2260', 0xBA: '\u2261', 0xBB: '\u2248',
-    0xBC: '\u2026', 0xC5: '\u2297', 0xC6: '\u2295', 0xC7: '\u2205', 0xC8: '\u2229', 0xC9: '\u222A',
-    0xCC: '\u2282', 0xCD: '\u2286', 0xCE: '\u2208', 0xCF: '\u2209', 0xD1: '\u2207', 0xD5: '\u220F',
+    0xBC: '\u2026', 0xBD: '\u23D0', 0xBE: '\u23AF', 0xBF: '\u21B5',
+    0xC0: '\u2135', 0xC1: '\u2111', 0xC2: '\u211C', 0xC3: '\u2118', 0xC4: '\u2297', 0xC5: '\u2295',
+    0xC6: '\u2205', 0xC7: '\u2229', 0xC8: '\u222A', 0xC9: '\u2283', 0xCA: '\u2287', 0xCB: '\u2284',
+    0xCC: '\u2282', 0xCD: '\u2286', 0xCE: '\u2208', 0xCF: '\u2209',
+    0xD0: '\u2220', 0xD1: '\u2207', 0xD2: '\u00AE', 0xD3: '\u00A9', 0xD4: '\u2122', 0xD5: '\u220F',
     0xD6: '\u221A', 0xD7: '\u22C5', 0xD8: '\u00AC', 0xD9: '\u2227', 0xDA: '\u2228', 0xDB: '\u21D4',
-    0xDC: '\u21D0', 0xDE: '\u21D2', 0xE5: '\u2211', 0xF2: '\u222B',
+    0xDC: '\u21D0', 0xDD: '\u21D1', 0xDE: '\u21D2', 0xDF: '\u21D3',
+    0xE0: '\u25CA', 0xE1: '\u2329', 0xE2: '\u00AE', 0xE3: '\u00A9', 0xE4: '\u2122', 0xE5: '\u2211',
+    0xE6: '\u239B', 0xE7: '\u239C', 0xE8: '\u239D', 0xE9: '\u23A1', 0xEA: '\u23A2', 0xEB: '\u23A3',
+    0xEC: '\u23A7', 0xED: '\u23A8', 0xEE: '\u23A9', 0xEF: '\u23AA',
+    0xF1: '\u232A', 0xF2: '\u222B', 0xF3: '\u2320', 0xF4: '\u23AE', 0xF5: '\u2321', 0xF6: '\u239E',
+    0xF7: '\u239F', 0xF8: '\u23A0', 0xF9: '\u23A4', 0xFA: '\u23A5', 0xFB: '\u23A6', 0xFC: '\u23AB',
+    0xFD: '\u23AC', 0xFE: '\u23AD',
   };
   for (const [k, v] of Object.entries(extras)) m.set(Number(k), v);
   return m;
@@ -513,7 +519,7 @@ function decodeSingleByteByEncoding(code, baseEncoding) {
     return '';
   }
   if (baseEncoding === 'macroman') {
-    if (Object.prototype.hasOwnProperty.call(MACROMAN_80_FF, code)) return MACROMAN_80_FF[code];
+    if (code >= 0x80 && code <= 0xFF) return MACROMAN_80_FF[code - 0x80];
     return String.fromCharCode(code);
   }
   // Default / WinAnsiEncoding (Windows-1252)
@@ -940,19 +946,65 @@ const STD14_WIDTHS = {
   ],
 };
 
-function selectStd14Widths(baseFont) {
+// Per-family Adobe AFM extended glyph widths (1/1000 em) for non-ASCII Latin/typographic glyphs
+const STD14_EXT_WIDTHS = {
+  helvetica: {
+    '\u00C6': 1000, '\u00E6': 889, '\u0152': 1000, '\u0153': 944, '\u00DF': 611, '\u0131': 278,
+    '\u00EC': 278, '\u00ED': 278, '\u00EE': 278, '\u00EF': 278,
+    '\u20AC': 556, '\u2013': 556, '\u2014': 1000, '\u2026': 1000, '\u2018': 222, '\u2019': 222,
+    '\u201C': 333, '\u201D': 333, '\u2022': 350, '\u2122': 1000, '\u00A9': 737, '\u00AE': 737,
+    '\u00B0': 400, fi: 500, fl: 500, ffi: 778, ffl: 778,
+  },
+  helveticaBold: {
+    '\u00C6': 1000, '\u00E6': 889, '\u0152': 1000, '\u0153': 944, '\u00DF': 611, '\u0131': 278,
+    '\u00EC': 278, '\u00ED': 278, '\u00EE': 278, '\u00EF': 278,
+    '\u20AC': 556, '\u2013': 556, '\u2014': 1000, '\u2026': 1000, '\u2018': 278, '\u2019': 278,
+    '\u201C': 500, '\u201D': 500, '\u2022': 350, '\u2122': 1000, '\u00A9': 737, '\u00AE': 737,
+    '\u00B0': 400, fi: 611, fl: 611, ffi: 889, ffl: 889,
+  },
+  timesRoman: {
+    '\u00C6': 889, '\u00E6': 667, '\u0152': 889, '\u0153': 722, '\u00DF': 500, '\u0131': 278,
+    '\u00EC': 278, '\u00ED': 278, '\u00EE': 278, '\u00EF': 278,
+    '\u20AC': 500, '\u2013': 500, '\u2014': 1000, '\u2026': 1000, '\u2018': 333, '\u2019': 333,
+    '\u201C': 444, '\u201D': 444, '\u2022': 350, '\u2122': 980, '\u00A9': 760, '\u00AE': 760,
+    '\u00B0': 400, fi: 556, fl: 556, ffi: 833, ffl: 833,
+  },
+  timesBold: {
+    '\u00C6': 1000, '\u00E6': 722, '\u0152': 1000, '\u0153': 722, '\u00DF': 556, '\u0131': 278,
+    '\u00EC': 278, '\u00ED': 278, '\u00EE': 278, '\u00EF': 278,
+    '\u20AC': 500, '\u2013': 500, '\u2014': 1000, '\u2026': 1000, '\u2018': 333, '\u2019': 333,
+    '\u201C': 500, '\u201D': 500, '\u2022': 350, '\u2122': 1000, '\u00A9': 747, '\u00AE': 747,
+    '\u00B0': 400, fi: 556, fl: 556, ffi: 833, ffl: 833,
+  },
+  timesItalic: {
+    '\u00C6': 889, '\u00E6': 667, '\u0152': 944, '\u0153': 667, '\u00DF': 500, '\u0131': 278,
+    '\u00EC': 278, '\u00ED': 278, '\u00EE': 278, '\u00EF': 278,
+    '\u20AC': 500, '\u2013': 500, '\u2014': 889, '\u2026': 889, '\u2018': 333, '\u2019': 333,
+    '\u201C': 556, '\u201D': 556, '\u2022': 350, '\u2122': 980, '\u00A9': 760, '\u00AE': 760,
+    '\u00B0': 400, fi: 500, fl: 500, ffi: 778, ffl: 778,
+  },
+  timesBoldItalic: {
+    '\u00C6': 944, '\u00E6': 722, '\u0152': 944, '\u0153': 722, '\u00DF': 500, '\u0131': 278,
+    '\u00EC': 278, '\u00ED': 278, '\u00EE': 278, '\u00EF': 278,
+    '\u20AC': 500, '\u2013': 500, '\u2014': 1000, '\u2026': 1000, '\u2018': 333, '\u2019': 333,
+    '\u201C': 556, '\u201D': 556, '\u2022': 350, '\u2122': 1000, '\u00A9': 747, '\u00AE': 747,
+    '\u00B0': 400, fi: 556, fl: 556, ffi: 833, ffl: 833,
+  },
+};
+
+function selectStd14Family(baseFont) {
   const f = String(baseFont || '').replace(/^[A-Z]{6}\+/, '').toLowerCase();
   if (/times/.test(f)) {
     const bold = /bold/.test(f);
     const italic = /italic|oblique/.test(f);
-    if (bold && italic) return STD14_WIDTHS.timesBoldItalic;
-    if (bold) return STD14_WIDTHS.timesBold;
-    if (italic) return STD14_WIDTHS.timesItalic;
-    return STD14_WIDTHS.timesRoman;
+    if (bold && italic) return 'timesBoldItalic';
+    if (bold) return 'timesBold';
+    if (italic) return 'timesItalic';
+    return 'timesRoman';
   }
   if (/helvetica|arial|nimbus.*sans/.test(f)) {
-    if (/bold/.test(f)) return STD14_WIDTHS.helveticaBold;
-    return STD14_WIDTHS.helvetica;
+    if (/bold/.test(f)) return 'helveticaBold';
+    return 'helvetica';
   }
   return null;
 }
@@ -961,7 +1013,9 @@ function parseFontWidths(fontBody, objects) {
   const baseFontMatch = fontBody.match(/\/BaseFont\s*\/([^\s/<>\[\]()%{}]+)/);
   const baseFont = baseFontMatch ? decodePdfName(baseFontMatch[1]) : '';
   let isMonospace = MONOSPACE_FONT_RE.test(baseFont);
-  const std14Widths = selectStd14Widths(baseFont);
+  const std14Family = selectStd14Family(baseFont);
+  const std14Widths = std14Family ? STD14_WIDTHS[std14Family] : null;
+  const std14ExtWidths = std14Family ? STD14_EXT_WIDTHS[std14Family] : null;
 
   let firstChar = 0;
   const fcMatch = fontBody.match(/\/FirstChar\s+(\d+)/);
@@ -1016,7 +1070,7 @@ function parseFontWidths(fontBody, objects) {
     }
   }
 
-  return { baseFont, isMonospace, std14Widths, widthsMap, defaultWidth };
+  return { baseFont, isMonospace, std14Widths, std14ExtWidths, widthsMap, defaultWidth };
 }
 
 function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = null, xobjCtx = null) {
@@ -1067,22 +1121,13 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
     return !last || /\s$/.test(last);
   };
 
-  const EXTENDED_CHAR_WIDTHS = {
-    '\u20AC': 556, '\u2013': 556, '\u2014': 1000, '\u2026': 1000, '\u2018': 222, '\u2019': 222,
-    '\u201C': 333, '\u201D': 333, '\u2022': 350, '\u2122': 1000, '\u00A9': 737, '\u00AE': 737,
-    '\u0152': 1000, '\u0153': 889, '\u00C6': 1000, '\u00E6': 889, '\u00DF': 611, '\u00B0': 400,
-    '\u00EC': 278, '\u00ED': 278, '\u00EE': 278, '\u00EF': 278,
-  };
-
-  const widthForDecodedChar = (ch, stdTable) => {
+  const widthForDecodedChar = (ch, stdTable, extTable) => {
     if (!ch) return 556;
-    if (ch === 'fi' || ch === 'fl') return 500;
-    if (ch === 'ffi' || ch === 'ffl') return 833;
-    if (Object.prototype.hasOwnProperty.call(EXTENDED_CHAR_WIDTHS, ch)) return EXTENDED_CHAR_WIDTHS[ch];
+    if (extTable && Object.prototype.hasOwnProperty.call(extTable, ch)) return extTable[ch];
+    if (Object.prototype.hasOwnProperty.call(STD14_EXT_WIDTHS.helvetica, ch)) return STD14_EXT_WIDTHS.helvetica[ch];
     const cp = ch.charCodeAt(0);
     if (cp >= 32 && cp <= 126) return stdTable[cp - 32];
     if (cp >= 0x1100) return 1000;
-    // Strip combining accents (e.g., é -> e, ñ -> n, Ä -> A) to match Adobe AFM accented widths
     const base = ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
     if (base && base.length >= 1) {
       const bc = base.charCodeAt(0);
@@ -1099,13 +1144,14 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
       return fontInfo.defaultWidth || 600;
     }
     const stdTable = (fontInfo && fontInfo.std14Widths) || STD14_WIDTHS.helvetica;
+    const extTable = (fontInfo && fontInfo.std14ExtWidths) || STD14_EXT_WIDTHS.helvetica;
     if (fontInfo && fontInfo.encodingDiffs && fontInfo.encodingDiffs.has(rawCode)) {
-      return widthForDecodedChar(fontInfo.encodingDiffs.get(rawCode), stdTable);
+      return widthForDecodedChar(fontInfo.encodingDiffs.get(rawCode), stdTable, extTable);
     }
     if (fontInfo && fontInfo.map && fontInfo.keyLens && fontInfo.keyLens.length > 0) {
       const key = rawCode.toString(16).toUpperCase().padStart(fontInfo.keyLens[0], '0');
       const mapped = fontInfo.map.get(key);
-      if (mapped) return widthForDecodedChar(mapped, stdTable);
+      if (mapped) return widthForDecodedChar(mapped, stdTable, extTable);
     }
     if (rawCode >= 32 && rawCode <= 126) {
       return stdTable[rawCode - 32];
@@ -1113,7 +1159,7 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
     if (rawCode >= 0x80 && rawCode <= 0xFF) {
       const baseEnc = (fontInfo && fontInfo.baseEncoding) || 'winansi';
       const decodedCh = decodeSingleByteByEncoding(rawCode, baseEnc);
-      if (decodedCh) return widthForDecodedChar(decodedCh, stdTable);
+      if (decodedCh) return widthForDecodedChar(decodedCh, stdTable, extTable);
     }
     if (fontInfo && fontInfo.defaultWidth) return fontInfo.defaultWidth;
     return rawCode > 0xFF ? 1000 : 556;
@@ -1732,8 +1778,8 @@ function sanitizeExtractedText(str) {
 function isReadablePdfText(str) {
   const compact = String(str || '').replace(/\s+/g, '');
   if (compact.length < 1) return false;
-  // Count standard printable ASCII, Latin-1 accented letters, Greek/Math symbols, Korean Hangul, CJK, and common punctuation
-  const readable = (compact.match(/[A-Za-z0-9\u00A0-\u024F\u0370-\u03FF\uAC00-\uD7A3\u3131-\u318E\u4E00-\u9FFF.,!?;:()[\]{}'"`~@#$%^&*+=_\-/<>\\|\u2013-\u203A\u20AC\u2122\u2190-\u22FF\u25A1]/g) || []).length;
+  // Count standard printable ASCII, Latin-1 accented letters, Greek/Math/Prime/Symbol chars, Korean Hangul, CJK, and common punctuation
+  const readable = (compact.match(/[A-Za-z0-9\u00A0-\u02FF\u0370-\u03FF\uAC00-\uD7A3\u3131-\u318E\u4E00-\u9FFF.,!?;:()[\]{}'"`~@#$%^&*+=_\-/<>\\|\u2013-\u2044\u20AC\u2111-\u23FF\u25A1\u25CA\u2660-\u2666]/g) || []).length;
   return readable / compact.length >= 0.72;
 }
 
