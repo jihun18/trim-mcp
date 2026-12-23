@@ -661,7 +661,8 @@ function decodePdfName(name) {
 }
 
 /**
- * Strip PDF comments (% ... EOL) outside literal (...) and hex <...> strings.
+ * Strip PDF comments (% ... EOL) outside literal (...) and hex <...> strings,
+ * properly consuming << and >> dictionary delimiters so dictionaries never trigger hex-string mode.
  */
 function stripPdfComments(content) {
   const s = String(content || '');
@@ -690,13 +691,22 @@ function stripPdfComments(content) {
       out += ch;
       continue;
     }
-    if (ch === '<' && s[i + 1] !== '<') {
+    if (ch === '<') {
+      if (s[i + 1] === '<') {
+        out += '<<';
+        i += 1;
+        continue;
+      }
       inHex = true;
       out += ch;
       continue;
     }
+    if (ch === '>' && s[i + 1] === '>') {
+      out += '>>';
+      i += 1;
+      continue;
+    }
     if (ch === '%') {
-      // Skip until newline
       while (i < s.length && s[i] !== '\n' && s[i] !== '\r') i += 1;
       if (i < s.length) out += s[i];
       continue;
@@ -706,10 +716,114 @@ function stripPdfComments(content) {
   return out;
 }
 
+/**
+ * String- and dictionary-aware PDF content stream tokenizer.
+ * Prevents substrings inside literals (e.g. "ET" inside "(MARKET report)") or
+ * dictionary entries from ever being misread as PDF operators.
+ */
+function tokenizePdfContent(cleaned) {
+  const tokens = [];
+  const s = String(cleaned || '');
+  const n = s.length;
+  const isDelim = (c) =>
+    c === ' ' || c === '\t' || c === '\r' || c === '\n' || c === '\f' || c === '\0' ||
+    c === '(' || c === ')' || c === '<' || c === '>' || c === '[' || c === ']' ||
+    c === '{' || c === '}' || c === '/' || c === '%';
+
+  let i = 0;
+  while (i < n) {
+    const ch = s[i];
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f' || ch === '\0') {
+      i += 1;
+      continue;
+    }
+    // Literal string (...) with nested parens and backslash escapes
+    if (ch === '(') {
+      let depth = 1;
+      let escaped = false;
+      let j = i + 1;
+      while (j < n && depth > 0) {
+        const c = s[j];
+        if (escaped) escaped = false;
+        else if (c === '\\') escaped = true;
+        else if (c === '(') depth += 1;
+        else if (c === ')') depth -= 1;
+        j += 1;
+      }
+      tokens.push({ type: 'literal', value: s.slice(i + 1, Math.max(i + 1, j - 1)) });
+      i = j;
+      continue;
+    }
+    // Dictionary << ... >> (skip nested dictionary as a single dict token)
+    if (ch === '<' && s[i + 1] === '<') {
+      let depth = 1;
+      let j = i + 2;
+      let pDepth = 0;
+      let esc = false;
+      while (j < n && depth > 0) {
+        if (pDepth > 0) {
+          if (esc) esc = false;
+          else if (s[j] === '\\') esc = true;
+          else if (s[j] === '(') pDepth += 1;
+          else if (s[j] === ')') pDepth -= 1;
+          j += 1;
+          continue;
+        }
+        if (s[j] === '(') { pDepth = 1; j += 1; continue; }
+        if (s[j] === '<' && s[j + 1] === '<') { depth += 1; j += 2; continue; }
+        if (s[j] === '>' && s[j + 1] === '>') { depth -= 1; j += 2; continue; }
+        j += 1;
+      }
+      tokens.push({ type: 'dict', value: s.slice(i, j) });
+      i = j;
+      continue;
+    }
+    // Hex string <...>
+    if (ch === '<') {
+      const end = s.indexOf('>', i + 1);
+      if (end < 0) break;
+      tokens.push({ type: 'hex', value: s.slice(i + 1, end) });
+      i = end + 1;
+      continue;
+    }
+    // Array [...]
+    if (ch === '[' || ch === ']') {
+      tokens.push({ type: 'punct', value: ch });
+      i += 1;
+      continue;
+    }
+    // Name /Foo#31
+    if (ch === '/') {
+      let j = i + 1;
+      while (j < n && !isDelim(s[j])) j += 1;
+      tokens.push({ type: 'name', value: decodePdfName(s.slice(i + 1, j)) });
+      i = j;
+      continue;
+    }
+    // Word / number / operator
+    let j = i;
+    while (j < n && !isDelim(s[j])) j += 1;
+    if (j === i) {
+      i += 1;
+      continue;
+    }
+    tokens.push({ type: 'word', value: s.slice(i, j) });
+    i = j;
+  }
+  return tokens;
+}
+
 function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = null, xobjCtx = null) {
   const cleanedContent = stripPdfComments(content);
+  const tokens = tokenizePdfContent(cleanedContent);
   const pieces = [];
   let activeFontName = null;
+  let inText = false;
+  let inArray = false;
+  let arrayItems = [];
+  let lineParts = [];
+  const operands = [];
+
   const hasExplicitFontTable = Boolean(fontCmaps && fontCmaps.size > 0);
   const resolveActiveCmap = () => {
     if (hasExplicitFontTable) {
@@ -721,46 +835,100 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
     return fallbackCmap;
   };
 
-  // Tokenize both BT...ET blocks and Form XObject `/Name Do` invocations in exact visual order
-  const topRegex = /BT([\s\S]*?)ET|\/([^\s/<>\[\]()%{}]+)\s+Do\b/g;
-  let m;
-  while ((m = topRegex.exec(cleanedContent)) !== null) {
-    if (m[2] !== undefined) {
-      if (xobjCtx && typeof xobjCtx.invoke === 'function') {
-        const formText = xobjCtx.invoke(decodePdfName(m[2]), fontCmaps);
-        if (formText) pieces.push(formText);
+  const flushTextBlock = () => {
+    if (lineParts.length === 0) return;
+    const joined = lineParts.join('').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (joined) pieces.push(joined);
+    lineParts = [];
+  };
+
+  const decodeTokenString = (tok) => {
+    const cur = resolveActiveCmap();
+    if (tok.type === 'literal') {
+      return decodePdfLiteral(tok.value, cur ? cur.map : null, cur ? cur.keyLens : null, cur ? cur.encodingDiffs : null);
+    }
+    if (tok.type === 'hex') {
+      return decodePdfHex(tok.value, cur ? cur.map : null, cur ? cur.keyLens : null, cur ? cur.encodingDiffs : null);
+    }
+    return '';
+  };
+
+  for (const tok of tokens) {
+    if (tok.type === 'punct' && tok.value === '[') {
+      inArray = true;
+      arrayItems = [];
+      continue;
+    }
+    if (tok.type === 'punct' && tok.value === ']') {
+      if (inArray) {
+        operands.push({ type: 'array', value: arrayItems });
+        inArray = false;
+        arrayItems = [];
       }
       continue;
     }
-    const block = m[1];
-    // Match font switch (/F1 12 Tf), TJ arrays, (...) Tj, <hex> Tj, or T*/Td line breaks in exact order
-    const opRegex = /\/([^\s/<>\[\]()%{}]+)\s+-?\d+(?:\.\d+)?\s+Tf\b|\[((?:[^\]\\]|\\.)*)\]\s*TJ|\(((?:[^)\\]|\\.)*)\)\s*(?:Tj|'|")|<([0-9A-Fa-f\s]+)>\s*(?:Tj|'|")|(\bT\*|\b-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?\s+T[dD]\b)/g;
-    let om;
-    const lineParts = [];
-    while ((om = opRegex.exec(block)) !== null) {
-      if (om[1] !== undefined) {
-        activeFontName = decodePdfName(om[1]);
-      } else if (om[2] !== undefined) {
-        const cur = resolveActiveCmap();
-        const arrRegex = /\(((?:[^)\\]|\\.)*)\)|<([0-9A-Fa-f\s]+)>/g;
-        let am;
-        while ((am = arrRegex.exec(om[2])) !== null) {
-          if (am[1] !== undefined) lineParts.push(decodePdfLiteral(am[1], cur ? cur.map : null, cur ? cur.keyLens : null, cur ? cur.encodingDiffs : null));
-          else if (am[2] !== undefined) lineParts.push(decodePdfHex(am[2], cur ? cur.map : null, cur ? cur.keyLens : null, cur ? cur.encodingDiffs : null));
-        }
-      } else if (om[3] !== undefined) {
-        const cur = resolveActiveCmap();
-        lineParts.push(decodePdfLiteral(om[3], cur ? cur.map : null, cur ? cur.keyLens : null, cur ? cur.encodingDiffs : null));
-      } else if (om[4] !== undefined) {
-        const cur = resolveActiveCmap();
-        lineParts.push(decodePdfHex(om[4], cur ? cur.map : null, cur ? cur.keyLens : null, cur ? cur.encodingDiffs : null));
-      } else if (om[5] !== undefined && lineParts.length > 0) {
-        lineParts.push('\n');
-      }
+    if (inArray) {
+      if (tok.type === 'literal' || tok.type === 'hex') arrayItems.push(tok);
+      continue;
     }
-    const joined = lineParts.join('').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-    if (joined) pieces.push(joined);
+    if (tok.type !== 'word') {
+      operands.push(tok);
+      if (operands.length > 8) operands.shift();
+      continue;
+    }
+
+    const op = tok.value;
+    if (op === 'BT') {
+      inText = true;
+      lineParts = [];
+      operands.length = 0;
+    } else if (op === 'ET') {
+      flushTextBlock();
+      inText = false;
+      operands.length = 0;
+    } else if (op === 'Do') {
+      const nameTok = operands[operands.length - 1];
+      if (nameTok && nameTok.type === 'name' && xobjCtx && typeof xobjCtx.invoke === 'function') {
+        const formText = xobjCtx.invoke(nameTok.value, fontCmaps);
+        if (formText) {
+          if (inText) lineParts.push(formText);
+          else pieces.push(formText);
+        }
+      }
+      operands.length = 0;
+    } else if (op === 'Tf') {
+      // Pattern: /FontName size Tf
+      const nameTok = operands.length >= 2 && operands[operands.length - 2].type === 'name'
+        ? operands[operands.length - 2]
+        : operands.findLast ? operands.findLast((t) => t.type === 'name') : null;
+      if (nameTok) activeFontName = nameTok.value;
+      operands.length = 0;
+    } else if (inText && (op === 'Tj' || op === "'" || op === '"')) {
+      if ((op === "'" || op === '"') && lineParts.length > 0) lineParts.push('\n');
+      const strTok = operands[operands.length - 1];
+      if (strTok && (strTok.type === 'literal' || strTok.type === 'hex')) {
+        lineParts.push(decodeTokenString(strTok));
+      }
+      operands.length = 0;
+    } else if (inText && op === 'TJ') {
+      const arrTok = operands[operands.length - 1];
+      if (arrTok && arrTok.type === 'array') {
+        for (const item of arrTok.value) {
+          lineParts.push(decodeTokenString(item));
+        }
+      }
+      operands.length = 0;
+    } else if (inText && (op === 'Td' || op === 'TD' || op === 'T*')) {
+      if (lineParts.length > 0) lineParts.push('\n');
+      operands.length = 0;
+    } else if (/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(op)) {
+      operands.push({ type: 'number', value: op });
+      if (operands.length > 8) operands.shift();
+    } else {
+      operands.length = 0;
+    }
   }
+  flushTextBlock();
   return pieces.join('\n');
 }
 
@@ -797,8 +965,10 @@ function extractPdfText(buf) {
     if (!decoded) continue;
     totalInflated += decoded.length;
 
-    const isCmap = decoded.includes('beginbfchar') || decoded.includes('beginbfrange');
-    if (isCmap) {
+    // Identify true CMap streams (begincmap + bfchar/bfrange), while ALWAYS keeping non-Image streams
+    // in allDecodedStreams so normal page text mentioning "beginbfchar" is never dropped.
+    const isRealCmap = /\bbegincmap\b/.test(decoded) && (decoded.includes('beginbfchar') || decoded.includes('beginbfrange'));
+    if (isRealCmap) {
       const map = new Map();
       const lens = new Set();
       parseToUnicodeCMap(decoded, map, lens);
@@ -806,10 +976,11 @@ function extractPdfText(buf) {
       cmapByObjId.set(objId, { map, keyLens });
       for (const [k, v] of map.entries()) mergedMap.set(k, v);
       for (const l of lens) mergedKeyLens.add(l);
-    } else if (!/\/Subtype\s*\/Image\b/.test(body)) {
+    }
+    if (!/\/Subtype\s*\/Image\b/.test(body)) {
       allDecodedStreams.set(objId, { objId, text: decoded });
     }
-    if (decoded.includes('BT') || /\bDo\b/.test(decoded)) {
+    if (!isRealCmap && (decoded.includes('BT') || /\bDo\b/.test(decoded))) {
       decodedContentStreams.push({ objId, text: decoded });
     }
   }

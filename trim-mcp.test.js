@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.4.6');
+    assert.equal(initRes.result.serverInfo.version, '2.4.7');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -1452,6 +1452,58 @@ test('v2.4.6 audit round-7 regressions: split BT/ET across /Contents streams, PD
     fs.writeFileSync(escPath, escPdf);
     const escRes = readFileExcerpt(escPath, '', 1200);
     assert.ok(escRes.text.includes('Header') && escRes.text.includes('Text In Escaped Form'), '/Fm#31 Do must resolve to /Fm1');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.4.7 audit round-8 regressions: page text containing beginbfchar, % comment inside << >> dict, literal containing ET (MARKET report)', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-r8-test-'));
+  try {
+    // 1. Normal page text containing "PDF example: beginbfchar" must NOT be dropped as a CMap stream
+    const bfStream = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (PDF example: beginbfchar) Tj ET', 'latin1'));
+    const bfPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n', 'latin1'),
+      Buffer.from('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Length ${bfStream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), bfStream, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const bfPath = path.join(tmpDir, 'beginbfchar-text.pdf');
+    fs.writeFileSync(bfPath, bfPdf);
+    assert.equal(readFileExcerpt(bfPath, '', 1200).text, 'PDF example: beginbfchar');
+
+    // 2. PDF % comment inside << ... >> dictionary must NOT trigger /Fm1 Do
+    const dictCommentStream = zlib.deflateSync(
+      Buffer.from('/Span << % /Fm1 Do\n /MCID 0 >> BDC\nBT /F1 12 Tf (Main Body) Tj ET\nEMC\n', 'latin1')
+    );
+    const hiddenForm = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (Text In Form) Tj ET', 'latin1'));
+    const dictPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n', 'latin1'),
+      Buffer.from('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Fm1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Length ${dictCommentStream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), dictCommentStream, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`5 0 obj\n<< /Type /XObject /Subtype /Form /Length ${hiddenForm.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), hiddenForm, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const dictPath = path.join(tmpDir, 'dict-comment.pdf');
+    fs.writeFileSync(dictPath, dictPdf);
+    assert.equal(readFileExcerpt(dictPath, '', 1200).text, 'Main Body', '% /Fm1 Do inside << >> dict must be stripped');
+
+    // 3. Literal string containing "ET" ("MARKET report") must NOT prematurely end BT...ET
+    const mktStream = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (MARKET report) Tj 0 -14 Td (Nested (ET) note) Tj ET', 'latin1'));
+    const mktPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n', 'latin1'),
+      Buffer.from('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Length ${mktStream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), mktStream, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const mktPath = path.join(tmpDir, 'market-et.pdf');
+    fs.writeFileSync(mktPath, mktPdf);
+    const mktRes = readFileExcerpt(mktPath, '', 1200);
+    assert.ok(mktRes.text.includes('MARKET report'), `expected MARKET report in "${mktRes.text}"`);
+    assert.ok(mktRes.text.includes('Nested (ET) note'), `expected Nested (ET) note in "${mktRes.text}"`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
