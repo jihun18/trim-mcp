@@ -20,7 +20,7 @@ const PROFILES = {
       'Optimize for Claude rolling quota: keep turns compact, avoid resending long history, and save a trim_checkpoint before switching to a fresh chat.',
     toolDescriptions: {
       trim_read_excerpt:
-        'ALWAYS call FIRST for large local files or PDF/DOCX/HWPX/HWP/EUC-KR. Modes: "excerpt" (BM25 + line numbers), "outline" (~95% smaller map), "range" (lossless startLine-endLine).',
+        'ALWAYS call FIRST for large local files or PDF/DOCX/HWPX/HWP/EUC-KR. Modes: "excerpt" (BM25 + line numbers), "outline" (~95% smaller map), "range" (lossless startLine-endLine), plus direct PDF page or JS/TS symbol read.',
       trim_search_files:
         'ALWAYS call FIRST for local folder search (code & PDF/DOCX/HWPX/HWP; skips node_modules/.git) to get ranked file+line snippets or mode="tree".',
       trim_compress_log:
@@ -45,7 +45,7 @@ const PROFILES = {
     budgetHint:
       'Follow loaded AGENTS.md/SKILL.md rules; combine trim_read_excerpt (PDF/DOCX/HWPX/HWP & BM25) with lossless range reads before edits.',
     toolDescriptions: {
-      trim_read_excerpt: 'BM25/outline/range reader for large files, code, PDF, DOCX, HWPX, HWP, EUC-KR.',
+      trim_read_excerpt: 'BM25/outline/range/page/symbol reader for large files, JS/TS code, PDF, DOCX, HWPX, HWP, EUC-KR.',
       trim_search_files: 'BM25 folder search or file tree across code and binary docs (PDF/DOCX/HWPX/HWP).',
       trim_compress_log: 'ANSI/stack-trace/git-diff compressor & lossless JSON compactor with session refId raw line-range re-read.',
       trim_budget_check: 'Task complexity, TALE/CONCISON budget, and 5-min cache advisor.',
@@ -66,7 +66,7 @@ const PROFILES = {
       'Avoid overthinking/circular verification (CONCISON); focus thinking budget only on the core bottleneck and stop once verified.',
     toolDescriptions: {
       trim_read_excerpt:
-        'ALWAYS call FIRST for large local files (code, PDF, DOCX, HWPX, HWP) via "excerpt" (BM25), "outline" (headings/symbols), or "range" (lossless lines).',
+        'ALWAYS call FIRST for large local files (code, PDF, DOCX, HWPX, HWP) via "excerpt" (BM25), "outline" (headings/symbols), "range" (lossless lines), PDF page, or JS/TS symbol.',
       trim_search_files:
         'Search a folder across code and binary documents; returns ranked file+line snippets or mode="tree".',
       trim_compress_log:
@@ -92,7 +92,7 @@ const PROFILES = {
       'Lead with direct answer/code in concise Markdown; keep full accuracy without verbose preambles or repetitive summaries.',
     toolDescriptions: {
       trim_read_excerpt:
-        'ALWAYS call FIRST for large local files (code, MD, PDF, DOCX, HWPX, HWP) in "excerpt" (BM25), "outline" (~95% smaller), or lossless "range" mode.',
+        'ALWAYS call FIRST for large local files (code, MD, PDF, DOCX, HWPX, HWP) in "excerpt" (BM25), "outline" (~95% smaller), lossless "range", PDF page, or JS/TS symbol mode.',
       trim_search_files:
         'Search local directory (skips node_modules/.git) for ranked file+line matches or mode="tree".',
       trim_compress_log:

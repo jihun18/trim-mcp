@@ -60,7 +60,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.7.1',
+  version: '2.8.0',
 };
 
 const DASHBOARD_URI = 'ui://trim/dashboard.html';
@@ -133,6 +133,7 @@ function buildToolsForProfile(profile) {
           startLine: { type: 'number', description: '1-based start line (range mode).' },
           endLine: { type: 'number', description: '1-based end line (range mode).' },
           page: { type: 'number', description: '1-based physical PDF page number to read directly.' },
+          symbol: { type: 'string', description: 'Named JS/TS function or class declaration to read directly.' },
           maxChars: {
             type: 'number',
             description: `Max output chars (default ${profile.defaultMaxChars}).`,
@@ -427,6 +428,7 @@ function handleRequest(req) {
           startLine: args.startLine,
           endLine: args.endLine,
           page: args.page,
+          symbol: args.symbol,
           allowedRoots: cliAllowedRoots,
         });
         recordTrimStat({
@@ -450,6 +452,13 @@ function handleRequest(req) {
         if (res.mode === 'page') {
           const meta = `TRIM Page: ${res.file} (${res.format.toUpperCase()}${encTag}) · p.${res.page}/${res.totalPages} · status=${res.pageStatus} · -${res.savedPct}%${cacheTag}${warnTag}`;
           textResult = formatToolOutput(activeProfile, 'page', meta, res.text + hintSuffix);
+        } else if (res.mode === 'symbol') {
+          const scopeTag = res.scope ? ` · in ${res.scope}` : '';
+          const meta = `TRIM Symbol: ${res.file} (${res.format.toUpperCase()}${encTag}) · ${res.symbolKind} ${res.symbol}${scopeTag} · L${res.startLine}-L${res.endLine}/${res.totalLines} · -${res.savedPct}%${cacheTag}${warnTag}`;
+          textResult = formatToolOutput(activeProfile, 'symbol', meta, res.text + hintSuffix);
+        } else if (res.mode === 'symbol-candidates') {
+          const meta = `TRIM Symbol Candidates: ${res.file} (${res.format.toUpperCase()}${encTag}) · ${res.symbol} (${res.matchedCount} matches)${cacheTag}${warnTag}`;
+          textResult = formatToolOutput(activeProfile, 'symbol', meta, res.text + hintSuffix);
         } else if (res.mode === 'outline') {
           const meta = `TRIM Outline: ${res.file} (${res.format.toUpperCase()}${encTag}) · ${res.totalLines} lines · ${res.outlineItems} items · -${res.savedPct}%${cacheTag}${warnTag}`;
           textResult = formatToolOutput(activeProfile, 'outline', meta, res.text + hintSuffix);
@@ -516,8 +525,8 @@ function handleRequest(req) {
             : (res.charOffset > 0 ? ` · charOffset=${res.charOffset}` : '');
           const nextTag = res.truncated
             ? (res.nextCharOffset > 0
-                ? ` · TRUNCATED · next: startLine=${res.nextStartLine}, charOffset=${res.nextCharOffset}`
-                : ` · TRUNCATED · next: startLine=${res.nextStartLine}`)
+                ? ` · TRUNCATED · next: startLine=${res.nextStartLine}, endLine=${res.nextEndLine}, charOffset=${res.nextCharOffset}`
+                : ` · TRUNCATED · next: startLine=${res.nextStartLine}, endLine=${res.nextEndLine}`)
             : '';
           const meta = `TRIM Raw Log: refId=${res.refId} · L${res.startLine}-L${res.endLine}/${res.totalLines}${offsetTag} (-${res.savedPct}%)${nextTag}`;
           textResult = formatToolOutput(activeProfile, 'log', meta, res.text);

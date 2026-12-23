@@ -12,6 +12,7 @@ const {
   tokenizeText,
   selectRelevantExcerpt,
   readFileExcerpt,
+  extractJsTsSymbolDeclarations,
   searchFiles,
   compressLogText,
   readCachedLogRange,
@@ -463,7 +464,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.7.1');
+    assert.equal(initRes.result.serverInfo.version, '2.8.0');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -3581,40 +3582,260 @@ test('v2.7.1 refId lossless fidelity: preserves mixed LF/CRLF line endings verba
       assert.ok(!mixedRead.header.includes('TRUNCATED'));
       assert.equal(mixedRead.body, mixedLog, 'MCP mixed LF/CRLF body must match input bit-for-bit');
 
-      // 3b. 30,000+ char single-line JSON reconstructed over MCP via next: startLine/charOffset
+      // 3b. 30,000+ char single-line JSON reconstructed over MCP via next: startLine/endLine/charOffset
       send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { text: padPrefix } } });
       const longCompText = (await waitForId(5)).result.content[0].text;
       const longRef = longCompText.match(/refId=(log-\d+-[0-9a-f]+)/)[1];
 
       let mcpJoined = '';
-      let nextLine = 1;
-      let nextOffset = 0;
+      let nextArgs = { refId: longRef, startLine: 1, endLine: 1, maxChars: 24000 };
       let reqId = 10;
       let chunks = 0;
       while (true) {
         chunks += 1;
         assert.ok(chunks <= 5, 'MCP chunked read must converge quickly');
-        const callArgs = { refId: longRef, startLine: nextLine, endLine: 1, maxChars: 24000 };
-        if (nextOffset > 0) callArgs.charOffset = nextOffset;
-        send({ jsonrpc: '2.0', id: reqId, method: 'tools/call', params: { name: 'trim_compress_log', arguments: callArgs } });
+        send({ jsonrpc: '2.0', id: reqId, method: 'tools/call', params: { name: 'trim_compress_log', arguments: nextArgs } });
         const resp = await waitForId(reqId++);
         assert.equal(resp.result.isError, undefined);
         const parsed = parseMcpBody(resp.result.content[0].text);
         mcpJoined += parsed.body;
         if (!parsed.header.includes('TRUNCATED')) break;
-        const m = parsed.header.match(/next: startLine=(\d+)(?:, charOffset=(\d+))?/);
-        assert.ok(m, `truncated header must expose continuation position: ${parsed.header}`);
-        nextLine = Number(m[1]);
-        nextOffset = m[2] ? Number(m[2]) : 0;
+        const m = parsed.header.match(/next: startLine=(\d+), endLine=(\d+)(?:, charOffset=(\d+))?/);
+        assert.ok(m, `truncated header must expose startLine, endLine, and charOffset: ${parsed.header}`);
+        nextArgs = { refId: longRef, startLine: Number(m[1]), endLine: Number(m[2]), maxChars: 24000 };
+        if (m[3]) nextArgs.charOffset = Number(m[3]);
       }
       assert.equal(chunks, 2);
       assert.equal(mcpJoined, padPrefix, 'MCP chunked reconstruction of 30k JSON must match original verbatim');
       assert.equal(JSON.parse(mcpJoined).marker, 'start');
+
+      // 3c. Bounded L2-L3 continuation in a 5-line log: following ONLY header `next:` params must stop at L3 (never spill into L4-L5)
+      const fiveLineLog =
+        'L1_HEAD\r\n' +
+        'L2_LONG_' + 'z'.repeat(24500) + '😀_TAIL\r\n' +
+        'L3_TARGET_END\n' +
+        'L4_MUST_NOT_APPEAR\r\n' +
+        'L5_MUST_NOT_APPEAR';
+      send({ jsonrpc: '2.0', id: 20, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { text: fiveLineLog } } });
+      const fiveRef = (await waitForId(20)).result.content[0].text.match(/refId=(log-\d+-[0-9a-f]+)/)[1];
+
+      let boundedJoined = '';
+      let bArgs = { refId: fiveRef, startLine: 2, endLine: 3, maxChars: 24000 };
+      let bReqId = 21;
+      let bHops = 0;
+      while (true) {
+        bHops += 1;
+        assert.ok(bHops <= 4);
+        send({ jsonrpc: '2.0', id: bReqId, method: 'tools/call', params: { name: 'trim_compress_log', arguments: bArgs } });
+        const resp = await waitForId(bReqId++);
+        assert.equal(resp.result.isError, undefined);
+        const parsed = parseMcpBody(resp.result.content[0].text);
+        boundedJoined += parsed.body;
+        if (!parsed.header.includes('TRUNCATED')) break;
+        const m = parsed.header.match(/next: startLine=(\d+), endLine=(\d+)(?:, charOffset=(\d+))?/);
+        assert.ok(m, `bounded continuation header must include endLine=3: ${parsed.header}`);
+        assert.equal(Number(m[2]), 3, 'header must preserve requested endLine=3');
+        bArgs = { refId: fiveRef, startLine: Number(m[1]), endLine: Number(m[2]), maxChars: 24000 };
+        if (m[3]) bArgs.charOffset = Number(m[3]);
+      }
+      assert.equal(bHops, 2);
+      const expectedL2L3 = 'L2_LONG_' + 'z'.repeat(24500) + '😀_TAIL\r\n' + 'L3_TARGET_END\n';
+      assert.equal(boundedJoined, expectedL2L3, 'following next: hint must reconstruct exact L2-L3 without leaking L4-L5');
+      assert.ok(!boundedJoined.includes('L4_MUST_NOT_APPEAR'));
     } finally {
       child.kill();
     }
   } finally {
     clearLogCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.8.0 symbol mode: direct JS/TS function & class declaration reading, TS generics/overloads, literal safety, duplicate candidates, and live MCP E2E', async () => {
+  clearFileCache();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v280-test-'));
+  try {
+    const tsCode = [
+      '// function fakeInComment() { return 0; }',
+      '/* class FakeInBlockComment { x = 1; } */',
+      'declare function orphanSig(x: string): void;',
+      'const traps = {',
+      '  function: "function fakeInString() { }",',
+      '  class: `class FakeInTemplate { ${1 + 2} }`,',
+      '  re: /function fakeInRegex\\(\\) {}/g,',
+      '};',
+      'const exprFn = function notADeclaration() { return 1; };',
+      '',
+      'export async function fetchUser<T extends { id: string }>(',
+      '  opts: { timeout?: number } = { timeout: 1000 }',
+      '): Promise<{ user: T; ok: boolean }> {',
+      '  const msg = `hello ${opts.timeout}`;',
+      '  return { user: ({ id: msg } as unknown as T), ok: true };',
+      '}',
+      '',
+      'function summarize(n: number): { total: number } | null {',
+      '  if (n <= 0) return null;',
+      '  return { total: n * 2 };',
+      '}',
+      '',
+      'function parse(x: string): number;',
+      'function parse(x: number): string;',
+      'function parse(x: string | number): string | number {',
+      '  return typeof x === "string" ? x.length : String(x);',
+      '}',
+      '',
+      'export abstract class OrderService<T extends { id: string }> extends Base<{ k: number }> {',
+      '  protected items: T[] = [];',
+      '  add(item: T): number {',
+      '    this.items.push(item);',
+      '    return this.items.length;',
+      '  }',
+      '}',
+      '',
+      'function outerA() {',
+      '  function helper(a: number) {',
+      '    return a + 1;',
+      '  }',
+      '  return helper(1);',
+      '}',
+      '',
+      'function outerB() {',
+      '  function helper(b: string) {',
+      '    return b.trim();',
+      '  }',
+      '  return helper("ok");',
+      '}',
+    ].join('\n');
+
+    const tsPath = path.join(tmpDir, 'service.ts');
+    const pyPath = path.join(tmpDir, 'script.py');
+    fs.writeFileSync(tsPath, tsCode, 'utf8');
+    fs.writeFileSync(pyPath, 'def foo():\n    return 1\n', 'utf8');
+
+    // 1. Lexer & declaration scanner unit assertions
+    const decls = extractJsTsSymbolDeclarations(tsCode);
+    const names = decls.map((d) => `${d.kind}:${d.name}`);
+    assert.deepEqual(names, [
+      'function:fetchUser',
+      'function:summarize',
+      'function:parse',
+      'class:OrderService',
+      'function:outerA',
+      'function:helper',
+      'function:outerB',
+      'function:helper',
+    ], `unexpected declarations: ${JSON.stringify(names)}`);
+
+    // Verify exact line bounds including TS generics, inline object return type, and contiguous overloads
+    const fetchRes = readFileExcerpt(tsPath, '', 4000, { symbol: 'fetchUser' });
+    assert.equal(fetchRes.mode, 'symbol');
+    assert.equal(fetchRes.symbolKind, 'function');
+    assert.equal(fetchRes.startLine, 11);
+    assert.equal(fetchRes.endLine, 16);
+    assert.ok(fetchRes.text.includes('11: export async function fetchUser<T extends { id: string }>('));
+    assert.ok(fetchRes.text.includes('16: }'));
+
+    const sumRes = readFileExcerpt(tsPath, '', 4000, { symbol: 'summarize' });
+    assert.equal(sumRes.startLine, 18);
+    assert.equal(sumRes.endLine, 21);
+    assert.ok(sumRes.text.includes('return { total: n * 2 };'));
+
+    const parseRes = readFileExcerpt(tsPath, '', 4000, { symbol: 'parse' });
+    assert.equal(parseRes.startLine, 23, 'contiguous TS overload signatures must fold into startLine');
+    assert.equal(parseRes.endLine, 27);
+    assert.ok(parseRes.text.includes('23: function parse(x: string): number;'));
+    assert.ok(parseRes.text.includes('25: function parse(x: string | number)'));
+
+    const classRes = readFileExcerpt(tsPath, '', 4000, { symbol: 'OrderService' });
+    assert.equal(classRes.mode, 'symbol');
+    assert.equal(classRes.symbolKind, 'class');
+    assert.equal(classRes.startLine, 29);
+    assert.equal(classRes.endLine, 35);
+    assert.ok(classRes.text.includes('29: export abstract class OrderService'));
+    assert.ok(classRes.text.includes('35: }'));
+
+    // Duplicate name returns candidates with exact line ranges and enclosing scopes
+    const dupRes = readFileExcerpt(tsPath, '', 4000, { symbol: 'helper' });
+    assert.equal(dupRes.mode, 'symbol-candidates');
+    assert.equal(dupRes.matchedCount, 2);
+    assert.equal(dupRes.candidates[0].startLine, 38);
+    assert.equal(dupRes.candidates[0].endLine, 40);
+    assert.equal(dupRes.candidates[0].scope, 'outerA');
+    assert.equal(dupRes.candidates[1].startLine, 45);
+    assert.equal(dupRes.candidates[1].endLine, 47);
+    assert.equal(dupRes.candidates[1].scope, 'outerB');
+
+    // Guard errors: missing symbol (with hint), unsupported language, and page+symbol conflict
+    assert.throws(() => readFileExcerpt(tsPath, '', 4000, { symbol: 'doesNotExist' }), /not found.*Available declarations:.*fetchUser/);
+    assert.throws(() => readFileExcerpt(tsPath, '', 4000, { symbol: 'fakeInComment' }), /not found/);
+    assert.throws(() => readFileExcerpt(tsPath, '', 4000, { symbol: 'notADeclaration' }), /not found/);
+    assert.throws(() => readFileExcerpt(pyPath, '', 4000, { symbol: 'foo' }), /JS\/TS files/);
+    assert.throws(() => readFileExcerpt(tsPath, '', 4000, { page: 1, symbol: 'fetchUser' }), /not both/);
+
+    // 2. Live MCP stdio E2E test
+    const cpFile = path.join(tmpDir, 'cp.json');
+    const statsFile = path.join(tmpDir, 'stats.jsonl');
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: cpFile, TRIM_STATS_FILE: statsFile },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (msg) => child.stdin.write(`${JSON.stringify(msg)}\n`);
+    const waitForId = (id) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const t = setInterval(() => {
+          const found = responses.find((r) => r.id === id);
+          if (found) { clearInterval(t); resolve(found); }
+          else if (Date.now() - start > 5000) { clearInterval(t); reject(new Error(`Timeout id=${id}`)); }
+        }, 15);
+      });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'codex', version: '1.0' } } });
+      await waitForId(1);
+
+      // Verify exact 6 model-visible tools unchanged
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+      const listRes = await waitForId(2);
+      const modelTools = listRes.result.tools.filter((t) => !(t._meta && t._meta.ui && Array.isArray(t._meta.ui.visibility) && !t._meta.ui.visibility.includes('model')));
+      assert.equal(modelTools.length, 6);
+
+      // Single class read via symbol
+      send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: tsPath, symbol: 'OrderService' } } });
+      const clsMcp = (await waitForId(3)).result.content[0].text;
+      assert.ok(clsMcp.includes('TRIM Symbol: service.ts') && clsMcp.includes('class OrderService · L29-L35'), clsMcp);
+      assert.ok(clsMcp.includes('32:     this.items.push(item);'), clsMcp);
+
+      // Duplicate symbol -> candidate list -> follow-up range read of second candidate
+      send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: tsPath, symbol: 'helper' } } });
+      const candMcp = (await waitForId(4)).result.content[0].text;
+      assert.ok(candMcp.includes('TRIM Symbol Candidates: service.ts') && candMcp.includes('helper (2 matches)'), candMcp);
+      assert.ok(candMcp.includes('L38-L40 (inside outerA)') && candMcp.includes('L45-L47 (inside outerB)'), candMcp);
+
+      send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: tsPath, mode: 'range', startLine: 45, endLine: 47 } } });
+      const rangeMcp = (await waitForId(5)).result.content[0].text;
+      assert.ok(rangeMcp.includes('46:     return b.trim();'), rangeMcp);
+
+      // Missing symbol returns isError=true with available declarations hint
+      send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: tsPath, symbol: 'missingFn' } } });
+      const missMcp = await waitForId(6);
+      assert.equal(missMcp.result.isError, true);
+      assert.ok(missMcp.result.content[0].text.includes('OrderService'), missMcp.result.content[0].text);
+    } finally {
+      child.kill();
+    }
+  } finally {
+    clearFileCache();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

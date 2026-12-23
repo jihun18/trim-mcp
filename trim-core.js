@@ -23,9 +23,11 @@ const STOPWORDS = new Set([
 ]);
 
 const CODE_EXTENSIONS = new Set([
-  '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.py', '.java', '.cs', '.c', '.cpp', '.h', '.hpp',
+  '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.mts', '.cts', '.py', '.java', '.cs', '.c', '.cpp', '.h', '.hpp',
   '.go', '.rs', '.rb', '.php', '.swift', '.kt', '.sql', '.css', '.scss', '.sh', '.bash', '.ps1',
 ]);
+
+const JS_TS_SYMBOL_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts']);
 
 const MARKDOWN_EXTENSIONS = new Set(['.md', '.markdown']);
 
@@ -780,10 +782,581 @@ function resolveLineToPdfPage(lineNo, pageLineRanges) {
   return null;
 }
 
+const JS_REGEX_PREFIX_KEYWORDS = new Set([
+  'return', 'throw', 'case', 'delete', 'void', 'typeof', 'in', 'instanceof', 'of',
+  'yield', 'await', 'new', 'else', 'do', 'export', 'default',
+]);
+
+const JS_DECL_DISALLOW_PREV = new Set([
+  '.', '?.', '=', '(', '[', ',', ':', '?', '=>', '+', '-', '*', '/', '%', '!', '&', '|', '&&', '||', '??',
+  'return', 'throw', 'new', 'typeof', 'void', 'delete', 'yield', 'in', 'of', 'instanceof', 'extends', 'implements', 'case',
+]);
+
+const JS_DECL_MODIFIERS = new Set(['export', 'default', 'async', 'abstract', 'declare']);
+
+/**
+ * Lightweight zero-dependency JS/TS lexer that skips comments, strings, nested template literals,
+ * and regex literals so braces/keywords inside literals never corrupt declaration scanning.
+ */
+function tokenizeJsTs(sourceText) {
+  const src = String(sourceText || '').replace(/\r\n/g, '\n');
+  const n = src.length;
+  const tokens = [];
+  let i = 0;
+  let line = 1;
+  let braceDepth = 0;
+  const templateBraceStack = [];
+  let hadNewline = false;
+
+  const isIdentStart = (ch) => /[A-Za-z_$\u00A0-\uFFFF]/.test(ch);
+  const isIdentPart = (ch) => /[A-Za-z0-9_$\u00A0-\uFFFF]/.test(ch);
+
+  const canStartRegex = () => {
+    if (tokens.length === 0) return true;
+    const prev = tokens[tokens.length - 1];
+    if (prev.type === 'punct') {
+      return prev.value !== ')' && prev.value !== ']' && prev.value !== '}' && prev.value !== '++' && prev.value !== '--';
+    }
+    if (prev.type === 'ident') {
+      return JS_REGEX_PREFIX_KEYWORDS.has(prev.value);
+    }
+    return false;
+  };
+
+  const scanTemplateSegment = (startLine) => {
+    while (i < n) {
+      const c = src[i];
+      if (c === '\\') {
+        if (i + 1 < n && src[i + 1] === '\n') line += 1;
+        i += 2;
+        continue;
+      }
+      if (c === '`') {
+        i += 1;
+        tokens.push({ type: 'template', value: '`', line: startLine, hadNewlineBefore: hadNewline });
+        hadNewline = false;
+        return;
+      }
+      if (c === '$' && i + 1 < n && src[i + 1] === '{') {
+        i += 2;
+        tokens.push({ type: 'template_open', value: '${', line, hadNewlineBefore: hadNewline });
+        hadNewline = false;
+        templateBraceStack.push(braceDepth);
+        braceDepth += 1;
+        return;
+      }
+      if (c === '\n') line += 1;
+      i += 1;
+    }
+  };
+
+  while (i < n) {
+    const ch = src[i];
+
+    // Whitespace
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\f' || ch === '\v') {
+      i += 1;
+      continue;
+    }
+    if (ch === '\n') {
+      line += 1;
+      hadNewline = true;
+      i += 1;
+      continue;
+    }
+
+    // Line comment
+    if (ch === '/' && i + 1 < n && src[i + 1] === '/') {
+      i += 2;
+      while (i < n && src[i] !== '\n') i += 1;
+      continue;
+    }
+
+    // Block comment
+    if (ch === '/' && i + 1 < n && src[i + 1] === '*') {
+      i += 2;
+      while (i < n) {
+        if (src[i] === '*' && i + 1 < n && src[i + 1] === '/') {
+          i += 2;
+          break;
+        }
+        if (src[i] === '\n') {
+          line += 1;
+          hadNewline = true;
+        }
+        i += 1;
+      }
+      continue;
+    }
+
+    // String literal
+    if (ch === '\'' || ch === '"') {
+      const quote = ch;
+      const startLine = line;
+      i += 1;
+      while (i < n) {
+        const c = src[i];
+        if (c === '\\') {
+          if (i + 1 < n && src[i + 1] === '\n') line += 1;
+          i += 2;
+          continue;
+        }
+        if (c === quote) {
+          i += 1;
+          break;
+        }
+        if (c === '\n') {
+          line += 1;
+          break;
+        }
+        i += 1;
+      }
+      tokens.push({ type: 'string', value: quote, line: startLine, hadNewlineBefore: hadNewline });
+      hadNewline = false;
+      continue;
+    }
+
+    // Template literal
+    if (ch === '`') {
+      const startLine = line;
+      i += 1;
+      scanTemplateSegment(startLine);
+      continue;
+    }
+
+    // Regex literal vs division operator
+    if (ch === '/' && canStartRegex()) {
+      const startLine = line;
+      let j = i + 1;
+      let inClass = false;
+      let closed = false;
+      while (j < n) {
+        const c = src[j];
+        if (c === '\n') break;
+        if (c === '\\') {
+          j += 2;
+          continue;
+        }
+        if (c === '[') inClass = true;
+        else if (c === ']') inClass = false;
+        else if (c === '/' && !inClass) {
+          j += 1;
+          while (j < n && /[a-z]/i.test(src[j])) j += 1;
+          closed = true;
+          break;
+        }
+        j += 1;
+      }
+      if (closed) {
+        i = j;
+        tokens.push({ type: 'regex', value: '/.../', line: startLine, hadNewlineBefore: hadNewline });
+        hadNewline = false;
+        continue;
+      }
+    }
+
+    // Number literal
+    if ((ch >= '0' && ch <= '9') || (ch === '.' && i + 1 < n && src[i + 1] >= '0' && src[i + 1] <= '9')) {
+      const startLine = line;
+      let j = i;
+      while (j < n && /[0-9a-fA-FxXoObBn._eE]/.test(src[j])) j += 1;
+      tokens.push({ type: 'number', value: src.slice(i, j), line: startLine, hadNewlineBefore: hadNewline });
+      hadNewline = false;
+      i = j;
+      continue;
+    }
+
+    // Identifier / keyword
+    if (isIdentStart(ch)) {
+      const startLine = line;
+      let j = i + 1;
+      while (j < n && isIdentPart(src[j])) j += 1;
+      tokens.push({ type: 'ident', value: src.slice(i, j), line: startLine, hadNewlineBefore: hadNewline });
+      hadNewline = false;
+      i = j;
+      continue;
+    }
+
+    // Braces (handle template interpolation closing brace)
+    if (ch === '{') {
+      braceDepth += 1;
+      tokens.push({ type: 'punct', value: '{', line, hadNewlineBefore: hadNewline });
+      hadNewline = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '}') {
+      braceDepth = Math.max(0, braceDepth - 1);
+      if (templateBraceStack.length > 0 && templateBraceStack[templateBraceStack.length - 1] === braceDepth) {
+        templateBraceStack.pop();
+        tokens.push({ type: 'template_close', value: '}', line, hadNewlineBefore: hadNewline });
+        hadNewline = false;
+        i += 1;
+        scanTemplateSegment(line);
+        continue;
+      }
+      tokens.push({ type: 'punct', value: '}', line, hadNewlineBefore: hadNewline });
+      hadNewline = false;
+      i += 1;
+      continue;
+    }
+
+    // Multi-char punctuators (keep `=>` distinct from `>` so TS generics never miscount arrows)
+    const three = src.slice(i, i + 3);
+    if (three === '...' || three === '===' || three === '!==') {
+      tokens.push({ type: 'punct', value: three, line, hadNewlineBefore: hadNewline });
+      hadNewline = false;
+      i += 3;
+      continue;
+    }
+    const two = src.slice(i, i + 2);
+    if (
+      two === '=>' || two === '?.' || two === '??' || two === '&&' || two === '||' ||
+      two === '++' || two === '--' || two === '<=' || two === '>=' || two === '==' || two === '!='
+    ) {
+      tokens.push({ type: 'punct', value: two, line, hadNewlineBefore: hadNewline });
+      hadNewline = false;
+      i += 2;
+      continue;
+    }
+
+    tokens.push({ type: 'punct', value: ch, line, hadNewlineBefore: hadNewline });
+    hadNewline = false;
+    i += 1;
+  }
+
+  return tokens;
+}
+
+function findMatchingToken(tokens, openIdx, openVal, closeVal) {
+  let depth = 0;
+  for (let i = openIdx; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.type === 'punct') {
+      if (t.value === openVal) depth += 1;
+      else if (t.value === closeVal) {
+        depth -= 1;
+        if (depth === 0) return i;
+      }
+    }
+  }
+  return -1;
+}
+
+/**
+ * Extract named JS/TS function and class declarations with exact 1-based line ranges and enclosing scope.
+ * Handles export/default/async/abstract/declare modifiers, generators, TS generics, TS parameter/return types,
+ * and folds consecutive preceding TS overload signatures into the implementation declaration.
+ */
+function extractJsTsSymbolDeclarations(sourceText) {
+  const clean = String(sourceText || '').replace(/\r\n/g, '\n');
+  const rawLines = clean.split('\n');
+  const tokens = tokenizeJsTs(clean);
+  const decls = [];
+
+  // Track active enclosing declarations by their closing brace token index
+  const activeScopes = [];
+  // Track pending TS overload signatures keyed by `${braceDepth}:${name}`
+  const pendingOverloads = new Map();
+  let braceDepth = 0;
+
+  const currentScopeLabel = () => {
+    if (activeScopes.length === 0) return null;
+    return activeScopes.map((s) => s.name).join('.');
+  };
+
+  const findDeclStartIdx = (kwIdx) => {
+    let startIdx = kwIdx;
+    while (startIdx > 0) {
+      const prev = tokens[startIdx - 1];
+      if (prev.type === 'ident' && JS_DECL_MODIFIERS.has(prev.value)) {
+        // Ensure the modifier itself isn't a property name like `obj.default` or `{ async: 1 }`
+        const beforeMod = startIdx - 2 >= 0 ? tokens[startIdx - 2] : null;
+        if (beforeMod && beforeMod.type === 'punct' && (beforeMod.value === '.' || beforeMod.value === '?.')) break;
+        startIdx -= 1;
+        continue;
+      }
+      break;
+    }
+    return startIdx;
+  };
+
+  const isStatementDeclContext = (declStartIdx) => {
+    if (declStartIdx === 0) return true;
+    const prev = tokens[declStartIdx - 1];
+    if (!prev) return true;
+    if (prev.type === 'punct') {
+      if (prev.value === ';' || prev.value === '{' || prev.value === '}') return true;
+      if (JS_DECL_DISALLOW_PREV.has(prev.value)) return false;
+      // After `)` or `]` on a new line (ASI statement boundary), allow declaration
+      return Boolean(tokens[declStartIdx].hadNewlineBefore);
+    }
+    if (prev.type === 'ident') {
+      if (JS_DECL_DISALLOW_PREV.has(prev.value)) return false;
+      if (prev.value === 'else' || prev.value === 'do' || prev.value === 'try') return true;
+      return Boolean(tokens[declStartIdx].hadNewlineBefore);
+    }
+    return Boolean(tokens[declStartIdx].hadNewlineBefore);
+  };
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+
+    // Pop any scopes whose closing brace we just passed
+    while (activeScopes.length > 0 && i > activeScopes[activeScopes.length - 1].closeIdx) {
+      activeScopes.pop();
+    }
+
+    if (tok.type === 'punct' && tok.value === '{') {
+      braceDepth += 1;
+      continue;
+    }
+    if (tok.type === 'punct' && tok.value === '}') {
+      braceDepth = Math.max(0, braceDepth - 1);
+      continue;
+    }
+
+    if (tok.type !== 'ident' || (tok.value !== 'function' && tok.value !== 'class')) {
+      continue;
+    }
+
+    // Immediate predecessor check (blocks `obj.function`, `const f = function foo()`, etc.)
+    const immediatePrev = i > 0 ? tokens[i - 1] : null;
+    if (immediatePrev && JS_DECL_DISALLOW_PREV.has(immediatePrev.value)) continue;
+
+    const declStartIdx = findDeclStartIdx(i);
+    if (!isStatementDeclContext(declStartIdx)) continue;
+
+    if (tok.value === 'function') {
+      let cursor = i + 1;
+      if (cursor < tokens.length && tokens[cursor].type === 'punct' && tokens[cursor].value === '*') {
+        cursor += 1;
+      }
+      if (cursor >= tokens.length || tokens[cursor].type !== 'ident') continue;
+      const nameTok = tokens[cursor];
+      cursor += 1;
+
+      // Optional TS generic <T, ...>
+      if (cursor < tokens.length && tokens[cursor].type === 'punct' && tokens[cursor].value === '<') {
+        const endAngle = findMatchingToken(tokens, cursor, '<', '>');
+        if (endAngle === -1) continue;
+        cursor = endAngle + 1;
+      }
+
+      // Parameter list (...)
+      if (cursor >= tokens.length || tokens[cursor].type !== 'punct' || tokens[cursor].value !== '(') continue;
+      const endParen = findMatchingToken(tokens, cursor, '(', ')');
+      if (endParen === -1) continue;
+      cursor = endParen + 1;
+
+      // Locate function body `{` or overload terminator `;` (handling TS return types including inline object types)
+      let bodyOpenIdx = -1;
+      let isOverloadSig = false;
+      let overloadSemiIdx = -1;
+      if (cursor < tokens.length && tokens[cursor].type === 'punct' && tokens[cursor].value === '{') {
+        bodyOpenIdx = cursor;
+      } else if (cursor < tokens.length && tokens[cursor].type === 'punct' && tokens[cursor].value === ';') {
+        isOverloadSig = true;
+        overloadSemiIdx = cursor;
+      } else if (cursor < tokens.length && tokens[cursor].type === 'punct' && tokens[cursor].value === ':') {
+        let angle = 0;
+        let paren = 0;
+        let bracket = 0;
+        let j = cursor + 1;
+        while (j < tokens.length) {
+          const t = tokens[j];
+          if (t.type === 'punct') {
+            if (t.value === '<') angle += 1;
+            else if (t.value === '>') angle = Math.max(0, angle - 1);
+            else if (t.value === '(') paren += 1;
+            else if (t.value === ')') paren = Math.max(0, paren - 1);
+            else if (t.value === '[') bracket += 1;
+            else if (t.value === ']') bracket = Math.max(0, bracket - 1);
+            else if (angle === 0 && paren === 0 && bracket === 0) {
+              if (t.value === ';') {
+                isOverloadSig = true;
+                overloadSemiIdx = j;
+                break;
+              }
+              if (t.value === '{') {
+                const closeIdx = findMatchingToken(tokens, j, '{', '}');
+                if (closeIdx === -1) break;
+                const afterClose = closeIdx + 1 < tokens.length ? tokens[closeIdx + 1] : null;
+                // Distinguish inline object return type `): { a: number } {` / `| null` / `[]` / `;` from real function body
+                if (
+                  afterClose &&
+                  afterClose.type === 'punct' &&
+                  (afterClose.value === '{' || afterClose.value === '|' || afterClose.value === '&' ||
+                   afterClose.value === '[' || afterClose.value === ';' || afterClose.value === '=>')
+                ) {
+                  j = closeIdx + 1;
+                  continue;
+                }
+                bodyOpenIdx = j;
+                break;
+              }
+            }
+          }
+          j += 1;
+        }
+      }
+
+      const overloadKey = `${braceDepth}:${nameTok.value}`;
+      if (isOverloadSig) {
+        const prevPending = pendingOverloads.get(overloadKey);
+        if (prevPending && prevPending.nextTokenIdx === declStartIdx) {
+          pendingOverloads.set(overloadKey, { startLine: prevPending.startLine, nextTokenIdx: overloadSemiIdx + 1 });
+        } else {
+          pendingOverloads.set(overloadKey, { startLine: tokens[declStartIdx].line, nextTokenIdx: overloadSemiIdx + 1 });
+        }
+        continue;
+      }
+      if (bodyOpenIdx === -1) continue;
+      const bodyCloseIdx = findMatchingToken(tokens, bodyOpenIdx, '{', '}');
+      if (bodyCloseIdx === -1) continue;
+
+      let startLine = tokens[declStartIdx].line;
+      const pending = pendingOverloads.get(overloadKey);
+      if (pending && pending.nextTokenIdx === declStartIdx) {
+        startLine = Math.min(startLine, pending.startLine);
+      }
+      pendingOverloads.delete(overloadKey);
+      const endLine = tokens[bodyCloseIdx].line;
+      decls.push({
+        kind: 'function',
+        name: nameTok.value,
+        startLine,
+        endLine,
+        scope: currentScopeLabel(),
+        signature: (rawLines[tokens[declStartIdx].line - 1] || '').trim(),
+      });
+      activeScopes.push({ name: nameTok.value, closeIdx: bodyCloseIdx });
+      continue;
+    }
+
+    if (tok.value === 'class') {
+      const cursor = i + 1;
+      if (cursor >= tokens.length || tokens[cursor].type !== 'ident') continue;
+      const nameTok = tokens[cursor];
+      if (nameTok.value === 'extends' || nameTok.value === 'implements') continue;
+
+      const afterName = cursor + 1 < tokens.length ? tokens[cursor + 1] : null;
+      if (!afterName) continue;
+      const validClassHead =
+        (afterName.type === 'punct' && (afterName.value === '{' || afterName.value === '<')) ||
+        (afterName.type === 'ident' && (afterName.value === 'extends' || afterName.value === 'implements'));
+      if (!validClassHead) continue;
+
+      let angle = 0;
+      let paren = 0;
+      let bracket = 0;
+      let bodyOpenIdx = -1;
+      for (let j = cursor + 1; j < tokens.length; j++) {
+        const t = tokens[j];
+        if (t.type === 'punct') {
+          if (t.value === '<') angle += 1;
+          else if (t.value === '>') angle = Math.max(0, angle - 1);
+          else if (t.value === '(') paren += 1;
+          else if (t.value === ')') paren = Math.max(0, paren - 1);
+          else if (t.value === '[') bracket += 1;
+          else if (t.value === ']') bracket = Math.max(0, bracket - 1);
+          else if (angle === 0 && paren === 0 && bracket === 0) {
+            if (t.value === ';') break;
+            if (t.value === '{') {
+              bodyOpenIdx = j;
+              break;
+            }
+          }
+        }
+      }
+      if (bodyOpenIdx === -1) continue;
+      const bodyCloseIdx = findMatchingToken(tokens, bodyOpenIdx, '{', '}');
+      if (bodyCloseIdx === -1) continue;
+
+      const startLine = tokens[declStartIdx].line;
+      const endLine = tokens[bodyCloseIdx].line;
+      decls.push({
+        kind: 'class',
+        name: nameTok.value,
+        startLine,
+        endLine,
+        scope: currentScopeLabel(),
+        signature: (rawLines[startLine - 1] || '').trim(),
+      });
+      activeScopes.push({ name: nameTok.value, closeIdx: bodyCloseIdx });
+    }
+  }
+
+  return decls;
+}
+
 function readFileExcerpt(filePath, query = '', maxChars = 4800, options = {}) {
   const loaded = loadFileTextCached(filePath, options);
   const hasPageParam = options && options.page !== undefined && options.page !== null && options.page !== '';
-  const mode = hasPageParam ? 'page' : String(options.mode || 'excerpt').toLowerCase();
+  const hasSymbolParam = options && options.symbol !== undefined && options.symbol !== null && String(options.symbol).trim() !== '';
+  if (hasPageParam && hasSymbolParam) {
+    throw new Error('Provide either "page" (PDF) or "symbol" (JS/TS), not both.');
+  }
+  const mode = hasPageParam ? 'page' : (hasSymbolParam ? 'symbol' : String(options.mode || 'excerpt').toLowerCase());
+
+  if (hasSymbolParam) {
+    const symbolName = String(options.symbol).trim();
+    if (!JS_TS_SYMBOL_EXTENSIONS.has(loaded.ext)) {
+      throw new Error(`symbol option currently supports JS/TS files (.js, .mjs, .cjs, .jsx, .ts, .tsx, .mts, .cts): ${loaded.file}`);
+    }
+    const allDecls = extractJsTsSymbolDeclarations(loaded.rawText);
+    const matches = allDecls.filter((d) => d.name === symbolName);
+    if (matches.length === 0) {
+      const sampleNames = [...new Set(allDecls.map((d) => `${d.name} (L${d.startLine}-L${d.endLine})`))].slice(0, 10);
+      const hint = sampleNames.length > 0 ? ` Available declarations: ${sampleNames.join(', ')}` : ' No named function or class declarations found in this file.';
+      throw new Error(`Symbol "${symbolName}" not found in ${loaded.file}.${hint}`);
+    }
+    if (matches.length === 1) {
+      const m = matches[0];
+      const rangeRes = readLineRange(loaded.rawText, m.startLine, m.endLine, maxChars);
+      return {
+        file: loaded.file,
+        path: loaded.path,
+        format: loaded.format,
+        encoding: loaded.encoding,
+        mode: 'symbol',
+        cached: loaded.cached,
+        symbol: symbolName,
+        symbolKind: m.kind,
+        scope: m.scope,
+        matchedCount: 1,
+        ...rangeRes,
+      };
+    }
+    const candLines = [
+      `Multiple declarations found for "${symbolName}" in ${loaded.file} (${matches.length} matches). Use mode="range" with startLine/endLine to read one:`,
+      ...matches.map((m, idx) => {
+        const scopePart = m.scope ? ` (inside ${m.scope})` : '';
+        return `${idx + 1}. ${m.kind} ${m.name} · L${m.startLine}-L${m.endLine}${scopePart} :: ${m.signature}`;
+      }),
+    ];
+    const candText = candLines.join('\n');
+    const origLen = loaded.rawText.length;
+    const savedPct = origLen > 0 ? Math.max(0, Math.round((1 - candText.length / origLen) * 100)) : 0;
+    return {
+      file: loaded.file,
+      path: loaded.path,
+      format: loaded.format,
+      encoding: loaded.encoding,
+      mode: 'symbol-candidates',
+      cached: loaded.cached,
+      symbol: symbolName,
+      matchedCount: matches.length,
+      candidates: matches,
+      text: candText,
+      sliced: true,
+      truncated: false,
+      totalLines: loaded.rawText.replace(/\r\n/g, '\n').split('\n').length,
+      originalChars: origLen,
+      outputChars: candText.length,
+      savedPct,
+    };
+  }
 
   if (hasPageParam) {
     const pageNum = Number(options.page);
@@ -1747,6 +2320,7 @@ function readCachedLogRange(refId, startLine = 1, endLine, options = {}) {
     truncated,
     hasMore: truncated,
     nextStartLine,
+    nextEndLine: truncated ? e : null,
     nextCharOffset,
     originalChars: entry.rawText.length,
     outputChars: out.length,
@@ -2282,6 +2856,7 @@ module.exports = {
   extractQueryTerms,
   buildOutline,
   readLineRange,
+  extractJsTsSymbolDeclarations,
   selectRelevantExcerpt,
   readFileExcerpt,
   searchFiles,
