@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-linux:
+    name: Linux Node ${{ matrix.node }} (Poppler + Ghostscript)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Install Poppler & Ghostscript
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends poppler-utils ghostscript
+          pdftotext -v
+          gs --version
+
+      - name: Syntax checks (JS & Shell)
+        run: |
+          node --check doc-parser.js
+          node --check trim-core.js
+          node --check mcp-server.js
+          node --check install.js
+          node --check profiles.js
+          node --check trim-mcp.test.js
+          bash -n install.sh
+          bash -n uninstall.sh
+
+      - name: Run test suite (auto engine / Poppler)
+        run: npm test
+
+      - name: Run test suite (builtin engine)
+        env:
+          TRIM_PDF_ENGINE: builtin
+        run: npm test
+
+      - name: Verify npm package dry-run
+        run: npm pack --dry-run
+
+  test-windows:
+    name: Windows Node 22
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run test suite
+        run: npm test
+
+      - name: Verify npm package dry-run
+        run: npm pack --dry-run

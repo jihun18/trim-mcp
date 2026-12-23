@@ -59,11 +59,39 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.6.6',
+  version: '2.6.7',
 };
 
 const DASHBOARD_URI = 'ui://trim/dashboard.html';
 const DASHBOARD_HTML_PATH = process.env.TRIM_APP_HTML || path.join(__dirname, 'ui', 'dashboard.html');
+
+function formatHumanWarningHint(warningStr) {
+  if (!warningStr) return '';
+  const parts = String(warningStr).split(/\s*;\s*/).filter(Boolean);
+  const hints = [];
+  for (const w of parts) {
+    const ocrM = w.match(/^pdf-no-text-layer-ocr-needed:pages=(.+)$/);
+    if (ocrM) {
+      hints.push(`p.${ocrM[1]} scanned body not searched (OCR or visual check needed).`);
+      continue;
+    }
+    const partM = w.match(/^pdf-(?:page-partial|partial-pages):pages=([^(\s]+)/);
+    if (partM) {
+      hints.push(`p.${partM[1]} partially read; some content could not be verified.`);
+      continue;
+    }
+    const failM = w.match(/^pdf-(?:page-failed|failed-pages):pages=([^(\s]+)/);
+    if (failM) {
+      hints.push(`p.${failM[1]} failed to extract; verify manually.`);
+      continue;
+    }
+    if (!/:pages=/.test(w)) {
+      hints.push('Some content could not be verified; affected page unknown.');
+    }
+  }
+  const uniq = [...new Set(hints)];
+  return uniq.length > 0 ? `\n\n[Note: ${uniq.join(' ')}]` : '';
+}
 
 function buildDashboardPayload() {
   const stats = getTrimStats();
@@ -410,18 +438,19 @@ function handleRequest(req) {
               ? ` · PARTIAL/TRUNCATED (${res.warning})`
               : (res.ocrNeeded ? ` · PARTIAL/OCR NEEDED (${res.warning})` : ` · WARNING (${res.warning})`))
           : (res.truncated ? ' · TRUNCATED' : '');
+        const hintSuffix = res.warning ? formatHumanWarningHint(res.warning) : '';
         if (res.mode === 'page') {
           const meta = `TRIM Page: ${res.file} (${res.format.toUpperCase()}${encTag}) · p.${res.page}/${res.totalPages} · status=${res.pageStatus} · -${res.savedPct}%${cacheTag}${warnTag}`;
-          textResult = formatToolOutput(activeProfile, 'page', meta, res.text);
+          textResult = formatToolOutput(activeProfile, 'page', meta, res.text + hintSuffix);
         } else if (res.mode === 'outline') {
           const meta = `TRIM Outline: ${res.file} (${res.format.toUpperCase()}${encTag}) · ${res.totalLines} lines · ${res.outlineItems} items · -${res.savedPct}%${cacheTag}${warnTag}`;
-          textResult = formatToolOutput(activeProfile, 'outline', meta, res.text);
+          textResult = formatToolOutput(activeProfile, 'outline', meta, res.text + hintSuffix);
         } else if (res.mode === 'range') {
           const meta = `TRIM Range: ${res.file} (${res.format.toUpperCase()}${encTag}) · L${res.startLine}-L${res.endLine}/${res.totalLines} · -${res.savedPct}%${cacheTag}${warnTag}`;
-          textResult = formatToolOutput(activeProfile, 'range', meta, res.text);
+          textResult = formatToolOutput(activeProfile, 'range', meta, res.text + hintSuffix);
         } else {
           const meta = `TRIM Excerpt: ${res.file} (${res.format.toUpperCase()}${encTag}) · ${res.originalChars.toLocaleString()} -> ${res.outputChars.toLocaleString()} chars (-${res.savedPct}%)${cacheTag}${warnTag}`;
-          textResult = formatToolOutput(activeProfile, 'excerpt', meta, res.text);
+          textResult = formatToolOutput(activeProfile, 'excerpt', meta, res.text + hintSuffix);
         }
       } else if (toolName === 'trim_search_files') {
         const res = searchFiles(args.dir, args.query || '', {

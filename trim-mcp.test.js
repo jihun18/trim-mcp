@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.6.6');
+    assert.equal(initRes.result.serverInfo.version, '2.6.7');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -3070,6 +3070,93 @@ test('v2.6.6 audit round-29 regressions: unlocated document warning persists fro
       assert.ok(mcpPage2.includes('p.2/2') && mcpPage2.includes('status=ok'), mcpPage2);
       assert.ok(mcpPage2.includes('Target clause on page two'), mcpPage2);
       assert.ok(mcpPage2.includes('WARNING (pdf-pdftotext-stream-error:bad-lzw)'), `MCP page read must preserve unlocated doc warning: ${mcpPage2}`);
+    } finally {
+      child.kill();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.6.7 CI release-gate: concise human-readable warning notes in MCP output + real Ghostscript /ObjStm end-to-end check when gs is installed', async () => {
+  const { spawnSync } = require('child_process');
+  const { extractDocumentText } = require('./doc-parser');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v267-test-'));
+  try {
+    // 1. Verify concise human-readable note appears alongside extracted text in MCP trim_read_excerpt(page)
+    const st1 = zlib.deflateSync(Buffer.from('BT /F1 12 Tf 72 720 Td (Cover page text) Tj ET', 'latin1'));
+    const st2 = zlib.deflateSync(Buffer.from('q 500 0 0 700 56 60 cm /Im1 Do Q\nBT /F1 10 Tf 280 30 Td (Page 2) Tj ET', 'latin1'));
+    const mixedPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> /XObject << /Im1 8 0 R >> >> /Contents 7 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+      Buffer.from(`6 0 obj\n<< /Length ${st1.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), st1, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`7 0 obj\n<< /Length ${st2.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), st2, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from('8 0 obj\n<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 12 >>\nstream\n', 'latin1'),
+      Buffer.alloc(12, 0x80), Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const pdfPath = path.join(tmpDir, 'mixed-hint.pdf');
+    fs.writeFileSync(pdfPath, mixedPdf);
+
+    // 2. If real Ghostscript (`gs`) is available (e.g. GitHub Actions Linux CI), repack mixed-hint.pdf as a real
+    //    Ghostscript PDF 1.5 /ObjStm file and verify BOTH auto (Poppler) and builtin engines handle it identically!
+    const gsProbe = spawnSync('gs', ['--version'], { stdio: 'ignore', timeout: 3000, windowsHide: true });
+    if (!gsProbe.error && gsProbe.status === 0) {
+      const gsOutPath = path.join(tmpDir, 'gs-repacked.pdf');
+      const gsRun = spawnSync(
+        'gs',
+        ['-q', '-dNOPAUSE', '-dBATCH', '-sDEVICE=pdfwrite', '-dCompatibilityLevel=1.5', '-dUseObjectStreams=true', `-sOutputFile=${gsOutPath}`, pdfPath],
+        { timeout: 15000, windowsHide: true }
+      );
+      assert.equal(gsRun.status, 0, 'Ghostscript PDF 1.5 repack should succeed in CI');
+      const gsBuf = fs.readFileSync(gsOutPath);
+      for (const eng of ['auto', 'builtin']) {
+        const gsDoc = extractDocumentText(gsBuf, 'gs-repacked.pdf', { maxChars: 0, pdfEngine: eng });
+        assert.equal(gsDoc.pages.length, 2, `gs engine=${eng} must report 2 pages`);
+        assert.equal(gsDoc.pages[0].status, 'ok', `gs engine=${eng} p.1 ok`);
+        assert.ok(gsDoc.pages[0].text.includes('Cover page text'), `gs engine=${eng} p.1 text`);
+        assert.equal(gsDoc.pages[1].status, 'ocr-needed', `gs engine=${eng} p.2 scan must be ocr-needed`);
+        assert.ok(gsDoc.pages[1].text.includes('Page 2'), `gs engine=${eng} p.2 preserves footer`);
+      }
+    }
+
+    // 3. Verify live MCP output delivers readable text first + short human-readable [Note: ...] hint
+    const cpFile = path.join(tmpDir, 'cp.json');
+    const statsFile = path.join(tmpDir, 'stats.jsonl');
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: cpFile, TRIM_STATS_FILE: statsFile },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (msg) => child.stdin.write(`${JSON.stringify(msg)}\n`);
+    const waitForId = (id) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const t = setInterval(() => {
+          const found = responses.find((r) => r.id === id);
+          if (found) { clearInterval(t); resolve(found); }
+          else if (Date.now() - start > 5000) { clearInterval(t); reject(new Error(`Timeout id=${id}`)); }
+        }, 20);
+      });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } } });
+      await waitForId(1);
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: pdfPath, page: 2 } } });
+      const out = (await waitForId(2)).result.content[0].text;
+      assert.ok(out.indexOf('Page 2') < out.indexOf('[Note:'), 'extracted text must appear before human note');
+      assert.ok(out.includes('p.2 scanned body not searched'), `must include concise human note: ${out}`);
     } finally {
       child.kill();
     }
