@@ -381,9 +381,58 @@ function decodePdfLiteralBytes(str) {
   return Buffer.from(bytes);
 }
 
-function decodeUnmappedGlyphHex(keyHex) {
+const AGL_GLYPH_MAP = {
+  space: ' ', exclam: '!', quotedbl: '"', numbersign: '#', dollar: '$', percent: '%',
+  ampersand: '&', quotesingle: "'", parenleft: '(', parenright: ')', asterisk: '*',
+  plus: '+', comma: ',', hyphen: '-', minus: '-', period: '.', slash: '/',
+  zero: '0', one: '1', two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9',
+  colon: ':', semicolon: ';', less: '<', equal: '=', greater: '>', question: '?', at: '@',
+  bracketleft: '[', backslash: '\\', bracketright: ']', asciicircum: '^', underscore: '_', grave: '`',
+  braceleft: '{', bar: '|', braceright: '}', asciitilde: '~',
+  endash: '\u2013', emdash: '\u2014', bullet: '\u2022', ellipsis: '\u2026',
+  quoteleft: '\u2018', quoteright: '\u2019', quotedblleft: '\u201C', quotedblright: '\u201D',
+  nbspace: ' ', nonbreakingspace: ' ',
+};
+
+function glyphNameToChar(name) {
+  if (!name) return null;
+  if (name.length === 1) return name;
+  if (Object.prototype.hasOwnProperty.call(AGL_GLYPH_MAP, name)) return AGL_GLYPH_MAP[name];
+  const uni = name.match(/^uni([0-9A-Fa-f]{4})$/);
+  if (uni) return String.fromCharCode(parseInt(uni[1], 16));
+  const uHex = name.match(/^u([0-9A-Fa-f]{4,6})$/);
+  if (uHex) {
+    const cp = parseInt(uHex[1], 16);
+    if (cp > 0 && cp <= 0x10FFFF) return String.fromCodePoint(cp);
+  }
+  return null;
+}
+
+function parseEncodingDifferences(dictText) {
+  const m = String(dictText || '').match(/\/Differences\s*\[([\s\S]*?)\]/);
+  if (!m) return null;
+  const map = new Map();
+  const tokenRe = /(\d+)|\/([A-Za-z0-9_.-]+)/g;
+  let curCode = null;
+  let tm;
+  while ((tm = tokenRe.exec(m[1])) !== null) {
+    if (tm[1] !== undefined) {
+      curCode = parseInt(tm[1], 10);
+    } else if (tm[2] !== undefined && curCode !== null) {
+      const ch = glyphNameToChar(tm[2]);
+      if (ch !== null) map.set(curCode, ch);
+      curCode += 1;
+    }
+  }
+  return map.size > 0 ? map : null;
+}
+
+function decodeUnmappedGlyphHex(keyHex, encodingDiffs = null) {
   const code = parseInt(keyHex, 16);
   if (!Number.isFinite(code) || code === 0) return '';
+  if (encodingDiffs && encodingDiffs.has(code)) {
+    return encodingDiffs.get(code);
+  }
   // Printable ASCII / Latin-1 fallback (handles partial ToUnicode CMaps like 가B가B)
   if ((code >= 0x20 && code <= 0x7E) || code === 0x09 || code === 0x0A) {
     return String.fromCharCode(code);
@@ -392,21 +441,30 @@ function decodeUnmappedGlyphHex(keyHex) {
   return '\u25A1';
 }
 
-function decodeHexWithCMap(cleanHex, cmap, cmapKeyLens) {
-  if (!cmap || cmap.size === 0 || !cleanHex) return null;
-  const lens = cmapKeyLens && cmapKeyLens.length > 0 ? cmapKeyLens : [4, 2];
+function decodeHexWithCMap(cleanHex, cmap, cmapKeyLens, encodingDiffs = null) {
+  if (!cleanHex) return null;
+  const hasCmap = Boolean(cmap && cmap.size > 0);
+  const hasDiffs = Boolean(encodingDiffs && encodingDiffs.size > 0);
+  if (!hasCmap && !hasDiffs) return null;
+
+  const lens = hasCmap
+    ? (cmapKeyLens && cmapKeyLens.length > 0 ? cmapKeyLens : [4, 2])
+    : [2];
+
   for (const step of lens) {
     if (cleanHex.length % step !== 0) continue;
     const decoded = [];
     let hits = 0;
     for (let i = 0; i < cleanHex.length; i += step) {
       const key = cleanHex.slice(i, i + step);
-      const mapped = cmap.get(key);
+      const mapped = hasCmap ? cmap.get(key) : undefined;
       if (mapped !== undefined) {
         decoded.push(mapped);
         hits += 1;
       } else {
-        decoded.push(decodeUnmappedGlyphHex(key));
+        const code = parseInt(key, 16);
+        if (hasDiffs && encodingDiffs.has(code)) hits += 1;
+        decoded.push(decodeUnmappedGlyphHex(key, encodingDiffs));
       }
     }
     if (hits > 0) {
@@ -416,11 +474,11 @@ function decodeHexWithCMap(cleanHex, cmap, cmapKeyLens) {
   return null;
 }
 
-function decodePdfLiteral(str, cmap = null, cmapKeyLens = null) {
+function decodePdfLiteral(str, cmap = null, cmapKeyLens = null, encodingDiffs = null) {
   const rawBytes = decodePdfLiteralBytes(str);
-  if (cmap && cmap.size > 0 && rawBytes.length > 0) {
+  if (rawBytes.length > 0 && ((cmap && cmap.size > 0) || (encodingDiffs && encodingDiffs.size > 0))) {
     const hex = rawBytes.toString('hex').toUpperCase();
-    const mapped = decodeHexWithCMap(hex, cmap, cmapKeyLens);
+    const mapped = decodeHexWithCMap(hex, cmap, cmapKeyLens, encodingDiffs);
     if (mapped !== null) return mapped;
   }
   return rawBytes.toString('latin1');
@@ -537,12 +595,12 @@ function parseToUnicodeCMap(cmapText, targetMap, keyLens) {
   }
 }
 
-function decodePdfHex(hex, cmap = null, cmapKeyLens = null) {
+function decodePdfHex(hex, cmap = null, cmapKeyLens = null, encodingDiffs = null) {
   const clean = String(hex || '').replace(/\s+/g, '').toUpperCase();
   if (!clean) return '';
 
-  // Try ToUnicode CMap decoding first with per-glyph fallback so unmapped chars are never dropped
-  const mapped = decodeHexWithCMap(clean, cmap, cmapKeyLens);
+  // Try ToUnicode CMap + font /Encoding /Differences decoding first
+  const mapped = decodeHexWithCMap(clean, cmap, cmapKeyLens, encodingDiffs);
   if (mapped !== null) return mapped;
 
   const bytes = Buffer.from(clean.length % 2 === 1 ? clean + '0' : clean, 'hex');
@@ -602,15 +660,15 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
         const arrRegex = /\(((?:[^)\\]|\\.)*)\)|<([0-9A-Fa-f\s]+)>/g;
         let am;
         while ((am = arrRegex.exec(om[2])) !== null) {
-          if (am[1] !== undefined) lineParts.push(decodePdfLiteral(am[1], cur ? cur.map : null, cur ? cur.keyLens : null));
-          else if (am[2] !== undefined) lineParts.push(decodePdfHex(am[2], cur ? cur.map : null, cur ? cur.keyLens : null));
+          if (am[1] !== undefined) lineParts.push(decodePdfLiteral(am[1], cur ? cur.map : null, cur ? cur.keyLens : null, cur ? cur.encodingDiffs : null));
+          else if (am[2] !== undefined) lineParts.push(decodePdfHex(am[2], cur ? cur.map : null, cur ? cur.keyLens : null, cur ? cur.encodingDiffs : null));
         }
       } else if (om[3] !== undefined) {
         const cur = resolveActiveCmap();
-        lineParts.push(decodePdfLiteral(om[3], cur ? cur.map : null, cur ? cur.keyLens : null));
+        lineParts.push(decodePdfLiteral(om[3], cur ? cur.map : null, cur ? cur.keyLens : null, cur ? cur.encodingDiffs : null));
       } else if (om[4] !== undefined) {
         const cur = resolveActiveCmap();
-        lineParts.push(decodePdfHex(om[4], cur ? cur.map : null, cur ? cur.keyLens : null));
+        lineParts.push(decodePdfHex(om[4], cur ? cur.map : null, cur ? cur.keyLens : null, cur ? cur.encodingDiffs : null));
       } else if (om[5] !== undefined && lineParts.length > 0) {
         lineParts.push('\n');
       }
@@ -667,17 +725,31 @@ function extractPdfText(buf) {
     }
   }
 
-  // 2. Map Font object ID -> ToUnicode CMap object ID
-  const fontObjToCmap = new Map();
+  // 2. Map Font object ID -> { map, keyLens, encodingDiffs }
+  const fontObjToInfo = new Map();
   for (const [objId, body] of objects.entries()) {
     const tu = body.match(/\/ToUnicode\s+(\d+)\s+\d+\s+R/);
-    if (tu) {
-      const cmapObj = cmapByObjId.get(Number(tu[1]));
-      if (cmapObj) fontObjToCmap.set(objId, cmapObj);
+    const cmapObj = tu ? cmapByObjId.get(Number(tu[1])) || null : null;
+
+    let encodingDiffs = parseEncodingDifferences(body);
+    if (!encodingDiffs) {
+      const encRef = body.match(/\/Encoding\s+(\d+)\s+\d+\s+R/);
+      if (encRef) {
+        const encBody = objects.get(Number(encRef[1]));
+        if (encBody) encodingDiffs = parseEncodingDifferences(encBody);
+      }
+    }
+
+    if (cmapObj || encodingDiffs) {
+      fontObjToInfo.set(objId, {
+        map: cmapObj ? cmapObj.map : null,
+        keyLens: cmapObj ? cmapObj.keyLens : null,
+        encodingDiffs: encodingDiffs || null,
+      });
     }
   }
 
-  // 3. Map Resource Font alias (/F1, /F2, ...) -> Font's specific CMap (both page-scoped & global fallback)
+  // 3. Map Resource Font alias (/F1, /F2, ...) -> Font's info (both page-scoped & global fallback)
   const globalFontAliasToCmap = new Map();
   const contentObjToFontMap = new Map();
   const extractFontDictBindings = (dictStr, targetMap) => {
@@ -685,9 +757,8 @@ function extractPdfText(buf) {
     let pm;
     while ((pm = pairRe.exec(dictStr)) !== null) {
       const fontObjId = Number(pm[2]);
-      const cmapObj = fontObjToCmap.get(fontObjId) || null;
-      // Record null explicitly for fonts without ToUnicode so they never inherit another font's CMap
-      targetMap.set(pm[1], cmapObj);
+      const fontInfo = fontObjToInfo.get(fontObjId) || null;
+      targetMap.set(pm[1], fontInfo);
     }
   };
   const collectFontsFromBody = (bodyStr, targetMap) => {
@@ -746,12 +817,80 @@ function extractPdfText(buf) {
     }
   }
 
+  // 4. Order content streams by PDF Page Tree (/Catalog -> /Pages -> /Kids) instead of raw file order
+  const streamByObjId = new Map();
+  for (const s of decodedContentStreams) {
+    if (s.objId >= 0) streamByObjId.set(s.objId, s);
+  }
+
+  let rootPagesId = null;
+  for (const [, body] of objects.entries()) {
+    if (/\/Type\s*\/Catalog\b/.test(body)) {
+      const pm = body.match(/\/Pages\s+(\d+)\s+\d+\s+R/);
+      if (pm) {
+        rootPagesId = Number(pm[1]);
+        break;
+      }
+    }
+  }
+  if (rootPagesId === null) {
+    for (const [objId, body] of objects.entries()) {
+      if (/\/Type\s*\/Pages\b/.test(body) && !/\/Parent\b/.test(body)) {
+        rootPagesId = objId;
+        break;
+      }
+    }
+  }
+
+  const orderedStreamIds = [];
+  const visitedNodes = new Set();
+  const walkPageTree = (nodeId) => {
+    if (!Number.isFinite(nodeId) || visitedNodes.has(nodeId)) return;
+    visitedNodes.add(nodeId);
+    const body = objects.get(nodeId);
+    if (!body) return;
+    const kidsMatch = body.match(/\/Kids\s*\[([\s\S]*?)\]/);
+    if (kidsMatch && /\/Type\s*\/Pages\b/.test(body)) {
+      for (const km of kidsMatch[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
+        walkPageTree(Number(km[1]));
+      }
+      return;
+    }
+    // Leaf /Page object: collect its /Contents stream IDs in exact order
+    const single = body.match(/\/Contents\s+(\d+)\s+\d+\s+R/);
+    if (single) orderedStreamIds.push(Number(single[1]));
+    const arr = body.match(/\/Contents\s*\[([^\]]+)\]/);
+    if (arr) {
+      for (const rm of arr[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
+        orderedStreamIds.push(Number(rm[1]));
+      }
+    }
+  };
+  if (rootPagesId !== null) walkPageTree(rootPagesId);
+
+  const orderedStreams = [];
+  const seenStreams = new Set();
+  for (const sid of orderedStreamIds) {
+    if (seenStreams.has(sid)) continue;
+    const s = streamByObjId.get(sid);
+    if (s) {
+      orderedStreams.push(s);
+      seenStreams.add(sid);
+    }
+  }
+  // Append any remaining streams not referenced by a Page Tree (e.g., synthetic minimal PDFs)
+  for (const s of decodedContentStreams) {
+    if (s.objId < 0 || !seenStreams.has(s.objId)) {
+      orderedStreams.push(s);
+    }
+  }
+
   const fallbackCmap = mergedMap.size > 0
-    ? { map: mergedMap, keyLens: [...mergedKeyLens].sort((a, b) => b - a) }
+    ? { map: mergedMap, keyLens: [...mergedKeyLens].sort((a, b) => b - a), encodingDiffs: null }
     : null;
 
   const chunks = [];
-  for (const s of decodedContentStreams) {
+  for (const s of orderedStreams) {
     const scopedFonts = contentObjToFontMap.get(s.objId) || globalFontAliasToCmap;
     const txt = extractTextFromPdfContent(s.text, scopedFonts, fallbackCmap);
     if (txt) chunks.push(txt);

@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.4.2');
+    assert.equal(initRes.result.serverInfo.version, '2.4.3');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -1163,6 +1163,73 @@ test('v2.4.2 audit round-3 regressions: [mcp_servers] dotted trim & Unicode esca
     const nzRes = compressLogText(negZeroJson);
     assert.equal(nzRes.mode, 'json-unmodified', '-0 JSON must stay unmodified to preserve sign');
     assert.ok(nzRes.text.includes('"temp": -0'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.4.3 audit round-4 regressions: multiple [[skills.config]] entries, PDF /Encoding /Differences 가C가C, PDF Page Tree ordering', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-r4-test-'));
+  try {
+    // 1. Codex config.toml with TWO [[skills.config]] array-of-tables entries sharing `path` key
+    const fakeHome = path.join(tmpDir, 'codex-skills-home');
+    const codexDir = path.join(fakeHome, '.codex');
+    fs.mkdirSync(codexDir, { recursive: true });
+    const cfgPath = path.join(codexDir, 'config.toml');
+    const skillsToml = [
+      'model = "gpt-5"',
+      '',
+      '[[skills.config]]',
+      'path = "/skills/skill-a"',
+      'enabled = true',
+      '',
+      '[[skills.config]]',
+      'path = "/skills/skill-b"',
+      'enabled = false',
+      '',
+    ].join('\n');
+    fs.writeFileSync(cfgPath, skillsToml, 'utf8');
+
+    const res = runInstaller(['--target', 'codex', '--home', fakeHome], {});
+    assert.equal(res.ok, true);
+    const outToml = fs.readFileSync(cfgPath, 'utf8');
+    assert.ok(outToml.includes('path = "/skills/skill-a"'), 'first [[skills.config]] entry must survive');
+    assert.ok(outToml.includes('path = "/skills/skill-b"'), 'second [[skills.config]] entry must survive');
+    assert.ok(outToml.includes('[mcp_servers.trim]'), 'trim MCP server must be installed alongside [[skills.config]]');
+
+    // 2. PDF partial ToUnicode (<41> -> 가) + /Encoding << /Differences [66 /C] >> -> must extract "가C가C"
+    const cmap = zlib.deflateSync(Buffer.from('begincmap\n1 beginbfchar\n<41> <AC00>\nendbfchar\nendcmap', 'latin1'));
+    const stream = zlib.deflateSync(Buffer.from('BT /F1 12 Tf <41424142> Tj ET', 'latin1'));
+    const diffPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Page /Resources << /Font << /F1 2 0 R >> >> /Contents 4 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Font /ToUnicode 3 0 R /Encoding << /Type /Encoding /Differences [66 /C] >> >>\nendobj\n', 'latin1'),
+      Buffer.from(`3 0 obj\n<< /Length ${cmap.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), cmap, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Length ${stream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), stream, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const diffPath = path.join(tmpDir, 'encoding-diff.pdf');
+    fs.writeFileSync(diffPath, diffPdf);
+    const diffRes = readFileExcerpt(diffPath, '', 1200);
+    assert.equal(diffRes.text, '가C가C', 'unmapped glyph code 66 must honor /Encoding /Differences [66 /C]');
+
+    // 3. 2-page PDF where Page Two's stream appears BEFORE Page One's stream in raw file, but /Pages /Kids orders Page One first
+    const p2Stream = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (Page Two) Tj ET', 'latin1'));
+    const p1Stream = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (Page One) Tj ET', 'latin1'));
+    const orderedPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n', 'latin1'),
+      Buffer.from('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [5 0 R 3 0 R] /Count 2 >>\nendobj\n', 'latin1'),
+      // Page Two (obj 3) & its stream (obj 4) appear FIRST in the file
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Length ${p2Stream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), p2Stream, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      // Page One (obj 5) & its stream (obj 6) appear SECOND in the file
+      Buffer.from('5 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`6 0 obj\n<< /Length ${p1Stream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), p1Stream, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const ordPath = path.join(tmpDir, 'page-order.pdf');
+    fs.writeFileSync(ordPath, orderedPdf);
+    const ordRes = readFileExcerpt(ordPath, '', 1200);
+    assert.ok(ordRes.text.indexOf('Page One') !== -1 && ordRes.text.indexOf('Page Two') !== -1);
+    assert.ok(ordRes.text.indexOf('Page One') < ordRes.text.indexOf('Page Two'), `expected Page One before Page Two, got:\n${ordRes.text}`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

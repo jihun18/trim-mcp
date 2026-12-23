@@ -488,7 +488,20 @@ function validateTomlStructure(text) {
   const dottedImplicitTables = new Set();
   const definedKeys = new Set();
   const inlineTables = new Set();
+  const arrayTableCounts = new Map();
   let currentPath = [];
+  let activeArrayPrefix = null; // { rawSegments, scopedSegments }
+
+  const scopeSegments = (segments) => {
+    if (
+      activeArrayPrefix &&
+      segments.length > activeArrayPrefix.rawSegments.length &&
+      activeArrayPrefix.rawSegments.every((s, idx) => segments[idx] === s)
+    ) {
+      return [...activeArrayPrefix.scopedSegments, ...segments.slice(activeArrayPrefix.rawSegments.length)];
+    }
+    return segments;
+  };
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -501,20 +514,32 @@ function validateTomlStructure(text) {
           if (!hdr) {
             return { ok: false, error: `Invalid TOML table header at line ${i + 1}: ${trimmed}` };
           }
-          const keyStr = JSON.stringify(hdr.segments);
-          if (!hdr.isArrayTable) {
+          if (hdr.isArrayTable) {
+            const rawKey = JSON.stringify(hdr.segments);
+            if (definedTables.has(rawKey) || inlineTables.has(rawKey)) {
+              return { ok: false, error: `TOML conflict at line ${i + 1}: cannot define array table ${trimmed} over existing table` };
+            }
+            const itemIdx = arrayTableCounts.get(rawKey) || 0;
+            arrayTableCounts.set(rawKey, itemIdx + 1);
+            const scoped = [...hdr.segments, `#${itemIdx}`];
+            activeArrayPrefix = { rawSegments: hdr.segments, scopedSegments: scoped };
+            currentPath = scoped;
+          } else {
+            const scoped = scopeSegments(hdr.segments);
+            if (scoped === hdr.segments) activeArrayPrefix = null;
+            const keyStr = JSON.stringify(scoped);
             if (definedTables.has(keyStr) || dottedImplicitTables.has(keyStr) || definedKeys.has(keyStr)) {
               return { ok: false, error: `Duplicate TOML table definition at line ${i + 1}: ${trimmed}` };
             }
             definedTables.add(keyStr);
-          }
-          for (let depth = 1; depth <= hdr.segments.length; depth++) {
-            const anc = JSON.stringify(hdr.segments.slice(0, depth));
-            if (inlineTables.has(anc)) {
-              return { ok: false, error: `TOML conflict at line ${i + 1}: cannot open ${trimmed} when parent is an inline table` };
+            for (let depth = 1; depth <= scoped.length; depth++) {
+              const anc = JSON.stringify(scoped.slice(0, depth));
+              if (inlineTables.has(anc)) {
+                return { ok: false, error: `TOML conflict at line ${i + 1}: cannot open ${trimmed} when parent is an inline table` };
+              }
             }
+            currentPath = scoped;
           }
-          currentPath = hdr.segments;
         } else {
           const assign = extractAssignmentKeySegments(line);
           if (assign) {
@@ -524,7 +549,6 @@ function validateTomlStructure(text) {
               return { ok: false, error: `Duplicate TOML key at line ${i + 1}: ${fullPath.join('.')}` };
             }
             definedKeys.add(fullKey);
-            // Dotted keys create implicit tables for intermediate segments (TOML forbids reopening via [header])
             for (let depth = currentPath.length + 1; depth < fullPath.length; depth++) {
               const implKey = JSON.stringify(fullPath.slice(0, depth));
               dottedImplicitTables.add(implKey);

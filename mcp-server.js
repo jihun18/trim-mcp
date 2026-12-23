@@ -59,7 +59,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.4.2',
+  version: '2.4.3',
 };
 
 const DASHBOARD_URI = 'ui://trim/dashboard.html';
