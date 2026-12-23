@@ -813,14 +813,97 @@ function tokenizePdfContent(cleaned) {
   return tokens;
 }
 
+const MONOSPACE_FONT_RE = /(?:courier|mono|consolas|menlo|monaco|fixed|typewriter|d2coding)/i;
+
+// Standard Helvetica/proportional glyph widths in 1/1000 em units (fallback when /Widths is absent)
+const PROPORTIONAL_ASCII_WIDTHS = {
+  ' ': 278, '!': 278, '"': 355, '#': 556, '$': 556, '%': 889, '&': 667, "'": 191,
+  '(': 333, ')': 333, '*': 389, '+': 584, ',': 278, '-': 333, '.': 278, '/': 278,
+  ':': 278, ';': 278, '<': 584, '=': 584, '>': 584, '?': 556, '@': 1015,
+  '[': 278, '\\': 278, ']': 278, '^': 469, '_': 556, '`': 333, '{': 334, '|': 260, '}': 334, '~': 584,
+  A: 667, B: 667, C: 722, D: 722, E: 667, F: 611, G: 778, H: 722, I: 278, J: 500, K: 667, L: 556, M: 833,
+  N: 722, O: 778, P: 667, Q: 778, R: 722, S: 667, T: 611, U: 722, V: 667, W: 944, X: 667, Y: 667, Z: 611,
+  a: 556, b: 556, c: 500, d: 556, e: 556, f: 278, g: 556, h: 556, i: 222, j: 222, k: 500, l: 222, m: 833,
+  n: 556, o: 556, p: 556, q: 556, r: 333, s: 500, t: 278, u: 556, v: 500, w: 722, x: 500, y: 500, z: 500,
+  '0': 556, '1': 556, '2': 556, '3': 556, '4': 556, '5': 556, '6': 556, '7': 556, '8': 556, '9': 556,
+};
+
+function parseFontWidths(fontBody, objects) {
+  const baseFontMatch = fontBody.match(/\/BaseFont\s*\/([^\s/<>\[\]()%{}]+)/);
+  const baseFont = baseFontMatch ? decodePdfName(baseFontMatch[1]) : '';
+  let isMonospace = MONOSPACE_FONT_RE.test(baseFont);
+  const isTimes = /times/i.test(baseFont);
+
+  let firstChar = 0;
+  const fcMatch = fontBody.match(/\/FirstChar\s+(\d+)/);
+  if (fcMatch) firstChar = parseInt(fcMatch[1], 10);
+
+  let defaultWidth = isMonospace ? 600 : null;
+  const dwMatch = fontBody.match(/\/DW\s+(\d+(?:\.\d+)?)/);
+  if (dwMatch) defaultWidth = Number(dwMatch[1]);
+
+  // Check Type0 /DescendantFonts for /DW and /BaseFont
+  const descMatch = fontBody.match(/\/DescendantFonts\s*\[\s*(\d+)\s+\d+\s+R/);
+  if (descMatch) {
+    const descBody = objects.get(Number(descMatch[1])) || '';
+    const descDw = descBody.match(/\/DW\s+(\d+(?:\.\d+)?)/);
+    if (descDw && defaultWidth === null) defaultWidth = Number(descDw[1]);
+    const descBf = descBody.match(/\/BaseFont\s*\/([^\s/<>\[\]()%{}]+)/);
+    if (descBf && MONOSPACE_FONT_RE.test(decodePdfName(descBf[1]))) isMonospace = true;
+  }
+
+  // Check /FontDescriptor for /Flags (bit 1 = FixedPitch) and /MissingWidth
+  const fdRef = fontBody.match(/\/FontDescriptor\s+(\d+)\s+\d+\s+R/);
+  if (fdRef) {
+    const fdBody = objects.get(Number(fdRef[1])) || '';
+    const flagsM = fdBody.match(/\/Flags\s+(\d+)/);
+    if (flagsM && (parseInt(flagsM[1], 10) & 1) === 1) isMonospace = true;
+    const mwM = fdBody.match(/\/MissingWidth\s+(\d+(?:\.\d+)?)/);
+    if (mwM && Number(mwM[1]) > 0 && defaultWidth === null) defaultWidth = Number(mwM[1]);
+  }
+
+  let widthsArrText = null;
+  const inlineW = fontBody.match(/\/Widths\s*\[([\s\S]*?)\]/);
+  if (inlineW) {
+    widthsArrText = inlineW[1];
+  } else {
+    const refW = fontBody.match(/\/Widths\s+(\d+)\s+\d+\s+R/);
+    if (refW) {
+      const refBody = objects.get(Number(refW[1])) || '';
+      const arrM = refBody.match(/\[([\s\S]*?)\]/);
+      if (arrM) widthsArrText = arrM[1];
+    }
+  }
+
+  let widthsMap = null;
+  if (widthsArrText) {
+    const nums = widthsArrText.match(/[+-]?(?:\d+\.?\d*|\.\d+)/g);
+    if (nums && nums.length > 0) {
+      widthsMap = new Map();
+      for (let i = 0; i < nums.length; i++) {
+        const w = Number(nums[i]);
+        if (Number.isFinite(w)) widthsMap.set(firstChar + i, w);
+      }
+    }
+  }
+
+  return { baseFont, isMonospace, isTimes, widthsMap, defaultWidth };
+}
+
 function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = null, xobjCtx = null) {
   const cleanedContent = stripPdfComments(content);
   const tokens = tokenizePdfContent(cleanedContent);
   const pieces = [];
   let activeFontName = null;
   let activeFontSize = 12;
+  let horizScale = 100; // Tz (percentage, default 100)
+  let charSpacing = 0;  // Tc (unscaled text-space units)
+  let wordSpacing = 0;  // Tw (unscaled text-space units, added on 0x20)
+  let textLeading = 0;  // TL (unscaled text-space units)
   const gsStack = [];
   let inText = false;
+  let lineX = 0;
+  let lineY = 0;
   let textX = null;
   let textY = null;
   let textScaleX = 1;
@@ -832,7 +915,7 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
   const operands = [];
 
   const hasExplicitFontTable = Boolean(fontCmaps && fontCmaps.size > 0);
-  const resolveActiveCmap = () => {
+  const resolveActiveFont = () => {
     if (hasExplicitFontTable) {
       if (activeFontName && fontCmaps.has(activeFontName)) {
         return fontCmaps.get(activeFontName);
@@ -855,39 +938,79 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
     return !last || /\s$/.test(last);
   };
 
-  const estimateAdvanceWidth = (str) => {
-    const unit = activeFontSize * textScaleX;
-    let width = 0;
-    for (const ch of String(str || '')) {
-      const code = ch.charCodeAt(0);
-      if (code >= 0x1100) width += unit * 0.95; // CJK / Hangul wide glyph
-      else if (ch === 'i' || ch === 'l' || ch === 'I' || ch === '.' || ch === ',' || ch === ' ') width += unit * 0.28;
-      else width += unit * 0.52;
+  const getCharWidth1000 = (ch, rawCode, fontInfo) => {
+    if (fontInfo && fontInfo.widthsMap && rawCode !== null && fontInfo.widthsMap.has(rawCode)) {
+      return fontInfo.widthsMap.get(rawCode);
     }
-    return width;
+    if (fontInfo && fontInfo.isMonospace) {
+      return fontInfo.defaultWidth || 600;
+    }
+    if (fontInfo && fontInfo.isTimes && ch >= '0' && ch <= '9') {
+      return 500;
+    }
+    const code = ch.charCodeAt(0);
+    if (code >= 0x1100) return (fontInfo && fontInfo.defaultWidth) || 1000;
+    if (Object.prototype.hasOwnProperty.call(PROPORTIONAL_ASCII_WIDTHS, ch)) {
+      return PROPORTIONAL_ASCII_WIDTHS[ch];
+    }
+    if (fontInfo && fontInfo.defaultWidth) return fontInfo.defaultWidth;
+    return 556;
   };
 
-  const emitDecodedText = (decoded) => {
+  const computeStringAdvance = (decoded, rawCodes, fontInfo) => {
+    const th = horizScale / 100;
+    const sx = textScaleX;
+    let total = 0;
+    const chars = [...String(decoded || '')];
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i];
+      const rawCode = rawCodes && i < rawCodes.length ? rawCodes[i] : ch.charCodeAt(0);
+      const w0 = getCharWidth1000(ch, rawCode, fontInfo);
+      const tw = (rawCode === 0x20 || ch === ' ') ? wordSpacing : 0;
+      total += ((w0 / 1000) * activeFontSize + charSpacing + tw) * th * sx;
+    }
+    return total;
+  };
+
+  const emitTokenString = (tok) => {
+    const fontInfo = resolveActiveFont();
+    let decoded = '';
+    let rawCodes = null;
+    if (tok.type === 'literal') {
+      const rawBytes = decodePdfLiteralBytes(tok.value);
+      rawCodes = [...rawBytes];
+      decoded = decodePdfLiteral(
+        tok.value,
+        fontInfo ? fontInfo.map : null,
+        fontInfo ? fontInfo.keyLens : null,
+        fontInfo ? fontInfo.encodingDiffs : null
+      );
+    } else if (tok.type === 'hex') {
+      const cleanHex = String(tok.value || '').replace(/\s+/g, '');
+      const step = fontInfo && fontInfo.keyLens && fontInfo.keyLens.length > 0 ? fontInfo.keyLens[0] : 2;
+      if (cleanHex.length > 0 && cleanHex.length % step === 0) {
+        rawCodes = [];
+        for (let i = 0; i < cleanHex.length; i += step) {
+          rawCodes.push(parseInt(cleanHex.slice(i, i + step), 16));
+        }
+      }
+      decoded = decodePdfHex(
+        tok.value,
+        fontInfo ? fontInfo.map : null,
+        fontInfo ? fontInfo.keyLens : null,
+        fontInfo ? fontInfo.encodingDiffs : null
+      );
+    }
     if (!decoded) return;
+
+    const th = horizScale / 100;
     if (pendingTjAdjust <= -180 && !lastPartEndsWithSpace() && !/^\s/.test(decoded)) {
       lineParts.push(' ');
     }
-    if (textX !== null) {
-      textX += (-pendingTjAdjust / 1000) * activeFontSize * textScaleX + estimateAdvanceWidth(decoded);
-    }
+    if (textX === null) textX = lineX;
+    textX += (-pendingTjAdjust / 1000) * activeFontSize * th * textScaleX + computeStringAdvance(decoded, rawCodes, fontInfo);
     pendingTjAdjust = 0;
     lineParts.push(decoded);
-  };
-
-  const decodeTokenString = (tok) => {
-    const cur = resolveActiveCmap();
-    if (tok.type === 'literal') {
-      return decodePdfLiteral(tok.value, cur ? cur.map : null, cur ? cur.keyLens : null, cur ? cur.encodingDiffs : null);
-    }
-    if (tok.type === 'hex') {
-      return decodePdfHex(tok.value, cur ? cur.map : null, cur ? cur.keyLens : null, cur ? cur.encodingDiffs : null);
-    }
-    return '';
   };
 
   for (const tok of tokens) {
@@ -920,17 +1043,46 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
 
     const op = tok.value;
     if (op === 'q') {
-      gsStack.push({ font: activeFontName, fontSize: activeFontSize });
+      gsStack.push({
+        font: activeFontName,
+        fontSize: activeFontSize,
+        horizScale,
+        charSpacing,
+        wordSpacing,
+        textLeading,
+      });
       operands.length = 0;
     } else if (op === 'Q') {
       if (gsStack.length > 0) {
         const prev = gsStack.pop();
         activeFontName = prev.font;
         activeFontSize = prev.fontSize;
+        horizScale = prev.horizScale;
+        charSpacing = prev.charSpacing;
+        wordSpacing = prev.wordSpacing;
+        textLeading = prev.textLeading;
       }
+      operands.length = 0;
+    } else if (op === 'Tz') {
+      const v = operands.length >= 1 ? Number(operands[operands.length - 1].value) : NaN;
+      if (Number.isFinite(v) && v > 0) horizScale = v;
+      operands.length = 0;
+    } else if (op === 'Tc') {
+      const v = operands.length >= 1 ? Number(operands[operands.length - 1].value) : NaN;
+      if (Number.isFinite(v)) charSpacing = v;
+      operands.length = 0;
+    } else if (op === 'Tw') {
+      const v = operands.length >= 1 ? Number(operands[operands.length - 1].value) : NaN;
+      if (Number.isFinite(v)) wordSpacing = v;
+      operands.length = 0;
+    } else if (op === 'TL') {
+      const v = operands.length >= 1 ? Number(operands[operands.length - 1].value) : NaN;
+      if (Number.isFinite(v)) textLeading = v;
       operands.length = 0;
     } else if (op === 'BT') {
       inText = true;
+      lineX = 0;
+      lineY = 0;
       textX = null;
       textY = null;
       textScaleX = 1;
@@ -967,13 +1119,22 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
       if (nameTok) activeFontName = nameTok.value;
       operands.length = 0;
     } else if (inText && (op === 'Tj' || op === "'" || op === '"')) {
+      if (op === '"' && operands.length >= 3) {
+        const aw = Number(operands[operands.length - 3].value);
+        const ac = Number(operands[operands.length - 2].value);
+        if (Number.isFinite(aw)) wordSpacing = aw;
+        if (Number.isFinite(ac)) charSpacing = ac;
+      }
       if ((op === "'" || op === '"') && lineParts.length > 0) {
         lineParts.push('\n');
+        lineY -= textLeading * textScaleY;
+        textX = lineX;
+        textY = lineY;
         pendingTjAdjust = 0;
       }
       const strTok = operands[operands.length - 1];
       if (strTok && (strTok.type === 'literal' || strTok.type === 'hex')) {
-        emitDecodedText(decodeTokenString(strTok));
+        emitTokenString(strTok);
       }
       operands.length = 0;
     } else if (inText && op === 'TJ') {
@@ -981,16 +1142,14 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
       if (arrTok && arrTok.type === 'array') {
         for (const item of arrTok.value) {
           if (item.type === 'number') {
-            // Accumulate net displacement until the next string (or across to the following Tj)
             pendingTjAdjust += item.value;
           } else {
-            emitDecodedText(decodeTokenString(item));
+            emitTokenString(item);
           }
         }
       }
       operands.length = 0;
     } else if (inText && op === 'Tm') {
-      // a b c d e f Tm
       if (operands.length >= 6) {
         const a = Number(operands[operands.length - 6].value);
         const b = Number(operands[operands.length - 5].value);
@@ -1000,8 +1159,12 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
         const newY = Number(operands[operands.length - 1].value);
         const sx = Number.isFinite(a) && Number.isFinite(b) ? (Math.hypot(a, b) || 1) : 1;
         const sy = Number.isFinite(c) && Number.isFinite(d) ? (Math.hypot(c, d) || 1) : 1;
-        const lineBreakThreshold = Math.max(0.25, activeFontSize * sy * 0.45);
-        const wordGapThreshold = Math.max(0.15, activeFontSize * sx * 0.18);
+        const effFontY = activeFontSize * sy;
+        const effFontX = activeFontSize * (horizScale / 100) * sx;
+        // 0.25 em vertical threshold: splits 5pt lines at 12pt font AND 1.4pt lines at 1pt font
+        const lineBreakThreshold = Math.max(0.2, effFontY * 0.25);
+        // 0.22 em horizontal gap threshold using exact font widths & Tz scale
+        const wordGapThreshold = Math.max(0.15, effFontX * 0.22);
 
         if (Number.isFinite(newY)) {
           if (textY !== null && Math.abs(newY - textY) > lineBreakThreshold && lineParts.length > 0) {
@@ -1015,9 +1178,13 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
           ) {
             lineParts.push(' ');
           }
+          lineY = newY;
           textY = newY;
         }
-        if (Number.isFinite(newX)) textX = newX;
+        if (Number.isFinite(newX)) {
+          lineX = newX;
+          textX = newX;
+        }
         textScaleX = sx;
         textScaleY = sy;
         pendingTjAdjust = 0;
@@ -1026,22 +1193,31 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
     } else if (inText && (op === 'Td' || op === 'TD')) {
       const tx = operands.length >= 2 ? Number(operands[operands.length - 2].value) : NaN;
       const ty = operands.length >= 1 ? Number(operands[operands.length - 1].value) : NaN;
-      const lineBreakThreshold = Math.max(0.25, activeFontSize * textScaleY * 0.45);
-      const wordGapThreshold = Math.max(0.15, activeFontSize * textScaleX * 0.18);
-      if (Number.isFinite(ty) && Math.abs(ty) > lineBreakThreshold) {
+      if (op === 'TD' && Number.isFinite(ty)) textLeading = -ty;
+      const effFontY = activeFontSize * textScaleY;
+      const effFontX = activeFontSize * (horizScale / 100) * textScaleX;
+      const lineBreakThreshold = Math.max(0.2, effFontY * 0.25);
+      const wordGapThreshold = Math.max(0.15, effFontX * 0.22);
+
+      const newLineX = lineX + (Number.isFinite(tx) ? tx * textScaleX : 0);
+      const newLineY = lineY + (Number.isFinite(ty) ? ty * textScaleY : 0);
+
+      if (Number.isFinite(ty) && Math.abs(ty * textScaleY) > lineBreakThreshold) {
         if (lineParts.length > 0) lineParts.push('\n');
-        textY = (textY === null ? 0 : textY) + ty;
-        textX = Number.isFinite(tx) ? tx : textX;
-      } else if (Number.isFinite(tx)) {
-        if (tx >= wordGapThreshold && !lastPartEndsWithSpace()) {
-          lineParts.push(' ');
-        }
-        if (textX !== null) textX += tx;
+      } else if (textX !== null && (newLineX - textX) >= wordGapThreshold && !lastPartEndsWithSpace()) {
+        lineParts.push(' ');
       }
+      lineX = newLineX;
+      lineY = newLineY;
+      textX = newLineX;
+      textY = newLineY;
       pendingTjAdjust = 0;
       operands.length = 0;
     } else if (inText && op === 'T*') {
       if (lineParts.length > 0) lineParts.push('\n');
+      lineY -= textLeading * textScaleY;
+      textX = lineX;
+      textY = lineY;
       pendingTjAdjust = 0;
       operands.length = 0;
     } else if (/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(op)) {
@@ -1108,9 +1284,12 @@ function extractPdfText(buf) {
     }
   }
 
-  // 2. Map Font object ID -> { map, keyLens, encodingDiffs }
+  // 2. Map Font object ID -> { map, keyLens, encodingDiffs, baseFont, isMonospace, widthsMap, defaultWidth }
   const fontObjToInfo = new Map();
   for (const [objId, body] of objects.entries()) {
+    const isFontObj = /\/Type\s*\/Font\b/.test(body) || /\/ToUnicode\b/.test(body) || /\/BaseFont\b/.test(body);
+    if (!isFontObj) continue;
+
     const tu = body.match(/\/ToUnicode\s+(\d+)\s+\d+\s+R/);
     const cmapObj = tu ? cmapByObjId.get(Number(tu[1])) || null : null;
 
@@ -1123,13 +1302,13 @@ function extractPdfText(buf) {
       }
     }
 
-    if (cmapObj || encodingDiffs) {
-      fontObjToInfo.set(objId, {
-        map: cmapObj ? cmapObj.map : null,
-        keyLens: cmapObj ? cmapObj.keyLens : null,
-        encodingDiffs: encodingDiffs || null,
-      });
-    }
+    const metrics = parseFontWidths(body, objects);
+    fontObjToInfo.set(objId, {
+      map: cmapObj ? cmapObj.map : null,
+      keyLens: cmapObj ? cmapObj.keyLens : null,
+      encodingDiffs: encodingDiffs || null,
+      ...metrics,
+    });
   }
 
   // 3. Map Resource Font aliases (/F1, ...) and XObject aliases (/Fm1 -> objId) per Page / Form XObject

@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.4.9');
+    assert.equal(initRes.result.serverInfo.version, '2.4.10');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -1596,6 +1596,90 @@ test('v2.4.9 audit round-10 regressions: canceling TJ offsets, cumulative & trai
     const p5 = path.join(tmpDir, 'small-font.pdf');
     fs.writeFileSync(p5, makeSinglePagePdf('BT /F1 1 Tf 1 0 0 1 10 20 Tm (First) Tj 1 0 0 1 10 18.6 Tm (Second) Tj ET'));
     assert.equal(readFileExcerpt(p5, '', 1200).text, 'First\nSecond');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.4.10 audit round-11 regressions: Courier fixed-pitch iiiillll, Tz horizontal scale 12345678, explicit /Widths, 12pt 5pt tight line break, Td line-origin tracking', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-r11-test-'));
+  const makeFontPdf = (fontDict, ops) => {
+    const st = zlib.deflateSync(Buffer.from(ops, 'latin1'));
+    return Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Type /Font ${fontDict} >>\nendobj\n`, 'latin1'),
+      Buffer.from(`5 0 obj\n<< /Length ${st.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), st, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+  };
+  try {
+    // 1. 12pt Courier (600 units = 7.2pt/char): 4 chars = 28.8pt -> adjacent via Tm AND Td must stay "iiiillll"
+    const p1 = path.join(tmpDir, 'courier-adjacent.pdf');
+    fs.writeFileSync(
+      p1,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /Courier',
+        'BT /F1 12 Tf 1 0 0 1 72 720 Tm (iiii) Tj 1 0 0 1 100.8 720 Tm (llll) Tj ET'
+      )
+    );
+    assert.equal(readFileExcerpt(p1, '', 1200).text, 'iiiillll');
+
+    const p1b = path.join(tmpDir, 'courier-td.pdf');
+    fs.writeFileSync(
+      p1b,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /Courier',
+        'BT /F1 12 Tf 72 720 Td (iiii) Tj 28.8 0 Td (llll) Tj ET'
+      )
+    );
+    assert.equal(readFileExcerpt(p1b, '', 1200).text, 'iiiillll');
+
+    // 2. Tz horizontal scaling (150%): 12pt Helvetica digits = 556/1000 * 12 * 1.5 = 10.008pt/char -> 4 digits = 40.032pt
+    const p2 = path.join(tmpDir, 'tz-scale.pdf');
+    fs.writeFileSync(
+      p2,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /Helvetica',
+        'BT /F1 12 Tf 150 Tz 1 0 0 1 72 720 Tm (1234) Tj 1 0 0 1 112.032 720 Tm (5678) Tj ET'
+      )
+    );
+    assert.equal(readFileExcerpt(p2, '', 1200).text, '12345678');
+
+    // 3. Explicit /FirstChar + /Widths (char 'i' = 105 has custom width 900 -> 4 * 10.8 = 43.2pt)
+    const p3 = path.join(tmpDir, 'custom-widths.pdf');
+    fs.writeFileSync(
+      p3,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /CustomFont /FirstChar 105 /LastChar 108 /Widths [900 900 900 900]',
+        'BT /F1 12 Tf 1 0 0 1 72 720 Tm (iiii) Tj 1 0 0 1 115.2 720 Tm (llll) Tj ET'
+      )
+    );
+    assert.equal(readFileExcerpt(p3, '', 1200).text, 'iiiillll');
+
+    // 4. Tight 5pt baseline gap at 12pt font -> must split into "First\nSecond"
+    const p4 = path.join(tmpDir, 'tight-5pt.pdf');
+    fs.writeFileSync(
+      p4,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /Helvetica',
+        'BT /F1 12 Tf 1 0 0 1 72 720 Tm (First) Tj 1 0 0 1 72 715 Tm (Second) Tj ET'
+      )
+    );
+    assert.equal(readFileExcerpt(p4, '', 1200).text, 'First\nSecond');
+
+    // 5. q/Q saves & restores Tz horizontal scaling cleanly
+    const p5 = path.join(tmpDir, 'q-tz-restore.pdf');
+    fs.writeFileSync(
+      p5,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /Helvetica',
+        'q 150 Tz BT /F1 12 Tf 1 0 0 1 72 720 Tm (1234) Tj 1 0 0 1 112.032 720 Tm (5678) Tj ET Q ' +
+        'BT /F1 12 Tf 1 0 0 1 72 700 Tm (1234) Tj 1 0 0 1 112.032 700 Tm (5678) Tj ET'
+      )
+    );
+    // In first line (150 Tz), 4 digits span 40.032pt so adjacent -> 12345678.
+    // After Q (100 Tz restored), 4 digits span 26.688pt so 112.032 has 13.34pt gap -> 1234 5678.
+    assert.equal(readFileExcerpt(p5, '', 1200).text, '12345678\n1234 5678');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
