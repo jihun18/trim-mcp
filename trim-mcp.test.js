@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.4.15');
+    assert.equal(initRes.result.serverInfo.version, '2.4.16');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -1934,6 +1934,77 @@ test('v2.4.15 audit round-16 regressions: omitted /Encoding defaults to Standard
       )
     );
     assert.equal(readFileExcerpt(pWinAnsi, '', 1200).text, "John's `note'");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.4.16 audit round-17 regressions: Japanese Hiragana-only PDF readability and ZapfDingbats ✓✗ decoding & widths', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-r17-test-'));
+  const makeFontPdf = (fontDict, ops, extraObjs = '') => {
+    const st = zlib.deflateSync(Buffer.from(ops, 'latin1'));
+    return Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Type /Font ${fontDict} >>\nendobj\n`, 'latin1'),
+      Buffer.from(`5 0 obj\n<< /Length ${st.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), st, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.isBuffer(extraObjs) ? extraObjs : Buffer.from(extraObjs, 'latin1'),
+      Buffer.from('%%EOF\n', 'latin1'),
+    ]);
+  };
+  try {
+    // 1. Japanese Hiragana-only PDF with ToUnicode CMap ("こんにちは") must NOT be discarded by readability check
+    const hiraCmap = zlib.deflateSync(Buffer.from(
+      'begincmap\n5 beginbfchar\n<01> <3053>\n<02> <3093>\n<03> <306B>\n<04> <3061>\n<05> <306F>\nendbfchar\nendcmap',
+      'latin1'
+    ));
+    const cmapObj = Buffer.concat([
+      Buffer.from(`6 0 obj\n<< /Length ${hiraCmap.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      hiraCmap,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+    ]);
+    const pHira = path.join(tmpDir, 'hiragana-only.pdf');
+    fs.writeFileSync(
+      pHira,
+      makeFontPdf(
+        '/Subtype /Type0 /BaseFont /Mincho /ToUnicode 6 0 R',
+        'BT /F1 12 Tf <0102030405> Tj ET',
+        cmapObj
+      )
+    );
+    assert.equal(readFileExcerpt(pHira, '', 1200).text, 'こんにちは');
+
+    // 2. ZapfDingbats (omitted /Encoding): (37) -> "✓✗", and adjacent Tm placement using ZapfDingbats AFM width (755 -> 9.06pt at 12pt) -> "✓✗" (no false space!)
+    const pZapf1 = path.join(tmpDir, 'zapf-check-x-inline.pdf');
+    fs.writeFileSync(
+      pZapf1,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /ZapfDingbats',
+        'BT /F1 12 Tf (37) Tj ET'
+      )
+    );
+    assert.equal(readFileExcerpt(pZapf1, '', 1200).text, '✓✗');
+
+    const pZapf2 = path.join(tmpDir, 'zapf-check-x-tm.pdf');
+    fs.writeFileSync(
+      pZapf2,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /ZapfDingbats',
+        'BT /F1 12 Tf 1 0 0 1 72 720 Tm (3) Tj 1 0 0 1 81.06 720 Tm (7) Tj ET'
+      )
+    );
+    assert.equal(readFileExcerpt(pZapf2, '', 1200).text, '✓✗');
+
+    // 3. ZapfDingbats with explicit space gap -> "✓ ✗"
+    const pZapf3 = path.join(tmpDir, 'zapf-check-x-spaced.pdf');
+    fs.writeFileSync(
+      pZapf3,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /ZapfDingbats',
+        'BT /F1 12 Tf 1 0 0 1 72 720 Tm (3) Tj 1 0 0 1 85 720 Tm (7) Tj ET'
+      )
+    );
+    assert.equal(readFileExcerpt(pZapf3, '', 1200).text, '✓ ✗');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

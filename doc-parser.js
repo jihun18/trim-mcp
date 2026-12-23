@@ -512,6 +512,46 @@ const SYMBOL_ENCODING = (() => {
   return m;
 })();
 
+// Complete PDF 1.7 Annex D.6 ZapfDingbats font encoding (0x20..0xFE)
+const ZAPFDINGBATS_ENCODING = (() => {
+  const m = new Map([[0x20, ' ']]);
+  const lowExceptions = {
+    0x25: 0x260E, 0x2A: 0x261B, 0x2B: 0x261E, 0x48: 0x2605,
+    0x6C: 0x25CF, 0x6E: 0x25A0, 0x73: 0x25B2, 0x74: 0x25BC, 0x75: 0x25C6, 0x77: 0x25D7,
+  };
+  for (let c = 0x21; c <= 0x7E; c++) {
+    m.set(c, String.fromCharCode(lowExceptions[c] || (c + 0x26E0)));
+  }
+  for (let c = 0x80; c <= 0x8D; c++) {
+    m.set(c, String.fromCharCode(c + 0x26E8));
+  }
+  const highExceptions = {
+    0xA8: 0x2663, 0xA9: 0x2666, 0xAA: 0x2665, 0xAB: 0x2660,
+    0xD5: 0x2192, 0xD6: 0x2194, 0xD7: 0x2195,
+  };
+  for (let c = 0xA1; c <= 0xFE; c++) {
+    if (c === 0xF0) continue;
+    if (c >= 0xAC && c <= 0xB5) {
+      m.set(c, String.fromCharCode(0x2460 + (c - 0xAC)));
+    } else {
+      m.set(c, String.fromCharCode(highExceptions[c] || (c + 0x26C0)));
+    }
+  }
+  return m;
+})();
+
+// Exact Adobe AFM glyph widths for key ZapfDingbats codes (default 788 for other dingbats)
+const ZAPFDINGBATS_WIDTHS = {
+  0x20: 278, 0x21: 974, 0x22: 961, 0x23: 974, 0x24: 980, 0x25: 719,
+  0x26: 789, 0x27: 790, 0x28: 791, 0x29: 690, 0x2A: 960, 0x2B: 939,
+  0x2C: 549, 0x2D: 855, 0x2E: 911, 0x2F: 933, 0x30: 911, 0x31: 945,
+  0x32: 974, 0x33: 755, 0x34: 846, 0x35: 762, 0x36: 761, 0x37: 571,
+  0x38: 677, 0x39: 763, 0x3A: 760, 0x3B: 759, 0x3C: 754, 0x3D: 494,
+  0x3E: 552, 0x3F: 537, 0x48: 816, 0x6C: 791, 0x6E: 759, 0x73: 892,
+  0x74: 892, 0x75: 788, 0x76: 784, 0x77: 438, 0xA8: 787, 0xA9: 713,
+  0xAA: 782, 0xAB: 769, 0xD4: 894, 0xD5: 838, 0xD6: 1016, 0xD7: 458,
+};
+
 // PDF 1.7 Annex D.2 StandardEncoding mappings for 0x80..0xFF
 const STANDARD_80_FF = {
   0xA1: '\u00A1', 0xA2: '\u00A2', 0xA3: '\u00A3', 0xA4: '\u2044', 0xA5: '\u00A5', 0xA6: '\u0192', 0xA7: '\u00A7', 0xA8: '\u00A4',
@@ -529,6 +569,10 @@ function decodeSingleByteByEncoding(code, baseEncoding) {
   if (baseEncoding === 'symbol') {
     if (SYMBOL_ENCODING.has(code)) return SYMBOL_ENCODING.get(code);
     if (code >= 0x20 && code <= 0x7E) return String.fromCharCode(code);
+    return '';
+  }
+  if (baseEncoding === 'zapfdingbats') {
+    if (ZAPFDINGBATS_ENCODING.has(code)) return ZAPFDINGBATS_ENCODING.get(code);
     return '';
   }
   if (baseEncoding === 'macroman') {
@@ -568,7 +612,7 @@ function decodeHexWithCMap(cleanHex, cmap, cmapKeyLens, encodingDiffs = null, ba
   if (!cleanHex) return null;
   const hasCmap = Boolean(cmap && cmap.size > 0);
   const hasDiffs = Boolean(encodingDiffs && encodingDiffs.size > 0);
-  const hasSpecialBase = baseEncoding === 'symbol' || baseEncoding === 'macroman' || baseEncoding === 'winansi' || baseEncoding === 'standard';
+  const hasSpecialBase = baseEncoding === 'symbol' || baseEncoding === 'zapfdingbats' || baseEncoding === 'macroman' || baseEncoding === 'winansi' || baseEncoding === 'standard';
   if (!hasCmap && !hasDiffs && !hasSpecialBase) return null;
 
   const lens = hasCmap
@@ -1225,6 +1269,13 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
       if (mapped) return widthForDecodedChar(mapped, stdTable, extTable);
     }
     const baseEnc = (fontInfo && fontInfo.baseEncoding) || 'standard';
+    if (baseEnc === 'zapfdingbats') {
+      if (Object.prototype.hasOwnProperty.call(ZAPFDINGBATS_WIDTHS, rawCode)) return ZAPFDINGBATS_WIDTHS[rawCode];
+      return 788;
+    }
+    if (baseEnc === 'symbol' && rawCode === 0x20) {
+      return 250;
+    }
     if (baseEnc === 'standard' && (rawCode === 0x27 || rawCode === 0x60)) {
       const decodedCh = decodeSingleByteByEncoding(rawCode, baseEnc);
       if (decodedCh) return widthForDecodedChar(decodedCh, stdTable, extTable);
@@ -1611,6 +1662,8 @@ function extractPdfText(buf) {
       baseEncoding = 'standard';
     } else if (/(?:^|\+)symbol$/i.test(metrics.baseFont)) {
       baseEncoding = 'symbol';
+    } else if (/(?:^|\+)zapfdingbats$/i.test(metrics.baseFont)) {
+      baseEncoding = 'zapfdingbats';
     }
 
     fontObjToInfo.set(objId, {
@@ -1855,9 +1908,14 @@ function sanitizeExtractedText(str) {
 function isReadablePdfText(str) {
   const compact = String(str || '').replace(/\s+/g, '');
   if (compact.length < 1) return false;
-  // Count standard printable ASCII, Latin-1 accented letters, Greek/Math/Prime/Symbol chars, Korean Hangul, CJK, and common punctuation
-  const readable = (compact.match(/[A-Za-z0-9\u00A0-\u02FF\u0370-\u03FF\uAC00-\uD7A3\u3131-\u318E\u4E00-\u9FFF.,!?;:()[\]{}'"`~@#$%^&*+=_\-/<>\\|\u2013-\u2044\u20AC\u2111-\u23FF\u25A1\u25CA\u2660-\u2666]/g) || []).length;
-  return readable / compact.length >= 0.72;
+  // Accept any valid Unicode Letter, Mark, Number, Punctuation, or Symbol (all scripts: Latin, Hangul, Hiragana/Katakana, CJK, Cyrillic, Arabic, Dingbats, etc.)
+  // while rejecting control characters, surrogates, unassigned code points, and Private Use Area garbage.
+  const chars = [...compact];
+  let readable = 0;
+  for (const ch of chars) {
+    if (/^[\p{L}\p{M}\p{N}\p{P}\p{S}]$/u.test(ch)) readable += 1;
+  }
+  return readable / chars.length >= 0.72;
 }
 
 /**
