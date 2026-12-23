@@ -212,19 +212,90 @@ function applyJsonConfig(configPath, profile, opts) {
 }
 
 /**
- * Structure-aware TOML section updater for [mcp_servers.trim] (and [mcp_servers.trim.*]).
- * Respects leading indentation on table headers and multiline string literals so
- * neighboring indented sections (e.g., `  [mcp_servers.other]`) are NEVER deleted.
+ * Parse a TOML dotted key string into an array of unquoted segment names.
+ * Properly preserves dots inside quoted keys:
+ *   mcp_servers."trim.metrics" -> ["mcp_servers", "trim.metrics"]
+ *   mcp_servers.trim.env       -> ["mcp_servers", "trim", "env"]
  */
-function parseTomlHeaderKey(line) {
+function parseTomlDottedKey(rawKey) {
+  const s = String(rawKey || '').trim();
+  if (!s) return null;
+  const segments = [];
+  let cur = '';
+  let hasToken = false;
+  let i = 0;
+
+  while (i < s.length) {
+    const ch = s[i];
+    if (ch === ' ' || ch === '\t') {
+      i += 1;
+      continue;
+    }
+    if (ch === '.') {
+      if (!hasToken) return null;
+      segments.push(cur);
+      cur = '';
+      hasToken = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      if (hasToken) return null;
+      i += 1;
+      let val = '';
+      let closed = false;
+      while (i < s.length) {
+        if (s[i] === '\\' && i + 1 < s.length) {
+          val += s[i + 1];
+          i += 2;
+        } else if (s[i] === '"') {
+          closed = true;
+          i += 1;
+          break;
+        } else {
+          val += s[i];
+          i += 1;
+        }
+      }
+      if (!closed) return null;
+      cur = val;
+      hasToken = true;
+      continue;
+    }
+    if (ch === "'") {
+      if (hasToken) return null;
+      i += 1;
+      const end = s.indexOf("'", i);
+      if (end < 0) return null;
+      cur = s.slice(i, end);
+      hasToken = true;
+      i = end + 1;
+      continue;
+    }
+    // Bare key: A-Za-z0-9_-
+    if (hasToken) return null;
+    let j = i;
+    while (j < s.length && /[A-Za-z0-9_-]/.test(s[j])) j += 1;
+    if (j === i) return null;
+    cur = s.slice(i, j);
+    hasToken = true;
+    i = j;
+  }
+
+  if (!hasToken) return null;
+  segments.push(cur);
+  return segments;
+}
+
+function parseTomlHeaderSegments(line) {
   const trimmed = line.trim();
   if (!trimmed.startsWith('[')) return null;
-  // Strip inline comment outside quotes/brackets
+  const isArrayTable = trimmed.startsWith('[[');
   let inSingle = false;
   let inDouble = false;
   let escaped = false;
   let endIdx = -1;
-  const isArrayTable = trimmed.startsWith('[[');
+
   for (let i = isArrayTable ? 2 : 1; i < trimmed.length; i++) {
     const ch = trimmed[i];
     if (inDouble) {
@@ -238,13 +309,15 @@ function parseTomlHeaderKey(line) {
     } else if (ch === "'") {
       inSingle = true;
     } else if (ch === ']') {
-      if (isArrayTable && trimmed[i + 1] === ']') {
-        endIdx = i;
-        break;
-      } else if (!isArrayTable) {
-        endIdx = i;
-        break;
+      if (isArrayTable) {
+        if (trimmed[i + 1] === ']') {
+          endIdx = i;
+          break;
+        }
+        return null;
       }
+      endIdx = i;
+      break;
     } else if (ch === '#') {
       return null;
     }
@@ -253,53 +326,197 @@ function parseTomlHeaderKey(line) {
   const after = trimmed.slice(endIdx + (isArrayTable ? 2 : 1)).trim();
   if (after && !after.startsWith('#')) return null;
 
-  const rawKey = trimmed.slice(isArrayTable ? 2 : 1, endIdx).trim();
-  // Normalize quoted segments like mcp_servers."trim" -> mcp_servers.trim
-  const parts = rawKey
-    .split('.')
-    .map((p) => p.trim().replace(/^["']|["']$/g, ''));
-  return parts.join('.');
+  const rawKey = trimmed.slice(isArrayTable ? 2 : 1, endIdx);
+  const segments = parseTomlDottedKey(rawKey);
+  if (!segments) return null;
+  return { segments, isArrayTable };
+}
+
+/**
+ * Advance TOML multiline string state across one line, properly ignoring `# comments`
+ * and single-line quoted strings so triple quotes inside comments NEVER corrupt state.
+ */
+function advanceTomlLineState(line, state) {
+  let { inTripleDouble, inTripleSingle } = state;
+  let inDouble = false;
+  let inSingle = false;
+  let escaped = false;
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inTripleDouble) {
+      if (escaped) { escaped = false; continue; }
+      if (ch === '\\') { escaped = true; continue; }
+      if (line.startsWith('"""', i)) { inTripleDouble = false; i += 2; }
+      continue;
+    }
+    if (inTripleSingle) {
+      if (line.startsWith("'''", i)) { inTripleSingle = false; i += 2; }
+      continue;
+    }
+    if (inDouble) {
+      if (escaped) { escaped = false; continue; }
+      if (ch === '\\') { escaped = true; continue; }
+      if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (ch === '#') break; // Rest of line is comment
+    if (line.startsWith('"""', i)) { inTripleDouble = true; i += 2; continue; }
+    if (line.startsWith("'''", i)) { inTripleSingle = true; i += 2; continue; }
+    if (ch === '"') { inDouble = true; continue; }
+    if (ch === "'") { inSingle = true; continue; }
+  }
+  return { inTripleDouble, inTripleSingle };
+}
+
+function isTrimTableSegments(segments) {
+  return Array.isArray(segments) && segments.length >= 2 && segments[0] === 'mcp_servers' && segments[1] === 'trim';
+}
+
+function extractAssignmentKeySegments(line) {
+  let inDouble = false;
+  let inSingle = false;
+  let escaped = false;
+  let eqIdx = -1;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inDouble) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inDouble = false;
+    } else if (inSingle) {
+      if (ch === "'") inSingle = false;
+    } else if (ch === '"') inDouble = true;
+    else if (ch === "'") inSingle = true;
+    else if (ch === '#') break;
+    else if (ch === '=') { eqIdx = i; break; }
+  }
+  if (eqIdx < 0) return null;
+  const lhs = line.slice(0, eqIdx).trim();
+  const rhs = line.slice(eqIdx + 1).trim();
+  const segs = parseTomlDottedKey(lhs);
+  if (!segs) return null;
+  return { segments: segs, rhs };
+}
+
+/**
+ * Validate resulting TOML structure before writing to disk:
+ * checks balanced multiline strings, duplicate table headers, and inline-table conflicts.
+ */
+function validateTomlStructure(text) {
+  const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+  let state = { inTripleDouble: false, inTripleSingle: false };
+  const definedTables = new Set();
+  const inlineTables = new Set();
+  let currentPath = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const inMulti = state.inTripleDouble || state.inTripleSingle;
+    if (!inMulti) {
+      const trimmed = line.trim();
+      if (trimmed && !trimmed.startsWith('#')) {
+        if (trimmed.startsWith('[')) {
+          const hdr = parseTomlHeaderSegments(line);
+          if (!hdr) {
+            return { ok: false, error: `Invalid TOML table header at line ${i + 1}: ${trimmed}` };
+          }
+          const keyStr = JSON.stringify(hdr.segments);
+          if (!hdr.isArrayTable) {
+            if (definedTables.has(keyStr)) {
+              return { ok: false, error: `Duplicate TOML table header at line ${i + 1}: ${trimmed}` };
+            }
+            definedTables.add(keyStr);
+          }
+          // Check if any ancestor was defined as an inline table (TOML forbids reopening inline tables)
+          for (let depth = 1; depth <= hdr.segments.length; depth++) {
+            const anc = JSON.stringify(hdr.segments.slice(0, depth));
+            if (inlineTables.has(anc)) {
+              return { ok: false, error: `TOML conflict at line ${i + 1}: cannot open ${trimmed} when parent is an inline table` };
+            }
+          }
+          currentPath = hdr.segments;
+        } else {
+          const assign = extractAssignmentKeySegments(line);
+          if (assign) {
+            const fullPath = [...currentPath, ...assign.segments];
+            if (assign.rhs.startsWith('{')) {
+              const fullKey = JSON.stringify(fullPath);
+              inlineTables.add(fullKey);
+              // Also check if a table header already defined this or a child path
+              for (const dt of definedTables) {
+                const dtArr = JSON.parse(dt);
+                if (dtArr.length >= fullPath.length && fullPath.every((p, idx) => dtArr[idx] === p)) {
+                  return { ok: false, error: `TOML conflict at line ${i + 1}: inline table conflicts with existing table` };
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    state = advanceTomlLineState(line, state);
+  }
+
+  if (state.inTripleDouble || state.inTripleSingle) {
+    return { ok: false, error: 'Unclosed TOML multiline string' };
+  }
+  return { ok: true };
 }
 
 function editCodexTomlContent(content, block, uninstall) {
   const eol = content.includes('\r\n') ? '\r\n' : '\n';
   const lines = content ? content.replace(/\r\n/g, '\n').split('\n') : [];
 
-  let inTripleDouble = false;
-  let inTripleSingle = false;
-  let currentSection = null;
+  let state = { inTripleDouble: false, inTripleSingle: false };
+  let currentSegments = [];
   let existed = false;
   let inserted = false;
   const outLines = [];
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    const inMulti = state.inTripleDouble || state.inTripleSingle;
 
-    // Track multiline strings so [brackets] inside strings are not treated as table headers
-    if (!inTripleDouble && !inTripleSingle) {
-      const headerKey = parseTomlHeaderKey(line);
-      if (headerKey !== null) {
-        currentSection = headerKey;
-        const isTrimSection = currentSection === 'mcp_servers.trim' || currentSection.startsWith('mcp_servers.trim.');
-        if (isTrimSection) {
+    if (!inMulti) {
+      const hdr = parseTomlHeaderSegments(line);
+      if (hdr !== null) {
+        currentSegments = hdr.segments;
+        if (isTrimTableSegments(currentSegments)) {
           existed = true;
-          if (!uninstall && !inserted && currentSection === 'mcp_servers.trim') {
+          if (!uninstall && !inserted && currentSegments.length === 2) {
             outLines.push(...block.split('\n'));
             inserted = true;
           }
+          state = advanceTomlLineState(line, state);
           continue;
+        }
+      } else if (currentSegments.length === 0) {
+        // Detect top-level inline `mcp_servers = { ... }` or `mcp_servers.trim = { ... }`
+        const assign = extractAssignmentKeySegments(line);
+        if (assign && assign.segments[0] === 'mcp_servers') {
+          if (assign.segments.length === 1 && assign.rhs.startsWith('{')) {
+            throw new Error(
+              'Existing Codex config.toml defines `mcp_servers` as an inline table (`mcp_servers = { ... }`). ' +
+              'To preserve your configuration safely, convert it to `[mcp_servers.<name>]` table sections before running install.js.'
+            );
+          }
+          if (assign.segments.length >= 2 && assign.segments[1] === 'trim') {
+            existed = true;
+            state = advanceTomlLineState(line, state);
+            continue;
+          }
         }
       }
     }
 
-    const isTrimSection = currentSection === 'mcp_servers.trim' || (currentSection && currentSection.startsWith('mcp_servers.trim.'));
-
-    // Update triple-quote state on this line
-    const countDelim = (str, delim) => (str.match(new RegExp(delim, 'g')) || []).length;
-    if (!inTripleSingle && countDelim(line, '"""') % 2 === 1) inTripleDouble = !inTripleDouble;
-    if (!inTripleDouble && countDelim(line, "'''") % 2 === 1) inTripleSingle = !inTripleSingle;
-
-    if (isTrimSection) continue;
+    const inTrim = isTrimTableSegments(currentSegments);
+    state = advanceTomlLineState(line, state);
+    if (inTrim) continue;
     outLines.push(line);
   }
 
@@ -310,7 +527,12 @@ function editCodexTomlContent(content, block, uninstall) {
   }
 
   const cleaned = outLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-  return { existed, content: cleaned ? cleaned.replace(/\n/g, eol) + eol : '' };
+  const finalContent = cleaned ? cleaned.replace(/\n/g, eol) + eol : '';
+  const check = validateTomlStructure(finalContent);
+  if (!check.ok) {
+    throw new Error(`Refusing to write invalid Codex config.toml (${check.error}). Original file was left untouched.`);
+  }
+  return { existed, content: finalContent };
 }
 
 function applyCodexToml(configPath, profile, opts) {

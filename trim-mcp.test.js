@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.4.0');
+    assert.equal(initRes.result.serverInfo.version, '2.4.1');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -941,6 +941,138 @@ test('local stats telemetry tracks savings and 5-minute prompt cache warm/cold t
     clearTrimStats(statsPath);
     const empty = getTrimStats({ statsPath, checkpointPath: cpPath });
     assert.equal(empty.totalCalls, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.4.1 audit round-2 regressions: quoted TOML key, comment triple-quotes, inline table guard, git diff --cc, JSON 1e400/1e-400, PDF literal CMap & font isolation, range budget, legacy stats', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-r2-test-'));
+  try {
+    // 1a. TOML: [mcp_servers."trim.metrics"] and # """ comment inside [mcp_servers.trim] must NOT delete sibling servers
+    const fakeHome = path.join(tmpDir, 'home');
+    const codexDir = path.join(fakeHome, '.codex');
+    fs.mkdirSync(codexDir, { recursive: true });
+    const codexCfg = path.join(codexDir, 'config.toml');
+    const complexToml = [
+      'model = "gpt-5"',
+      '',
+      '[mcp_servers.trim]',
+      '# """ triple quote inside comment must not eat following tables',
+      'command = "node"',
+      'args = ["old.js"]',
+      '',
+      '[mcp_servers."trim.metrics"]',
+      'command = "node"',
+      'args = ["metrics.js"]',
+      '',
+      '[mcp_servers.sibling]',
+      'command = "uvx"',
+      'args = ["sibling-mcp"]',
+      '',
+    ].join('\n');
+    fs.writeFileSync(codexCfg, complexToml, 'utf8');
+
+    const r1 = runInstaller(['--target', 'codex', '--home', fakeHome], {});
+    assert.equal(r1.ok, true);
+    const afterInstall = fs.readFileSync(codexCfg, 'utf8');
+    assert.ok(afterInstall.includes('[mcp_servers."trim.metrics"]'), 'quoted dotted server key trim.metrics must survive');
+    assert.ok(afterInstall.includes('metrics.js'));
+    assert.ok(afterInstall.includes('[mcp_servers.sibling]'), 'server after triple-quote comment must survive');
+
+    // 1b. TOML: inline `mcp_servers = { ... }` must refuse safely without corrupting file
+    const inlineHome = path.join(tmpDir, 'inline-home');
+    const inlineCodexDir = path.join(inlineHome, '.codex');
+    fs.mkdirSync(inlineCodexDir, { recursive: true });
+    const inlineCfg = path.join(inlineCodexDir, 'config.toml');
+    const inlineRaw = 'mcp_servers = { other = { command = "echo", args = ["ok"] } }\n';
+    fs.writeFileSync(inlineCfg, inlineRaw, 'utf8');
+    assert.throws(
+      () => runInstaller(['--target', 'codex', '--home', inlineHome], {}),
+      /inline table/i
+    );
+    assert.equal(fs.readFileSync(inlineCfg, 'utf8'), inlineRaw, 'inline-table config.toml must remain untouched on refusal');
+
+    // 2. Git combined conflict diff (`git diff --cc`) must preserve 100% of conflict & branch lines
+    const ccBody = Array.from({ length: 40 }, (_, i) => `  unchanged line ${i}`).join('\n');
+    const ccDiff = [
+      'diff --cc src/conflict.js',
+      'index 1111111,2222222..0000000',
+      '--- a/src/conflict.js',
+      '+++ b/src/conflict.js',
+      '@@@ -1,42 -1,42 +1,48 @@@',
+      ccBody,
+      '++<<<<<<< HEAD',
+      '+ const branchA = "keep-a";',
+      '++=======',
+      ' +const branchB = "keep-b";',
+      '++>>>>>>> feature',
+      ccBody,
+    ].join('\n');
+    const ccRes = compressLogText(ccDiff, 20);
+    assert.equal(ccRes.mode, 'git-diff');
+    assert.ok(ccRes.text.includes('+ const branchA = "keep-a";'), 'branch A change must be preserved');
+    assert.ok(ccRes.text.includes(' +const branchB = "keep-b";'), 'branch B change must be preserved');
+    assert.ok(ccRes.text.includes('++<<<<<<< HEAD'), 'conflict markers must be preserved');
+
+    // 3. JSON with extreme exponents (1e400 -> Infinity/null, 1e-400 -> 0) must stay unmodified
+    const expJson = '[\n' +
+      '  {"v": 1e400, "desc": "overflow-test-padding-one-1234567890"},\n' +
+      '  {"v": 1e-400, "desc": "underflow-test-padding-two-1234567890"},\n' +
+      '  {"v": 42, "desc": "normal-test-padding-three-1234567890"},\n' +
+      '  {"v": 43, "desc": "normal-test-padding-four-1234567890"},\n' +
+      '  {"v": 44, "desc": "normal-test-padding-five-1234567890"}\n' +
+      ']';
+    const expRes = compressLogText(expJson);
+    assert.equal(expRes.mode, 'json-unmodified', 'overflow/underflow scientific notation must not be corrupted');
+    assert.ok(expRes.text.includes('1e400') && expRes.text.includes('1e-400'));
+
+    // 4a. PDF literal string (AAAA) with CMap-mapped /F1 (<41> -> 가) and /F2 (<41> -> 나)
+    const cmapA = zlib.deflateSync(Buffer.from('begincmap\n1 beginbfchar\n<41> <AC00>\nendbfchar\nendcmap', 'latin1'));
+    const cmapB = zlib.deflateSync(Buffer.from('begincmap\n1 beginbfchar\n<41> <B098>\nendbfchar\nendcmap', 'latin1'));
+    const litStream = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (AAAA) Tj 0 -16 Td /F2 12 Tf (AAAA) Tj ET', 'latin1'));
+    const litPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Page /Resources << /Font << /F1 2 0 R /F2 3 0 R >> >> /Contents 6 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Font /ToUnicode 4 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Font /ToUnicode 5 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Length ${cmapA.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), cmapA, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`5 0 obj\n<< /Length ${cmapB.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), cmapB, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`6 0 obj\n<< /Length ${litStream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), litStream, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const litPath = path.join(tmpDir, 'literal-cmap.pdf');
+    fs.writeFileSync(litPath, litPdf);
+    const litRes = readFileExcerpt(litPath, '', 1200);
+    assert.ok(litRes.text.includes('가가가가'), `expected 가가가가 in "${litRes.text}"`);
+    assert.ok(litRes.text.includes('나나나나'), `expected 나나나나 in "${litRes.text}"`);
+
+    // 4b. PDF where /F1 has NO ToUnicode and /F2 HAS ToUnicode (<41> -> 나): /F1 (AAAA) must stay AAAA!
+    const isoStream = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (AAAA) Tj 0 -16 Td /F2 12 Tf (AAAA) Tj ET', 'latin1'));
+    const isoPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Page /Resources << /Font << /F1 2 0 R /F2 3 0 R >> >> /Contents 5 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Font /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Font /ToUnicode 4 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Length ${cmapB.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), cmapB, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`5 0 obj\n<< /Length ${isoStream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), isoStream, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const isoPath = path.join(tmpDir, 'isolated-font.pdf');
+    fs.writeFileSync(isoPath, isoPdf);
+    const isoRes = readFileExcerpt(isoPath, '', 1200);
+    assert.ok(isoRes.text.includes('AAAA'), `unmapped /F1 must stay AAAA, got "${isoRes.text}"`);
+    assert.ok(isoRes.text.includes('나나나나'), `mapped /F2 must decode to 나나나나, got "${isoRes.text}"`);
+
+    // 5. range maxChars=600 strict cap even when line 1 fills ~595 chars and line 2 triggers truncation notice
+    const tightFile = path.join(tmpDir, 'tight.txt');
+    fs.writeFileSync(tightFile, 'X'.repeat(590) + '\n' + 'Y'.repeat(50) + '\n', 'utf8');
+    const tightRange = readFileExcerpt(tightFile, '', 600, { mode: 'range', startLine: 1, endLine: 2 });
+    assert.ok(tightRange.outputChars <= 600, `range output (${tightRange.outputChars}) must never exceed maxChars=600`);
+
+    // 6. Legacy v2.3.1 stats.jsonl row without `estimated` field for trim_search_files must count as estimated, not measured
+    const legacyStatsPath = path.join(tmpDir, 'legacy-stats.jsonl');
+    const legacyRow = { ts: Date.now(), tool: 'trim_search_files', profile: 'claude', target: 'repo', originalChars: 1800, outputChars: 20, savedChars: 1780, savedTokens: 623, savedPct: 99, cached: false };
+    fs.writeFileSync(legacyStatsPath, JSON.stringify(legacyRow) + '\n', 'utf8');
+    const legacyStats = getTrimStats({ statsPath: legacyStatsPath, checkpointPath: path.join(tmpDir, 'no-cp.json') });
+    assert.equal(legacyStats.measuredSavedChars, 0, 'legacy search estimate must not be counted as measured');
+    assert.equal(legacyStats.estimatedSavedChars, 1780, 'legacy search estimate must be classified as estimated');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

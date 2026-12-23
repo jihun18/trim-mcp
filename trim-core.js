@@ -402,14 +402,30 @@ function readLineRange(text, startLine = 1, endLine, maxChars = 12000) {
   for (let i = s; i <= e; i++) {
     const formatted = `${i}: ${lines[i - 1]}`;
     const sepLen = numbered.length > 0 ? 1 : 0;
-    if (used + sepLen + formatted.length > limit) {
+    const truncNotice = `\n... (truncated at L${Math.max(s, i - 1)} due to maxChars=${limit})`;
+    // Reserve space for truncation notice if more lines follow or if this line won't fit
+    const needsRoomForMore = i < e;
+    const maxAllowedWithThis = needsRoomForMore ? limit - truncNotice.length : limit;
+
+    if (used + sepLen + formatted.length > maxAllowedWithThis) {
       if (numbered.length === 0) {
         const suffix = `... (line truncated at maxChars=${limit})`;
-        const sliceLen = Math.max(20, limit - suffix.length);
+        const sliceLen = Math.max(10, limit - suffix.length);
         numbered.push(formatted.slice(0, sliceLen) + suffix);
         actualEnd = i;
       } else {
-        numbered.push(`... (truncated at L${i - 1} due to maxChars=${limit})`);
+        const noticeLine = `... (truncated at L${actualEnd} due to maxChars=${limit})`;
+        // Ensure adding the notice never exceeds limit
+        while (numbered.length > 0 && numbered.join('\n').length + 1 + noticeLine.length > limit) {
+          numbered.pop();
+          actualEnd = Math.max(s, actualEnd - 1);
+        }
+        const finalNotice = `... (truncated at L${actualEnd} due to maxChars=${limit})`;
+        if (numbered.length === 0) {
+          const sliceLen = Math.max(10, limit - finalNotice.length - 1);
+          numbered.push(formatted.slice(0, sliceLen));
+        }
+        numbered.push(finalNotice);
       }
       truncatedByChars = true;
       break;
@@ -419,7 +435,11 @@ function readLineRange(text, startLine = 1, endLine, maxChars = 12000) {
     actualEnd = i;
   }
 
-  const out = numbered.join('\n');
+  let out = numbered.join('\n');
+  if (out.length > limit) {
+    out = out.slice(0, limit);
+    truncatedByChars = true;
+  }
   const savedPct = clean.length > 0 ? Math.max(0, Math.round((1 - out.length / clean.length) * 100)) : 0;
   return {
     text: out,
@@ -941,12 +961,18 @@ function hasUnsafeJsonNumber(rawJson) {
           }
         }
       } else {
-        // Check if decimal/exponent round-trips differently
+        // Non-integer (decimal or scientific exponent): guard against overflow (1e400 -> Infinity/null),
+        // underflow (1e-400 -> 0), or float64 precision loss.
         const parsed = Number(numStr);
-        if (!Number.isFinite(parsed) || String(parsed) !== numStr) {
-          // Allow harmless trailing zeros only if exact representation matches
-          if (numStr.replace(/[^0-9]/g, '').length >= 16) return true;
+        if (!Number.isFinite(parsed)) return true;
+        const [mantissa, expPart] = numStr.split(/[eE]/);
+        const hasNonZeroMantissa = /[1-9]/.test(mantissa);
+        if (hasNonZeroMantissa && parsed === 0) return true;
+        if (expPart !== undefined) {
+          const expVal = parseInt(expPart, 10);
+          if (!Number.isFinite(expVal) || Math.abs(expVal) >= 300) return true;
         }
+        if (mantissa.replace(/[^0-9]/g, '').length >= 16) return true;
       }
       i = j;
       continue;
@@ -1070,13 +1096,27 @@ function unescapeGitPath(rawPath) {
  */
 function tryCompressGitDiff(rawText, maxLines = 80) {
   const normalized = String(rawText || '').replace(ANSI_RE, '').replace(/\r\n/g, '\n');
+  const origLines = normalized.split('\n');
+
+  // Merge conflict / combined diff (git diff --cc / --combined / @@@): preserve 100% intact
+  const isCombinedDiff = /^diff --(?:cc|combined)\s+/m.test(normalized) || /^@@@\s+-\d+/m.test(normalized);
+  if (isCombinedDiff) {
+    return {
+      text: normalized,
+      originalLines: origLines.length,
+      outputLines: origLines.length,
+      lockfilesCollapsed: 0,
+      savedPct: 0,
+      mode: 'git-diff',
+    };
+  }
+
   const hasGitHeader = /^diff --git\s+(?:"a\/|a\/)/m.test(normalized);
   const hasUnifiedHeader = /^---\s+\S+\n\+\+\+\s+\S+\n@@\s+-\d+/m.test(normalized);
   const looksLikeDiff = hasGitHeader || hasUnifiedHeader || (/^diff --git\b/m.test(normalized) && /^@@\s+-\d+/m.test(normalized));
 
   if (!looksLikeDiff) return null;
 
-  const origLines = normalized.split('\n');
   const limit = Math.max(20, Math.min(300, Number(maxLines) || 80));
 
   const sections = hasGitHeader
@@ -1555,16 +1595,21 @@ function getTrimStats(options = {}) {
     const out = Number(e.outputChars) || 0;
     const saved = Math.max(0, Number(e.savedChars) || (orig - out));
     const tok = Math.max(0, Number(e.savedTokens) || 0);
+    const tool = e.tool || 'unknown';
+    // Classify legacy v2.3.x rows lacking `estimated` accurately by tool type
+    const isEstimated = e.estimated !== undefined
+      ? Boolean(e.estimated)
+      : (tool === 'trim_search_files' || tool === 'trim_checkpoint');
+
     totalOriginalChars += orig;
     totalOutputChars += out;
     totalSavedChars += saved;
-    if (e.estimated) estimatedSavedChars += saved;
+    if (isEstimated) estimatedSavedChars += saved;
     else measuredSavedChars += saved;
     totalSavedTokens += tok;
     if (e.cached) cacheHits += 1;
 
-    const tool = e.tool || 'unknown';
-    if (!byTool[tool]) byTool[tool] = { calls: 0, savedTokens: 0, savedChars: 0, originalChars: 0, estimated: Boolean(e.estimated) };
+    if (!byTool[tool]) byTool[tool] = { calls: 0, savedTokens: 0, savedChars: 0, originalChars: 0, estimated: isEstimated };
     byTool[tool].calls += 1;
     byTool[tool].savedTokens += tok;
     byTool[tool].savedChars += saved;
