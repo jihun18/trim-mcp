@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.6.1');
+    assert.equal(initRes.result.serverInfo.version, '2.6.2');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -2710,6 +2710,68 @@ test('v2.6.1 audit round-24 regressions: /ObjStm PDF unpacking & uninspectable g
       assert.equal(sDoc.pages[1].status, 'ok', `engine=${eng} p.2 overlapping small logos must remain ok`);
       assert.deepEqual(sDoc.unverifiedPages, [1]);
     }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.6.2 audit round-25 regressions: Ghostscript /ObjStm & content streams with no EOL before endstream, indirect /Length, and uninspectable page partial guard', () => {
+  const { extractDocumentText } = require('./doc-parser');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v262-test-'));
+  try {
+    // 1. Ghostscript-style PDF 1.5+ /ObjStm where EVERY stream has `endstream` immediately after compressed bytes (NO preceding EOL)
+    //    and content stream 7 uses an indirect `/Length 10 0 R`
+    const innerObjs = [
+      [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+      [2, '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>'],
+      [3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>'],
+      [4, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im1 8 0 R >> >> /Contents 7 0 R >>'],
+      [5, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'],
+    ];
+    let header = '';
+    let body = '';
+    for (const [id, str] of innerObjs) {
+      header += `${id} ${body.length} `;
+      body += `${str}\n`;
+    }
+    const objStmComp = zlib.deflateSync(Buffer.from(header + body, 'latin1'));
+    const st1 = zlib.deflateSync(Buffer.from('BT /F1 12 Tf 72 720 Td (Ghostscript Cover Page) Tj ET', 'latin1'));
+    const st2 = zlib.deflateSync(Buffer.from('q 500 0 0 700 56 60 cm /Im1 Do Q', 'latin1'));
+
+    // Notice ZERO newline between stream payload and `endstream` (exact Ghostscript output pattern!)
+    const gsPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n', 'latin1'),
+      Buffer.from(`6 0 obj\n<< /Length ${st1.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), st1, Buffer.from('endstream\nendobj\n', 'latin1'),
+      Buffer.from('7 0 obj\n<< /Length 10 0 R /Filter /FlateDecode >>\nstream\n', 'latin1'), st2, Buffer.from('endstream\nendobj\n', 'latin1'),
+      Buffer.from(`10 0 obj\n${st2.length}\nendobj\n`, 'latin1'),
+      Buffer.from('8 0 obj\n<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 12 >>\nstream\n', 'latin1'),
+      Buffer.alloc(12, 0x80), Buffer.from('endstream\nendobj\n', 'latin1'),
+      Buffer.from(`9 0 obj\n<< /Type /ObjStm /N ${innerObjs.length} /First ${header.length} /Length ${objStmComp.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      objStmComp, Buffer.from('endstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+
+    for (const eng of ['builtin', 'auto']) {
+      const doc = extractDocumentText(gsPdf, 'gs-objstm.pdf', { maxChars: 0, pdfEngine: eng });
+      assert.equal(doc.pages.length, 2, `engine=${eng} must unpack Ghostscript /ObjStm`);
+      assert.equal(doc.pages[0].status, 'ok', `engine=${eng} p.1 cover must be ok`);
+      assert.equal(doc.pages[0].text, 'Ghostscript Cover Page', `engine=${eng} p.1 text`);
+      assert.equal(doc.pages[1].status, 'ocr-needed', `engine=${eng} p.2 scan must be ocr-needed`);
+      assert.deepEqual(doc.ocrPages, [2]);
+    }
+
+    // 2. Page whose /Contents references a missing/uninspectable stream must NOT be silently classified as empty
+    const brokenRefPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 99 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+      Buffer.from(`6 0 obj\n<< /Length ${st1.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), st1, Buffer.from('endstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const brokenDoc = extractDocumentText(brokenRefPdf, 'broken-ref.pdf', { maxChars: 0, pdfEngine: 'builtin' });
+    assert.equal(brokenDoc.pages[0].status, 'ok');
+    assert.notEqual(brokenDoc.pages[1].status, 'empty', 'page with unresolved /Contents must not be silently empty');
+    assert.ok(brokenDoc.unverifiedPages && brokenDoc.unverifiedPages.includes(2));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

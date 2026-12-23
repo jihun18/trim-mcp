@@ -1792,6 +1792,51 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
   return pieces.join('\n');
 }
 
+/**
+ * Extract a PDF object's stream dictionary and exact binary payload per ISO 32000-1 §7.3.8.1:
+ * - Accepts \r\n, \n, or \r after `stream`
+ * - Uses `/Length` (direct integer or indirect object ref) first so Ghostscript-style streams
+ *   where `endstream` immediately follows compressed bytes with no preceding EOL are sliced losslessly
+ * - Falls back to `endstream` scan with optional single trailing EOL stripping when `/Length` is absent
+ */
+function extractPdfObjectStream(body, objects = null) {
+  if (!body) return null;
+  const startMatch = body.match(/\bstream(?:\r\n|\n|\r)/);
+  if (!startMatch) return null;
+  const dictPart = body.slice(0, startMatch.index);
+  const dataStart = startMatch.index + startMatch[0].length;
+
+  let declaredLen = null;
+  const directLen = dictPart.match(/\/Length\s+(\d+)(?!\s+\d+\s+R\b)/);
+  if (directLen) {
+    declaredLen = parseInt(directLen[1], 10);
+  } else if (objects) {
+    const indirectLen = dictPart.match(/\/Length\s+(\d+)\s+\d+\s+R\b/);
+    if (indirectLen) {
+      const refBody = objects.get(Number(indirectLen[1]));
+      const numM = refBody && refBody.match(/^\s*(\d+)\s*$/);
+      if (numM) declaredLen = parseInt(numM[1], 10);
+    }
+  }
+
+  if (declaredLen !== null && Number.isFinite(declaredLen) && declaredLen >= 0 && dataStart + declaredLen <= body.length) {
+    const afterSlice = body.slice(dataStart + declaredLen, dataStart + declaredLen + 32);
+    if (/^(?:\r\n|\n|\r)?\s*endstream\b/.test(afterSlice)) {
+      return { dictPart, rawStream: body.slice(dataStart, dataStart + declaredLen) };
+    }
+  }
+
+  const endIdx = body.lastIndexOf('endstream');
+  if (endIdx < dataStart) return null;
+  let dataEnd = endIdx;
+  if (dataEnd >= dataStart + 2 && body[dataEnd - 2] === '\r' && body[dataEnd - 1] === '\n') {
+    dataEnd -= 2;
+  } else if (dataEnd >= dataStart + 1 && (body[dataEnd - 1] === '\n' || body[dataEnd - 1] === '\r')) {
+    dataEnd -= 1;
+  }
+  return { dictPart, rawStream: body.slice(dataStart, dataEnd) };
+}
+
 function parsePdfObjects(latin, meta = null) {
   const objects = new Map();
   const objRegex = /(\d+)\s+\d+\s+obj\b([\s\S]*?)endobj/g;
@@ -1805,11 +1850,10 @@ function parsePdfObjects(latin, meta = null) {
   // stored inside ObjStm are visible to both the builtin engine and the Poppler page-status inspector.
   const objStmEntries = [];
   for (const [objId, body] of objects.entries()) {
-    const sm = body.match(/stream\r?\n([\s\S]*?)\r?\nendstream/);
-    if (!sm) continue;
-    const dictPart = body.slice(0, sm.index);
-    if (/\/Type\s*\/ObjStm\b/.test(dictPart)) {
-      objStmEntries.push({ objId, dictPart, rawStream: sm[1] });
+    const extracted = extractPdfObjectStream(body, objects);
+    if (!extracted) continue;
+    if (/\/Type\s*\/ObjStm\b/.test(extracted.dictPart)) {
+      objStmEntries.push({ objId, dictPart: extracted.dictPart, rawStream: extracted.rawStream });
     }
   }
 
@@ -1908,9 +1952,9 @@ function extractPdfText(buf, state = null) {
   }
 
   for (const [objId, body] of objects.entries()) {
-    const sm = body.match(/stream\r?\n([\s\S]*?)\r?\nendstream/);
-    if (!sm) continue;
-    const dictPart = body.slice(0, sm.index);
+    const extracted = extractPdfObjectStream(body, objects);
+    if (!extracted) continue;
+    const { dictPart, rawStream } = extracted;
     // Skip embedded raster Image and XRef streams before decoding so large images never trigger false warnings
     if (/\/Subtype\s*\/Image\b/.test(dictPart)) {
       imageObjIds.add(objId);
@@ -1939,8 +1983,8 @@ function extractPdfText(buf, state = null) {
       if (!streamErrors.has(objId)) streamErrors.set(objId, reason);
     };
     const decoded = filters.length > 0
-      ? decodePdfStreamWithFilters(sm[1], filters, onStreamErr, maxInflateBytes)
-      : sm[1];
+      ? decodePdfStreamWithFilters(rawStream, filters, onStreamErr, maxInflateBytes)
+      : rawStream;
     if (!decoded) continue;
     totalInflated += decoded.length;
 
@@ -2103,17 +2147,27 @@ function extractPdfText(buf, state = null) {
     };
     const arr = bodyStr.match(/\/Contents\s*\[([^\]]+)\]/);
     if (arr) {
+      let refCount = 0;
       for (const rm of arr[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
+        refCount += 1;
         if (ids.length >= maxPageStreams) {
           noteErr('pdf-contents-stream-limit');
           break;
         }
         expandRef(Number(rm[1]), 0);
       }
+      if (refCount > 0 && ids.length === 0 && !resolveErr) {
+        noteErr('pdf-contents-uninspectable');
+      }
       return { ids, error: resolveErr };
     }
     const single = bodyStr.match(/\/Contents\s+(\d+)\s+\d+\s+R/);
-    if (single) expandRef(Number(single[1]), 0);
+    if (single) {
+      expandRef(Number(single[1]), 0);
+      if (ids.length === 0 && !resolveErr) {
+        noteErr('pdf-contents-uninspectable');
+      }
+    }
     return { ids, error: resolveErr };
   };
 
@@ -2129,7 +2183,7 @@ function extractPdfText(buf, state = null) {
 
   // Fallback for streams outside standard obj wrappers
   if (decodedContentStreams.length === 0) {
-    const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+    const streamRegex = /\bstream(?:\r\n|\n|\r)([\s\S]*?)(?:\r\n|\n|\r)?endstream/g;
     let m;
     while ((m = streamRegex.exec(latin)) !== null) {
       if (totalInflated >= MAX_TOTAL_ZIP_BYTES) {
@@ -2704,7 +2758,7 @@ function inspectPdfPagesDrawnImages(buf, expectedPageCount) {
   const objects = parsePdfObjects(latin, objMeta);
   const imageObjIds = new Set();
   for (const [objId, body] of objects.entries()) {
-    const sm = body.match(/stream\r?\n/);
+    const sm = body.match(/\bstream(?:\r\n|\n|\r)/);
     const dictPart = sm ? body.slice(0, sm.index) : body;
     if (/\/Subtype\s*\/Image\b/.test(dictPart)) imageObjIds.add(objId);
   }
@@ -2785,28 +2839,52 @@ function inspectPdfPagesDrawnImages(buf, expectedPageCount) {
   }
 
   const decodedCache = new Map();
-  const decodeObjStream = (objId) => {
+  const decodeObjStreamDetailed = (objId) => {
     if (decodedCache.has(objId)) return decodedCache.get(objId);
     const body = objects.get(objId);
-    if (!body) return '';
-    const sm = body.match(/stream\r?\n([\s\S]*?)\r?\nendstream/);
-    if (!sm) return '';
-    const dictPart = body.slice(0, sm.index);
-    if (/\/Subtype\s*\/Image\b/.test(dictPart)) return '';
+    if (!body) {
+      const r = { text: '', failed: true, reason: 'pdf-missing-stream-object' };
+      decodedCache.set(objId, r);
+      return r;
+    }
+    const extracted = extractPdfObjectStream(body, objects);
+    if (!extracted) {
+      const r = { text: '', failed: true, reason: 'pdf-stream-boundary-unreadable' };
+      decodedCache.set(objId, r);
+      return r;
+    }
+    const { dictPart, rawStream } = extracted;
+    if (/\/Subtype\s*\/Image\b/.test(dictPart)) {
+      const r = { text: '', failed: false, reason: null };
+      decodedCache.set(objId, r);
+      return r;
+    }
+    const predMatch = dictPart.match(/\/Predictor\s+(\d+)/);
+    if (predMatch && Number(predMatch[1]) > 1) {
+      const r = { text: '', failed: true, reason: `pdf-unsupported-filter:Predictor-${predMatch[1]}` };
+      decodedCache.set(objId, r);
+      return r;
+    }
+    let errReason = null;
     const filters = parsePdfStreamFilters(dictPart, objects);
-    const out = filters.length > 0 ? decodePdfStreamWithFilters(sm[1], filters, null, MAX_INFLATE_BYTES) : sm[1];
-    decodedCache.set(objId, out);
-    return out;
+    const text = filters.length > 0
+      ? decodePdfStreamWithFilters(rawStream, filters, (reason) => { if (!errReason) errReason = reason; }, MAX_INFLATE_BYTES)
+      : rawStream;
+    const r = { text: text || '', failed: Boolean(errReason), reason: errReason };
+    decodedCache.set(objId, r);
+    return r;
   };
+  const decodeObjStream = (objId) => decodeObjStreamDetailed(objId).text;
 
   const resolvePageStreamIds = (bodyStr) => {
     const out = [];
     const active = new Set();
+    let hasDeclaredRefs = false;
     const expand = (refId, depth = 0) => {
       if (!Number.isFinite(refId) || depth > 16 || active.has(refId)) return;
       const rb = objects.get(refId);
       if (!rb) return;
-      if (/stream\r?\n/.test(rb)) { out.push(refId); return; }
+      if (/\bstream(?:\r\n|\n|\r)/.test(rb)) { out.push(refId); return; }
       const am = rb.match(/^\s*\[([\s\S]*?)\]\s*$/);
       if (am) {
         active.add(refId);
@@ -2816,12 +2894,18 @@ function inspectPdfPagesDrawnImages(buf, expectedPageCount) {
     };
     const arr = bodyStr.match(/\/Contents\s*\[([^\]]+)\]/);
     if (arr) {
-      for (const rm of arr[1].matchAll(/(\d+)\s+\d+\s+R/g)) expand(Number(rm[1]), 0);
-      return out;
+      for (const rm of arr[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
+        hasDeclaredRefs = true;
+        expand(Number(rm[1]), 0);
+      }
+      return { ids: out, hasDeclaredRefs };
     }
     const single = bodyStr.match(/\/Contents\s+(\d+)\s+\d+\s+R/);
-    if (single) expand(Number(single[1]), 0);
-    return out;
+    if (single) {
+      hasDeclaredRefs = true;
+      expand(Number(single[1]), 0);
+    }
+    return { ids: out, hasDeclaredRefs };
   };
 
   const results = [];
@@ -2837,8 +2921,20 @@ function inspectPdfPagesDrawnImages(buf, expectedPageCount) {
       });
       continue;
     }
-    const sids = resolvePageStreamIds(page.body);
-    const combined = sids.map((id) => decodeObjStream(id)).filter(Boolean).join('\n');
+    const { ids: sids, hasDeclaredRefs } = resolvePageStreamIds(page.body);
+    let pageInspectFailed = hasDeclaredRefs && sids.length === 0;
+    let pageInspectReason = pageInspectFailed ? 'pdf-contents-uninspectable' : null;
+    const decodedParts = [];
+    for (const id of sids) {
+      const dec = decodeObjStreamDetailed(id);
+      if (dec.failed) {
+        pageInspectFailed = true;
+        if (!pageInspectReason) pageInspectReason = dec.reason || 'pdf-contents-uninspectable';
+      } else if (dec.text) {
+        decodedParts.push(dec.text);
+      }
+    }
+    const combined = decodedParts.join('\n');
     const info = analyzeDrawnImagesInContent(
       combined,
       page.mergedX,
@@ -2848,9 +2944,9 @@ function inspectPdfPagesDrawnImages(buf, expectedPageCount) {
       objects,
       page.pageBox
     );
-    if (objMeta.objStmFailed && info.drawnCount === 0) {
+    if ((pageInspectFailed || objMeta.objStmFailed) && info.drawnCount === 0) {
       info.uninspectable = true;
-      info.uninspectableReason = objMeta.objStmError || 'pdf-compressed-objstm';
+      info.uninspectableReason = pageInspectReason || objMeta.objStmError || 'pdf-compressed-objstm';
     }
     results.push(info);
   }
