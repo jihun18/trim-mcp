@@ -704,17 +704,21 @@ function loadFileTextCached(filePath, options = {}) {
   let encoding = 'utf-8';
 
   const buf = fs.readFileSync(resolved);
+  let docTruncated = false;
+  let docWarning = null;
   if (isBinaryDocumentExt(ext)) {
     const parsed = extractDocumentText(buf, name, { maxChars: 2_000_000 });
     rawText = parsed && parsed.text ? parsed.text : '';
     format = (parsed && parsed.format) || format;
+    docTruncated = Boolean(parsed && parsed.truncated);
+    docWarning = (parsed && parsed.warning) || null;
   } else {
     const decoded = decodeTextBuffer(buf);
     rawText = decoded.text;
     encoding = decoded.encoding;
   }
 
-  const entry = { file: name, path: resolved, ext, format, encoding, rawText, size: stat.size };
+  const entry = { file: name, path: resolved, ext, format, encoding, rawText, size: stat.size, docTruncated, docWarning };
   fileCache.set(cacheKey, entry);
   if (fileCache.size > FILE_CACHE_MAX) {
     const oldestKey = fileCache.keys().next().value;
@@ -731,20 +735,35 @@ function readFileExcerpt(filePath, query = '', maxChars = 4800, options = {}) {
   const loaded = loadFileTextCached(filePath, options);
   const mode = String(options.mode || 'excerpt').toLowerCase();
 
+  const attachDocMeta = (res) => {
+    const out = {
+      file: loaded.file,
+      path: loaded.path,
+      format: loaded.format,
+      encoding: loaded.encoding,
+      mode,
+      cached: loaded.cached,
+      ...res,
+    };
+    if (loaded.docTruncated) out.truncated = true;
+    if (loaded.docWarning) out.warning = loaded.docWarning;
+    return out;
+  };
+
   if (mode === 'outline') {
     const res = buildOutline(loaded.rawText, loaded.ext, maxChars);
-    return { file: loaded.file, path: loaded.path, format: loaded.format, encoding: loaded.encoding, mode: 'outline', cached: loaded.cached, ...res };
+    return attachDocMeta(res);
   }
   if (mode === 'range') {
     const res = readLineRange(loaded.rawText, options.startLine, options.endLine, maxChars);
-    return { file: loaded.file, path: loaded.path, format: loaded.format, encoding: loaded.encoding, mode: 'range', cached: loaded.cached, ...res };
+    return attachDocMeta(res);
   }
 
   const res = selectRelevantExcerpt(loaded.rawText, query, maxChars, {
     ext: loaded.ext,
     includeLineHeaders: options.includeLineHeaders,
   });
-  return { file: loaded.file, path: loaded.path, format: loaded.format, encoding: loaded.encoding, mode: 'excerpt', cached: loaded.cached, ...res };
+  return attachDocMeta({ ...res, mode: 'excerpt' });
 }
 
 /**

@@ -1610,10 +1610,23 @@ function parsePdfObjects(latin) {
   return objects;
 }
 
-function extractPdfText(buf) {
+function extractPdfText(buf, state = null) {
   if (!Buffer.isBuffer(buf) || !buf.subarray(0, 8).toString('latin1').includes('%PDF')) {
     return '';
   }
+  const maxPageStreams = (state && Number.isFinite(state.maxPageStreams) && state.maxPageStreams > 0)
+    ? state.maxPageStreams
+    : 100000;
+  const maxPageBytes = (state && Number.isFinite(state.maxPageBytes) && state.maxPageBytes > 0)
+    ? state.maxPageBytes
+    : MAX_TOTAL_ZIP_BYTES;
+  const markTruncated = (reason) => {
+    if (!state) return;
+    state.truncated = true;
+    if (reason && Array.isArray(state.warnings) && !state.warnings.includes(reason)) {
+      state.warnings.push(reason);
+    }
+  };
   const latin = buf.toString('latin1');
   const objects = parsePdfObjects(latin);
 
@@ -1628,7 +1641,10 @@ function extractPdfText(buf) {
   for (const [objId, body] of objects.entries()) {
     const sm = body.match(/stream\r?\n([\s\S]*?)\r?\nendstream/);
     if (!sm) continue;
-    if (totalInflated >= MAX_TOTAL_ZIP_BYTES) break;
+    if (totalInflated >= MAX_TOTAL_ZIP_BYTES) {
+      markTruncated('pdf-inflate-limit');
+      break;
+    }
     const decoded = inflatePdfStream(sm[1]);
     if (!decoded) continue;
     totalInflated += decoded.length;
@@ -1753,9 +1769,16 @@ function extractPdfText(buf) {
   const resolveContentsStreamIds = (bodyStr) => {
     const ids = [];
     const activeStack = new Set();
-    const MAX_PAGE_STREAMS = 512;
     const expandRef = (refId, depth = 0) => {
-      if (depth > 4 || ids.length >= MAX_PAGE_STREAMS || !Number.isFinite(refId) || activeStack.has(refId)) return;
+      if (!Number.isFinite(refId) || activeStack.has(refId)) return;
+      if (depth > 16) {
+        markTruncated('pdf-contents-depth-limit');
+        return;
+      }
+      if (ids.length >= maxPageStreams) {
+        markTruncated('pdf-contents-stream-limit');
+        return;
+      }
       if (streamByObjId.has(refId)) {
         ids.push(refId);
         return;
@@ -1767,7 +1790,10 @@ function extractPdfText(buf) {
         activeStack.add(refId);
         try {
           for (const rm of arrMatch[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
-            if (ids.length >= MAX_PAGE_STREAMS) break;
+            if (ids.length >= maxPageStreams) {
+              markTruncated('pdf-contents-stream-limit');
+              break;
+            }
             expandRef(Number(rm[1]), depth + 1);
           }
         } finally {
@@ -1778,7 +1804,10 @@ function extractPdfText(buf) {
     const arr = bodyStr.match(/\/Contents\s*\[([^\]]+)\]/);
     if (arr) {
       for (const rm of arr[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
-        if (ids.length >= MAX_PAGE_STREAMS) break;
+        if (ids.length >= maxPageStreams) {
+          markTruncated('pdf-contents-stream-limit');
+          break;
+        }
         expandRef(Number(rm[1]), 0);
       }
       return ids;
@@ -1802,7 +1831,11 @@ function extractPdfText(buf) {
   if (decodedContentStreams.length === 0) {
     const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
     let m;
-    while ((m = streamRegex.exec(latin)) !== null && totalInflated < MAX_TOTAL_ZIP_BYTES) {
+    while ((m = streamRegex.exec(latin)) !== null) {
+      if (totalInflated >= MAX_TOTAL_ZIP_BYTES) {
+        markTruncated('pdf-inflate-limit');
+        break;
+      }
       const decoded = inflatePdfStream(m[1]);
       if (!decoded) continue;
       totalInflated += decoded.length;
@@ -1878,7 +1911,10 @@ function extractPdfText(buf) {
   // Build recursive Form XObject invoker for `/Name Do` operators
   const makeXObjContext = (xobjMap, activeStack = new Set()) => ({
     invoke(name, callerFonts) {
-      if (activeStack.size >= 8) return '';
+      if (activeStack.size >= 16) {
+        markTruncated('pdf-xobject-depth-limit');
+        return '';
+      }
       const targetId = xobjMap && xobjMap.has(name) ? xobjMap.get(name) : null;
       if (targetId === null || activeStack.has(targetId)) return '';
       const targetStream = streamByObjId.get(targetId);
@@ -1906,9 +1942,16 @@ function extractPdfText(buf) {
     // so BT...ET pairs spanning multiple streams work identically to standard PDF viewers.
     for (const page of orderedPageEntries) {
       const rawParts = [];
+      let pageBytes = 0;
       for (const sid of page.streamIds) {
         const s = streamByObjId.get(sid);
-        if (s && s.text) rawParts.push(s.text);
+        if (!s || !s.text) continue;
+        if (pageBytes + s.text.length > maxPageBytes) {
+          markTruncated('pdf-page-byte-limit');
+          break;
+        }
+        rawParts.push(s.text);
+        pageBytes += s.text.length;
       }
       if (rawParts.length === 0) continue;
       const combinedPageStream = rawParts.join('\n');
@@ -1958,6 +2001,8 @@ function extractDocumentText(buf, fileName = '', options = {}) {
   const ext = normalizeExt(fileName);
   let text = '';
   let format = ext.replace(/^\./, '') || 'text';
+  let parserTruncated = false;
+  let parserWarnings = [];
 
   if (TEXT_EXTENSIONS.has(ext)) {
     text = decodeTextBuffer(buf).text;
@@ -1968,8 +2013,16 @@ function extractDocumentText(buf, fileName = '', options = {}) {
   } else if (ext === '.hwp') {
     text = extractHwpText(buf);
   } else if (ext === '.pdf') {
-    const rawPdfText = sanitizeExtractedText(extractPdfText(buf));
+    const pdfState = {
+      truncated: false,
+      warnings: [],
+      maxPageStreams: options && options.maxPageStreams,
+      maxPageBytes: options && options.maxPageBytes,
+    };
+    const rawPdfText = sanitizeExtractedText(extractPdfText(buf, pdfState));
     text = isReadablePdfText(rawPdfText) ? rawPdfText : '';
+    parserTruncated = pdfState.truncated;
+    parserWarnings = pdfState.warnings;
   } else {
     throw new Error(`지원하지 않는 파일 형식입니다: ${ext || '(확장자 없음)'}`);
   }
@@ -1977,14 +2030,23 @@ function extractDocumentText(buf, fileName = '', options = {}) {
   text = sanitizeExtractedText(text);
   const rawMax = options && options.maxChars !== undefined ? Number(options.maxChars) : MAX_EXTRACTED_CHARS;
   const maxChars = Number.isFinite(rawMax) ? rawMax : MAX_EXTRACTED_CHARS;
-  const truncated = maxChars > 0 && text.length > maxChars;
-  const finalText = truncated ? text.slice(0, maxChars) + '\n... (내용이 길어 일부 생략됨)' : text;
-  return {
+  const charTruncated = maxChars > 0 && text.length > maxChars;
+  const truncated = charTruncated || parserTruncated;
+  let finalText = text;
+  if (charTruncated) {
+    finalText = text.slice(0, maxChars) + '\n... (내용이 길어 일부 생략됨)';
+  } else if (parserTruncated) {
+    const notice = '... (PDF 처리 상한 도달로 일부 내용이 생략됨)';
+    finalText = text ? `${text}\n${notice}` : notice;
+  }
+  const result = {
     format,
     text: finalText,
     charCount: text.length,
     truncated,
   };
+  if (parserWarnings.length > 0) result.warning = parserWarnings.join('; ');
+  return result;
 }
 
 module.exports = {

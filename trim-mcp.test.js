@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.4.18');
+    assert.equal(initRes.result.serverInfo.version, '2.4.19');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -2092,6 +2092,51 @@ test('v2.4.18 audit round-19 regressions: repeated /Contents stream ref on same 
       ])
     );
     assert.equal(readFileExcerpt(pIndirectCycle, '', 1200).text, 'Repeated row\nRepeated row');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.4.19 audit round-20 regressions: >512 /Contents streams on a page extract fully and safety cap signals truncated=true', () => {
+  const { extractDocumentText } = require('./doc-parser');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-r20-test-'));
+  try {
+    // 1. Valid PDF with 600 /Contents streams on one page (text in the 600th stream) -> must extract completely with truncated=false
+    const emptySt = zlib.deflateSync(Buffer.from('q Q', 'latin1'));
+    const textSt = zlib.deflateSync(Buffer.from('BT /F1 12 Tf 72 720 Td (Visible in stream 600) Tj ET', 'latin1'));
+    const parts = [
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+    ];
+    const refs = [];
+    for (let i = 0; i < 599; i++) {
+      const id = 5 + i;
+      refs.push(`${id} 0 R`);
+      parts.push(Buffer.from(`${id} 0 obj\n<< /Length ${emptySt.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), emptySt, Buffer.from('\nendstream\nendobj\n', 'latin1'));
+    }
+    const lastId = 5 + 599;
+    refs.push(`${lastId} 0 R`);
+    parts.push(Buffer.from(`${lastId} 0 obj\n<< /Length ${textSt.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), textSt, Buffer.from('\nendstream\nendobj\n', 'latin1'));
+    parts.splice(
+      1,
+      0,
+      Buffer.from(`3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents [${refs.join(' ')}] >>\nendobj\n`, 'latin1')
+    );
+    parts.push(Buffer.from('%%EOF\n', 'latin1'));
+    const pdfBuf = Buffer.concat(parts);
+    const p600 = path.join(tmpDir, 'many-streams-600.pdf');
+    fs.writeFileSync(p600, pdfBuf);
+
+    const docRes = extractDocumentText(pdfBuf, 'many-streams-600.pdf', { maxChars: 0 });
+    assert.equal(docRes.text, 'Visible in stream 600');
+    assert.equal(docRes.truncated, false);
+    assert.equal(readFileExcerpt(p600, '', 1200).text, 'Visible in stream 600');
+
+    // 2. When a safety cap IS hit, extractDocumentText must NEVER silently return truncated=false
+    const capped = extractDocumentText(pdfBuf, 'many-streams-600.pdf', { maxChars: 0, maxPageStreams: 100 });
+    assert.equal(capped.truncated, true);
+    assert.ok(capped.warning && capped.warning.includes('pdf-contents-stream-limit'));
+    assert.ok(capped.text.includes('생략'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
