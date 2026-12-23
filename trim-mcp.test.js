@@ -3962,3 +3962,50 @@ test('v2.8.1 symbol regressions: regex after control-flow parens/blocks (if/whil
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('v2.8.1+ symbol regressions: regex after for-await and labeled/switch blocks never truncates function bodies', () => {
+  clearFileCache();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v282-test-'));
+  try {
+    const code = [
+      'async function scanAsync(xs) {',
+      '  for await (const x of xs) /}/.test(x);',
+      '  return xs;',
+      '}',
+      '',
+      'function scanLabeled(ok) {',
+      '  lbl: { if (ok) break lbl; } /}/.test("}");',
+      '  return ok;',
+      '}',
+      '',
+      'function scanSwitchAndTernary(v, cond) {',
+      '  switch (v) {',
+      '    case 1: { v += 1; } /}/.test("}"); break;',
+      '    default: { v += 2; } /}/.test("}"); break;',
+      '  }',
+      '  const x = cond ? { a: 1 } : { b: 2 };',
+      '  return [v, x];',
+      '}',
+    ].join('\n');
+    const jsPath = path.join(tmpDir, 'for-await-label.js');
+    fs.writeFileSync(jsPath, code, 'utf8');
+
+    const r1 = readFileExcerpt(jsPath, '', 4000, { symbol: 'scanAsync' });
+    assert.equal(r1.startLine, 1);
+    assert.equal(r1.endLine, 4, 'for await (...) /}/ must not truncate scanAsync');
+    assert.ok(r1.text.includes('3:   return xs;'), r1.text);
+
+    const r2 = readFileExcerpt(jsPath, '', 4000, { symbol: 'scanLabeled' });
+    assert.equal(r2.startLine, 6);
+    assert.equal(r2.endLine, 9, 'label: { ... } /}/ must not truncate scanLabeled');
+    assert.ok(r2.text.includes('8:   return ok;'), r2.text);
+
+    const r3 = readFileExcerpt(jsPath, '', 4000, { symbol: 'scanSwitchAndTernary' });
+    assert.equal(r3.startLine, 11);
+    assert.equal(r3.endLine, 18);
+    assert.ok(r3.text.includes('17:   return [v, x];'), r3.text);
+  } finally {
+    clearFileCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

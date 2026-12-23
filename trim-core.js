@@ -815,6 +815,7 @@ function tokenizeJsTs(sourceText) {
   const templateBraceStack = [];
   const parenControlStack = [];
   const braceBlockStack = [];
+  let ternaryDepth = 0;
   let hadNewline = false;
 
   const isIdentStart = (ch) => /[A-Za-z_$\u00A0-\uFFFF]/.test(ch);
@@ -988,12 +989,21 @@ function tokenizeJsTs(sourceText) {
       continue;
     }
 
-    // Parentheses (track whether matching `)` closes a control-statement header like `if (...)` where `/` starts a regex)
+    // Parentheses (track whether matching `)` closes a control-statement header like `if (...)` or `for await (...)` where `/` starts a regex)
     if (ch === '(') {
       const prev = tokens.length > 0 ? tokens[tokens.length - 1] : null;
       const beforePrev = tokens.length > 1 ? tokens[tokens.length - 2] : null;
+      const beforeBeforePrev = tokens.length > 2 ? tokens[tokens.length - 3] : null;
       const isMemberProp = beforePrev && beforePrev.type === 'punct' && (beforePrev.value === '.' || beforePrev.value === '?.');
-      const isControlHeader = Boolean(prev && prev.type === 'ident' && !isMemberProp && JS_CONTROL_PAREN_KEYWORDS.has(prev.value));
+      const isForAwait = Boolean(
+        prev && prev.type === 'ident' && prev.value === 'await' &&
+        beforePrev && beforePrev.type === 'ident' && beforePrev.value === 'for' &&
+        !(beforeBeforePrev && beforeBeforePrev.type === 'punct' && (beforeBeforePrev.value === '.' || beforeBeforePrev.value === '?.'))
+      );
+      const isControlHeader = Boolean(
+        isForAwait ||
+        (prev && prev.type === 'ident' && !isMemberProp && JS_CONTROL_PAREN_KEYWORDS.has(prev.value))
+      );
       parenControlStack.push(isControlHeader);
       tokens.push({ type: 'punct', value: '(', line, hadNewlineBefore: hadNewline });
       hadNewline = false;
@@ -1011,7 +1021,15 @@ function tokenizeJsTs(sourceText) {
     // Braces (handle template interpolation closing brace and statement-block vs expression-object braces)
     if (ch === '{') {
       const prev = tokens.length > 0 ? tokens[tokens.length - 1] : null;
-      const isExprObj = Boolean(prev && JS_EXPR_BRACE_PREV.has(prev.value));
+      const inStmtBlock = braceBlockStack.length === 0 || braceBlockStack[braceBlockStack.length - 1] === true;
+      let isExprObj;
+      if (prev && prev.type === 'punct' && prev.value === ':') {
+        // After `:`, `{` is a statement block for `label: { ... }`, `case x: { ... }`, `default: { ... }`
+        // at statement level outside a ternary; otherwise (object property or ternary branch) it is an expression object.
+        isExprObj = Boolean(prev.isTernaryColon) || !inStmtBlock;
+      } else {
+        isExprObj = Boolean(prev && JS_EXPR_BRACE_PREV.has(prev.value));
+      }
       braceBlockStack.push(!isExprObj);
       braceDepth += 1;
       tokens.push({ type: 'punct', value: '{', line, hadNewlineBefore: hadNewline });
@@ -1052,6 +1070,27 @@ function tokenizeJsTs(sourceText) {
       tokens.push({ type: 'punct', value: two, line, hadNewlineBefore: hadNewline });
       hadNewline = false;
       i += 2;
+      continue;
+    }
+
+    if (ch === '?') {
+      // Distinguish ternary `?` from TS optional parameter/property `foo?: T` (followed by `:`, `,`, `)`, `;`, `=`)
+      let k = i + 1;
+      while (k < n && (src[k] === ' ' || src[k] === '\t')) k += 1;
+      const nextNonWs = k < n ? src[k] : '';
+      const isOptionalMarker = nextNonWs === ':' || nextNonWs === ',' || nextNonWs === ')' || nextNonWs === ';' || nextNonWs === '=';
+      if (!isOptionalMarker) ternaryDepth += 1;
+      tokens.push({ type: 'punct', value: '?', line, hadNewlineBefore: hadNewline });
+      hadNewline = false;
+      i += 1;
+      continue;
+    }
+    if (ch === ':') {
+      const isTernaryColon = ternaryDepth > 0;
+      if (isTernaryColon) ternaryDepth -= 1;
+      tokens.push({ type: 'punct', value: ':', line, hadNewlineBefore: hadNewline, isTernaryColon });
+      hadNewline = false;
+      i += 1;
       continue;
     }
 
