@@ -2,18 +2,27 @@
 'use strict';
 
 /**
- * TRIM MCP Server v2.2 (Model Context Protocol — JSON-RPC 2.0 over stdio)
+ * TRIM MCP Server v2.3 (Model Context Protocol — JSON-RPC 2.0 over stdio)
  * Zero external npm dependencies (Node.js 22+ built-ins only).
- * Supports --profile auto|claude|antigravity|gemini|chatgpt (or env TRIM_PROFILE).
- * When --profile auto (default), detects the host AI automatically from initialize.clientInfo.
+ * Features:
+ * - Adaptive platform profiles (--profile auto|claude|antigravity|gemini|chatgpt)
+ * - Automatic zero-friction instructions via MCP initialize.result.instructions
+ * - Official MCP App UI Dashboard (ui://trim/dashboard.html, SEP-1865 + Antigravity entrypoints)
+ * - Local telemetry (stats.jsonl) & 5-min prompt cache observation
  */
 
+const fs = require('fs');
+const path = require('path');
 const {
   readFileExcerpt,
   searchFiles,
   compressLogText,
   evaluateBudget,
+  estimateTokens,
   manageCheckpoint,
+  recordTrimStat,
+  getTrimStats,
+  clearTrimStats,
 } = require('./trim-core');
 const {
   normalizeProfileName,
@@ -37,8 +46,31 @@ let activeProfile = getProfile(explicitProfile);
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.2.0',
+  version: '2.3.0',
 };
+
+const DASHBOARD_URI = 'ui://trim/dashboard.html';
+const DASHBOARD_HTML_PATH = process.env.TRIM_APP_HTML || path.join(__dirname, 'ui', 'dashboard.html');
+
+function buildDashboardPayload() {
+  const stats = getTrimStats();
+  return {
+    version: SERVER_INFO.version,
+    profile: activeProfile.name,
+    profileLabel: activeProfile.label,
+    ...stats,
+  };
+}
+
+function buildDashboardSummaryText(payload) {
+  const pc = payload.promptCache || {};
+  return [
+    `[TRIM Dashboard · v${payload.version} · profile=${payload.profile}]`,
+    `Saved: ~${payload.totalSavedTokens.toLocaleString()} tokens (${payload.avgSavedPct}% avg across ${payload.totalCalls} calls, ${payload.cacheHits} file cache hits)`,
+    `Checkpoints: ${payload.checkpoints.length}`,
+    `5-min Cache: ${pc.advice || 'idle'}`,
+  ].join('\n');
+}
 
 function buildToolsForProfile(profile) {
   const d = profile.toolDescriptions;
@@ -133,8 +165,77 @@ function buildToolsForProfile(profile) {
         required: ['action'],
       },
     },
+    {
+      name: 'trim_dashboard',
+      title: 'TRIM Saver',
+      description: d.trim_dashboard,
+      inputSchema: {
+        type: 'object',
+        properties: {},
+      },
+      _meta: {
+        ui: { resourceUri: DASHBOARD_URI },
+        'ui/resourceUri': DASHBOARD_URI,
+        'com.google.antigravity/ui': {
+          entrypoints: [
+            { type: 'aux_pane', title: 'TRIM Saver' },
+            { type: 'global', title: 'TRIM Saver' },
+          ],
+        },
+      },
+    },
+    // App-only zero-token tools (hidden from the model; callable only by ui://trim/dashboard.html)
+    {
+      name: 'trim_app_refresh',
+      description: 'Internal dashboard refresh.',
+      inputSchema: { type: 'object', properties: {} },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    {
+      name: 'trim_app_delete_checkpoint',
+      description: 'Internal dashboard checkpoint delete.',
+      inputSchema: {
+        type: 'object',
+        properties: { id: { type: 'string' } },
+        required: ['id'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    {
+      name: 'trim_app_clear_stats',
+      description: 'Internal dashboard stats reset.',
+      inputSchema: { type: 'object', properties: {} },
+      _meta: { ui: { visibility: ['app'] } },
+    },
   ];
 }
+
+const RESOURCES = [
+  {
+    uri: DASHBOARD_URI,
+    name: 'TRIM Token Saver Dashboard',
+    description: 'Interactive token-savings, 5-min prompt cache, and checkpoint dashboard.',
+    mimeType: 'text/html;profile=mcp-app',
+    _meta: {
+      ui: { prefersBorder: false },
+    },
+  },
+];
+
+const PROMPTS = [
+  {
+    name: 'trim-dashboard',
+    description: 'Open the live TRIM Token Saver dashboard.',
+    arguments: [],
+  },
+  {
+    name: 'trim-handoff',
+    description: 'Save a compact ~100-token checkpoint so you can switch to a fresh chat cleanly.',
+    arguments: [
+      { name: 'id', description: 'Optional checkpoint name (default: "default").', required: false },
+    ],
+  },
+];
 
 let useContentLengthFraming = false;
 
@@ -166,8 +267,9 @@ function handleRequest(req) {
       id,
       result: {
         protocolVersion: (params && params.protocolVersion) || '2024-11-05',
-        capabilities: { tools: {} },
+        capabilities: { tools: {}, resources: {}, prompts: {} },
         serverInfo: { ...SERVER_INFO, profile: activeProfile.name },
+        instructions: activeProfile.autoInstructions,
       },
     });
     return;
@@ -183,17 +285,100 @@ function handleRequest(req) {
     return;
   }
 
+  if (method === 'resources/list') {
+    writeMessage({ jsonrpc: '2.0', id, result: { resources: RESOURCES } });
+    return;
+  }
+
+  if (method === 'resources/read') {
+    const uri = params && params.uri;
+    if (uri === DASHBOARD_URI) {
+      const html = fs.readFileSync(DASHBOARD_HTML_PATH, 'utf8');
+      writeMessage({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          contents: [
+            {
+              uri: DASHBOARD_URI,
+              mimeType: 'text/html;profile=mcp-app',
+              text: html,
+              _meta: { ui: { prefersBorder: false } },
+            },
+          ],
+        },
+      });
+    } else {
+      writeMessage({ jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown resource: ${uri}` } });
+    }
+    return;
+  }
+
+  if (method === 'prompts/list') {
+    writeMessage({ jsonrpc: '2.0', id, result: { prompts: PROMPTS } });
+    return;
+  }
+
+  if (method === 'prompts/get') {
+    const pName = params && params.name;
+    const pArgs = (params && params.arguments) || {};
+    if (pName === 'trim-dashboard') {
+      writeMessage({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          description: 'Open TRIM Token Saver dashboard',
+          messages: [
+            { role: 'user', content: { type: 'text', text: 'Call trim_dashboard to show my live token savings and checkpoints.' } },
+          ],
+        },
+      });
+    } else if (pName === 'trim-handoff') {
+      const cpId = pArgs.id || 'default';
+      writeMessage({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          description: 'Save compact checkpoint handoff',
+          messages: [
+            {
+              role: 'user',
+              content: {
+                type: 'text',
+                text: `Save our current goal, key decisions, touched files, and immediate next steps via trim_checkpoint(action="save", id="${cpId}") so I can continue cleanly in a fresh chat.`,
+              },
+            },
+          ],
+        },
+      });
+    } else {
+      writeMessage({ jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown prompt: ${pName}` } });
+    }
+    return;
+  }
+
   if (method === 'tools/call') {
     const toolName = params && params.name;
     const args = (params && params.arguments) || {};
     try {
       let textResult = '';
+      let structuredContent;
+
       if (toolName === 'trim_read_excerpt') {
         const maxChars = args.maxChars !== undefined ? args.maxChars : activeProfile.defaultMaxChars;
         const res = readFileExcerpt(args.path, args.query || '', maxChars, {
           mode: args.mode || 'excerpt',
           startLine: args.startLine,
           endLine: args.endLine,
+        });
+        recordTrimStat({
+          tool: toolName,
+          profile: activeProfile.name,
+          target: `${res.file} (${res.mode})`,
+          originalChars: res.originalChars,
+          outputChars: res.outputChars,
+          savedPct: res.savedPct,
+          cached: res.cached,
         });
         const cacheTag = res.cached ? ' · cached' : '';
         const encTag = res.encoding && res.encoding !== 'utf-8' ? ` · ${res.encoding}` : '';
@@ -214,14 +399,34 @@ function handleRequest(req) {
           maxResults: args.maxResults,
           maxChars: args.maxChars !== undefined ? args.maxChars : activeProfile.defaultSearchChars,
         });
+        const approxFull = Math.max(res.text.length, res.scannedFiles * 1800);
+        const savedPct = approxFull > 0 ? Math.max(0, Math.round((1 - res.text.length / approxFull) * 100)) : 0;
+        recordTrimStat({
+          tool: toolName,
+          profile: activeProfile.name,
+          target: path.basename(res.root) || res.root,
+          originalChars: approxFull,
+          outputChars: res.text.length,
+          savedPct,
+        });
         const meta =
           res.mode === 'tree'
             ? `TRIM Tree: ${res.root} · ${res.scannedFiles} files`
             : `TRIM Search: ${res.root} · ${res.matchedFiles}/${res.scannedFiles} files matched`;
         textResult = formatToolOutput(activeProfile, 'search', meta, res.text);
       } else if (toolName === 'trim_compress_log') {
+        const rawText = String(args.text || '');
         const maxLines = args.maxLines !== undefined ? args.maxLines : activeProfile.defaultLogLines;
-        const res = compressLogText(args.text || '', maxLines);
+        const res = compressLogText(rawText, maxLines);
+        recordTrimStat({
+          tool: toolName,
+          profile: activeProfile.name,
+          target: res.mode === 'lossless-json' ? 'json-array' : `${res.originalLines} lines`,
+          originalChars: rawText.length,
+          outputChars: res.text.length,
+          savedTokens: Math.max(0, estimateTokens(rawText) - estimateTokens(res.text)),
+          savedPct: res.savedPct,
+        });
         const meta =
           res.mode === 'lossless-json'
             ? `TRIM Lossless JSON: -${res.savedPct}% chars`
@@ -229,15 +434,38 @@ function handleRequest(req) {
         textResult = formatToolOutput(activeProfile, 'log', meta, res.text);
       } else if (toolName === 'trim_budget_check') {
         const res = evaluateBudget(args.prompt || '', Boolean(args.concise));
+        const stats = getTrimStats();
         res.profile = activeProfile.name;
         res.platformHint = activeProfile.budgetHint;
+        res.promptCache = stats.promptCache;
         textResult = JSON.stringify(res, null, 2);
       } else if (toolName === 'trim_checkpoint') {
         const res = manageCheckpoint(args);
+        if (res.action === 'save') {
+          recordTrimStat({
+            tool: toolName,
+            profile: activeProfile.name,
+            target: `save:${res.id}`,
+            originalChars: 12000,
+            outputChars: res.text.length,
+            savedPct: Math.max(0, Math.round((1 - res.text.length / 12000) * 100)),
+          });
+        }
         textResult =
           activeProfile.outputFormat === 'xml'
             ? `<trim_checkpoint action="${res.action}">\n${res.text}\n</trim_checkpoint>`
             : res.text;
+      } else if (toolName === 'trim_dashboard' || toolName === 'trim_app_refresh') {
+        structuredContent = buildDashboardPayload();
+        textResult = buildDashboardSummaryText(structuredContent);
+      } else if (toolName === 'trim_app_delete_checkpoint') {
+        manageCheckpoint({ action: 'delete', id: args.id });
+        structuredContent = buildDashboardPayload();
+        textResult = buildDashboardSummaryText(structuredContent);
+      } else if (toolName === 'trim_app_clear_stats') {
+        clearTrimStats();
+        structuredContent = buildDashboardPayload();
+        textResult = buildDashboardSummaryText(structuredContent);
       } else {
         writeMessage({
           jsonrpc: '2.0',
@@ -247,13 +475,10 @@ function handleRequest(req) {
         return;
       }
 
-      writeMessage({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          content: [{ type: 'text', text: textResult }],
-        },
-      });
+      const resultObj = { content: [{ type: 'text', text: textResult }] };
+      if (structuredContent !== undefined) resultObj.structuredContent = structuredContent;
+
+      writeMessage({ jsonrpc: '2.0', id, result: resultObj });
     } catch (err) {
       writeMessage({
         jsonrpc: '2.0',

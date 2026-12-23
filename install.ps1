@@ -6,7 +6,21 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+function Resolve-NodeBinary {
+  $cmd = Get-Command node -ErrorAction SilentlyContinue
+  if ($cmd) { return $cmd.Source }
+  $candidates = @(
+    (Join-Path $env:LOCALAPPDATA "Programs\Antigravity\resources\app\bin\agy-node.exe"),
+    (Join-Path $env:ProgramFiles "nodejs\node.exe")
+  )
+  foreach ($c in $candidates) {
+    if ($c -and (Test-Path $c)) { return $c }
+  }
+  return $null
+}
+
+$NodeBin = Resolve-NodeBinary
+if (-not $NodeBin) {
   Write-Error "Node.js 22+ is required. Install from https://nodejs.org"
   exit 1
 }
@@ -28,5 +42,5 @@ $ArgsList = @($InstallJs, "--target", $Target)
 if ($DryRun) { $ArgsList += "--dry-run" }
 if ($Uninstall) { $ArgsList += "--uninstall" }
 
-& node @ArgsList
+& $NodeBin @ArgsList
 exit $LASTEXITCODE

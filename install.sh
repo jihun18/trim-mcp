@@ -1,7 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if ! command -v node >/dev/null 2>&1; then
+resolve_node() {
+  if command -v node >/dev/null 2>&1; then
+    command -v node
+    return
+  fi
+  for cand in \
+    "/Applications/Antigravity.app/Contents/Resources/app/bin/agy-node" \
+    "${HOME}/.local/share/antigravity/bin/agy-node"; do
+    if [ -x "$cand" ]; then
+      echo "$cand"
+      return
+    fi
+  done
+  return 1
+}
+
+NODE_BIN="$(resolve_node || true)"
+if [ -z "$NODE_BIN" ]; then
   echo "Error: Node.js 22+ is required (https://nodejs.org)" >&2
   exit 1
 fi
@@ -19,4 +36,4 @@ if [ ! -f "$INSTALL_JS" ]; then
   INSTALL_JS="$CLONE_DIR/install.js"
 fi
 
-node "$INSTALL_JS" "$@"
+"$NODE_BIN" "$INSTALL_JS" "$@"

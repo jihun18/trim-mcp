@@ -2,9 +2,9 @@
 'use strict';
 
 /**
- * Zero-dependency auto-detect installer for trim-mcp.
- * Detects the host AI platform (Claude Desktop, Claude Code, Antigravity,
- * Gemini CLI, OpenAI Codex/ChatGPT, Cursor) and installs the profile-optimized config.
+ * Zero-dependency auto-detect installer for trim-mcp v2.3.
+ * Installs both the profile-optimized MCP entry AND automatic always-on global rules
+ * so users get automatic token savings without ever having to ask the AI to use trim.
  *
  * Usage:
  *   node install.js [--target auto|claude-desktop|claude-code|antigravity|gemini|codex|cursor|all]
@@ -17,8 +17,24 @@ const path = require('path');
 
 const REPO_DIR = __dirname;
 const SERVER_PATH = path.join(REPO_DIR, 'mcp-server.js');
+const PKG_VERSION = (() => {
+  try { return JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'package.json'), 'utf8')).version || '2.3.0'; }
+  catch { return '2.3.0'; }
+})();
 
 const VALID_TARGETS = ['claude-desktop', 'claude-code', 'antigravity', 'gemini', 'codex', 'cursor'];
+
+const RULE_START = '<!-- trim-mcp:start -->';
+const RULE_END = '<!-- trim-mcp:end -->';
+const AUTO_RULE_BLOCK = `${RULE_START}
+## Automatic Token Saving (trim-mcp — Always-On)
+Apply automatically without waiting for the user to ask, **never reducing accuracy, reasoning depth, or code completeness**:
+- Large files (>200 lines) or PDF/DOCX/HWPX/HWP/EUC-KR: call \`trim_read_excerpt\` (\`mode="outline"\` or \`"excerpt"\` first, then lossless \`"range"\` before editing).
+- Folder exploration: call \`trim_search_files\` (\`mode="search"\` or \`"tree"\`) first instead of opening many files.
+- Verbose logs (>50 lines) or repetitive JSON arrays: call \`trim_compress_log\` first.
+- Long chats (or >5 min idle): save a compact handoff with \`trim_checkpoint(action="save")\` so the user can resume cleanly in a fresh chat.
+- Strip filler greetings/restatements only; honor explicit requests for detailed output (\`자세히\`, \`detailed\`).
+${RULE_END}`;
 
 function parseArgs(argv) {
   const opts = { target: 'auto', dryRun: false, uninstall: false, homeDir: os.homedir(), appDataDir: process.env.APPDATA || '' };
@@ -52,43 +68,48 @@ function getPlatformPaths(opts) {
       profile: 'claude',
       configPath: path.join(claudeDesktopDir, 'claude_desktop_config.json'),
       detectPath: claudeDesktopDir,
+      rulePath: null, // Uses MCP initialize.result.instructions automatically
       kind: 'json',
     },
     'claude-code': {
       profile: 'claude',
       configPath: path.join(home, '.claude.json'),
       detectPath: path.join(home, '.claude'),
+      rulePath: path.join(home, '.claude', 'CLAUDE.md'),
       kind: 'json',
     },
     antigravity: {
       profile: 'antigravity',
       configPath: path.join(home, '.gemini', 'config', 'plugins', 'trim-mcp'),
       detectPath: path.join(home, '.gemini', 'config', 'plugins'),
+      rulePath: null, // Plugin loads rules/AGENTS.md & skills/ automatically
       kind: 'antigravity-plugin',
     },
     gemini: {
       profile: 'gemini',
       configPath: path.join(home, '.gemini', 'settings.json'),
       detectPath: path.join(home, '.gemini', 'settings.json'),
+      rulePath: path.join(home, '.gemini', 'GEMINI.md'),
       kind: 'json',
     },
     codex: {
       profile: 'chatgpt',
       configPath: path.join(home, '.codex', 'config.toml'),
       detectPath: path.join(home, '.codex'),
+      rulePath: path.join(home, '.codex', 'AGENTS.md'),
       kind: 'codex-toml',
     },
     cursor: {
       profile: 'claude',
       configPath: path.join(home, '.cursor', 'mcp.json'),
       detectPath: path.join(home, '.cursor'),
+      rulePath: null,
       kind: 'json',
     },
   };
 }
 
 function detectTargets(pathsMap, env = process.env) {
-  // 1. Check active AI runtime environment variables first
   const envDetected = [];
   if (env.CLAUDECODE || env.CLAUDE_CODE_ENTRYPOINT) envDetected.push('claude-code');
   if (env.ANTIGRAVITY_AGENT || env.AGY_ACCOUNT || Object.keys(env).some((k) => k.startsWith('ANTIGRAVITY_'))) {
@@ -98,11 +119,8 @@ function detectTargets(pathsMap, env = process.env) {
   if (env.GEMINI_CLI) envDetected.push('gemini');
   if (env.CURSOR_AGENT || env.CURSOR_TRACE_ID) envDetected.push('cursor');
 
-  if (envDetected.length > 0) {
-    return [...new Set(envDetected)];
-  }
+  if (envDetected.length > 0) return [...new Set(envDetected)];
 
-  // 2. Fallback: detect installed AI apps/CLIs on disk
   const found = [];
   for (const name of VALID_TARGETS) {
     const info = pathsMap[name];
@@ -113,10 +131,48 @@ function detectTargets(pathsMap, env = process.env) {
   return found;
 }
 
-function backupFile(filePath) {
-  if (fs.existsSync(filePath)) {
-    fs.copyFileSync(filePath, `${filePath}.bak`);
+function atomicWrite(filePath, content) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, content, 'utf8');
+  try { fs.renameSync(tmp, filePath); }
+  catch {
+    fs.copyFileSync(tmp, filePath);
+    try { fs.unlinkSync(tmp); } catch {}
   }
+}
+
+function backupFile(filePath) {
+  if (fs.existsSync(filePath)) fs.copyFileSync(filePath, `${filePath}.bak`);
+}
+
+function applyAutoRuleFile(rulePath, opts) {
+  if (!rulePath) return null;
+  const blockRe = /<!-- trim-mcp:start -->[\s\S]*?<!-- trim-mcp:end -->/g;
+  const exists = fs.existsSync(rulePath);
+  let content = exists ? fs.readFileSync(rulePath, 'utf8') : '';
+
+  if (opts.uninstall) {
+    if (!exists || !blockRe.test(content)) return { rulePath, ruleStatus: 'not-found' };
+    if (!opts.dryRun) {
+      backupFile(rulePath);
+      const cleaned = content.replace(blockRe, '').replace(/\n{3,}/g, '\n\n').trim();
+      atomicWrite(rulePath, cleaned ? cleaned + '\n' : '');
+    }
+    return { rulePath, ruleStatus: 'removed' };
+  }
+
+  let updated;
+  if (blockRe.test(content)) {
+    updated = content.replace(blockRe, AUTO_RULE_BLOCK);
+  } else {
+    updated = content.trim() ? `${content.trim()}\n\n${AUTO_RULE_BLOCK}\n` : `${AUTO_RULE_BLOCK}\n`;
+  }
+  if (!opts.dryRun) {
+    backupFile(rulePath);
+    atomicWrite(rulePath, updated);
+  }
+  return { rulePath, ruleStatus: 'auto-rule-installed' };
 }
 
 function applyJsonConfig(configPath, profile, opts) {
@@ -125,16 +181,14 @@ function applyJsonConfig(configPath, profile, opts) {
     const raw = fs.readFileSync(configPath, 'utf8').trim();
     if (raw) data = JSON.parse(raw);
   }
-  if (!data.mcpServers || typeof data.mcpServers !== 'object') {
-    data.mcpServers = {};
-  }
+  if (!data.mcpServers || typeof data.mcpServers !== 'object') data.mcpServers = {};
 
   if (opts.uninstall) {
     const existed = Boolean(data.mcpServers.trim);
     delete data.mcpServers.trim;
     if (!opts.dryRun && existed) {
       backupFile(configPath);
-      fs.writeFileSync(configPath, JSON.stringify(data, null, 2) + '\n', 'utf8');
+      atomicWrite(configPath, JSON.stringify(data, null, 2) + '\n');
     }
     return { status: existed ? 'removed' : 'not-found', configPath, profile };
   }
@@ -145,9 +199,8 @@ function applyJsonConfig(configPath, profile, opts) {
   };
 
   if (!opts.dryRun) {
-    fs.mkdirSync(path.dirname(configPath), { recursive: true });
     backupFile(configPath);
-    fs.writeFileSync(configPath, JSON.stringify(data, null, 2) + '\n', 'utf8');
+    atomicWrite(configPath, JSON.stringify(data, null, 2) + '\n');
   }
   return { status: 'installed', configPath, profile };
 }
@@ -168,21 +221,15 @@ function applyCodexToml(configPath, profile, opts) {
     if (existed && !opts.dryRun) {
       backupFile(configPath);
       content = content.replace(sectionRe, '').replace(/\n{3,}/g, '\n\n').trim() + '\n';
-      fs.writeFileSync(configPath, content, 'utf8');
+      atomicWrite(configPath, content);
     }
     return { status: existed ? 'removed' : 'not-found', configPath, profile };
   }
 
-  if (existed) {
-    content = content.replace(sectionRe, block);
-  } else {
-    content = content.trim() ? `${content.trim()}\n\n${block}\n` : `${block}\n`;
-  }
-
+  content = existed ? content.replace(sectionRe, block) : (content.trim() ? `${content.trim()}\n\n${block}\n` : `${block}\n`);
   if (!opts.dryRun) {
-    fs.mkdirSync(path.dirname(configPath), { recursive: true });
     backupFile(configPath);
-    fs.writeFileSync(configPath, content, 'utf8');
+    atomicWrite(configPath, content);
   }
   return { status: 'installed', configPath, profile };
 }
@@ -218,6 +265,7 @@ function runInstaller(argv = process.argv.slice(2), env = process.env) {
   if (opts.help) {
     return {
       ok: true,
+      version: PKG_VERSION,
       message:
         'Usage: node install.js [--target auto|claude-desktop|claude-code|antigravity|gemini|codex|cursor|all] [--dry-run] [--uninstall]',
       results: [],
@@ -244,6 +292,7 @@ function runInstaller(argv = process.argv.slice(2), env = process.env) {
   if (targets.length === 0) {
     return {
       ok: false,
+      version: PKG_VERSION,
       message: 'No supported AI client detected automatically. Specify --target claude-desktop|claude-code|antigravity|gemini|codex|cursor.',
       results: [],
     };
@@ -256,10 +305,21 @@ function runInstaller(argv = process.argv.slice(2), env = process.env) {
     if (info.kind === 'json') res = applyJsonConfig(info.configPath, info.profile, opts);
     else if (info.kind === 'codex-toml') res = applyCodexToml(info.configPath, info.profile, opts);
     else res = applyAntigravityPlugin(info.configPath, info.profile, opts);
-    results.push({ target: t, ...res, dryRun: opts.dryRun });
+
+    const ruleRes = applyAutoRuleFile(info.rulePath, opts);
+    results.push({ target: t, ...res, ...(ruleRes || {}), dryRun: opts.dryRun });
   }
 
-  return { ok: true, results };
+  // Write install receipt (~/.trim-mcp/.trim-install.json) for version verification
+  if (!opts.dryRun && !opts.uninstall) {
+    const receiptPath = path.join(opts.homeDir, '.trim-mcp', '.trim-install.json');
+    atomicWrite(
+      receiptPath,
+      JSON.stringify({ version: PKG_VERSION, installedAt: new Date().toISOString(), targets: results.map((r) => r.target) }, null, 2) + '\n'
+    );
+  }
+
+  return { ok: true, version: PKG_VERSION, results };
 }
 
 if (require.main === module) {
@@ -268,14 +328,12 @@ if (require.main === module) {
     if (out.message) console.log(out.message);
     for (const r of out.results) {
       const prefix = r.dryRun ? '[DRY-RUN] ' : '';
-      console.log(`${prefix}${r.target} (profile=${r.profile}): ${r.status} -> ${r.configPath}`);
+      const ruleInfo = r.ruleStatus ? ` + rules(${r.ruleStatus}: ${r.rulePath})` : '';
+      console.log(`${prefix}${r.target} (profile=${r.profile}): ${r.status} -> ${r.configPath}${ruleInfo}`);
     }
     if (out.results.some((r) => r.target === 'claude-desktop' && r.status === 'installed')) {
-      console.log('\n[Tip] Restart Claude Desktop to load trim-mcp.');
-      console.log('Recommended Claude Settings -> Instructions for Claude:');
-      console.log('- Omit greetings/filler, lead with direct results, and NEVER cut accuracy or code completeness.');
-      console.log('- For large files/PDF/DOCX/HWPX/HWP/logs, use trim_read_excerpt, trim_search_files, or trim_compress_log first.');
-      console.log('- Before a chat gets long, save state via trim_checkpoint(action="save") and resume in a fresh chat.');
+      console.log('\n[Done] Restart Claude Desktop once. Automatic token-saving instructions are injected via MCP initialize.instructions.');
+      console.log('Open the live savings UI anytime by saying: "Open TRIM dashboard" (or call trim_dashboard).');
     }
     process.exit(out.ok ? 0 : 1);
   } catch (err) {
@@ -284,4 +342,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { runInstaller, detectTargets, getPlatformPaths };
+module.exports = { runInstaller, detectTargets, getPlatformPaths, AUTO_RULE_BLOCK };

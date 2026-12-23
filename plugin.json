@@ -1,10 +1,17 @@
 {
   "name": "trim-mcp",
-  "version": "2.2.0",
-  "description": "Zero-dependency MCP server & Agent Skill implementing quality-preserving token reduction with adaptive platform profiles (Claude, Antigravity, Gemini, ChatGPT/Codex), Korean PDF CMap & EUC-KR parsing, BM25/outline/range reading, folder search, lossless JSON compaction, and cross-chat checkpoints.",
+  "displayName": "TRIM Token Saver",
+  "version": "2.3.0",
+  "description": "Zero-dependency, zero-friction MCP server, interactive MCP App dashboard, and Agent Skill that automatically cuts tokens without losing quality (adaptive Claude/Antigravity/Gemini/ChatGPT profiles, Korean PDF CMap & EUC-KR parsing, BM25/outline/range reading, lossless JSON, 5-min cache tracking, and cross-chat checkpoints).",
   "author": "jihun18",
   "license": "MIT",
+  "logo": "assets/logo.svg",
   "repository": "https://github.com/jihun18/trim-mcp",
+  "suggestedPrompts": [
+    "Open the TRIM Token Saver dashboard",
+    "Save a compact checkpoint so I can continue in a fresh chat",
+    "Check my 5-minute prompt cache status and token savings"
+  ],
   "mcpServers": {
     "trim": {
       "command": "node",

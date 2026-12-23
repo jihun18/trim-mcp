@@ -1032,9 +1032,22 @@ function readCheckpointStore(storePath) {
   }
 }
 
+function atomicWriteFileSync(filePath, content) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, content, 'utf8');
+  try {
+    fs.renameSync(tmpPath, filePath);
+  } catch {
+    // Fallback for rare Windows AV lock on rename
+    fs.copyFileSync(tmpPath, filePath);
+    try { fs.unlinkSync(tmpPath); } catch {}
+  }
+}
+
 function writeCheckpointStore(storePath, store) {
-  fs.mkdirSync(path.dirname(storePath), { recursive: true });
-  fs.writeFileSync(storePath, JSON.stringify(store, null, 2), 'utf8');
+  atomicWriteFileSync(storePath, JSON.stringify(store, null, 2) + '\n');
 }
 
 function cleanList(items, maxItems = 12, maxItemChars = 220) {
@@ -1135,8 +1148,9 @@ function manageCheckpoint(params = {}) {
   // list
   const keys = Object.keys(store).sort((a, b) => String(store[b].updatedAt || '').localeCompare(String(store[a].updatedAt || '')));
   if (keys.length === 0) {
-    return { action: 'list', count: 0, text: '(No saved checkpoints)' };
+    return { action: 'list', count: 0, items: [], text: '(No saved checkpoints)' };
   }
+  const items = keys.map((k) => ({ id: k, ...store[k] }));
   const rows = keys.map((k) => {
     const c = store[k];
     return `- ${k} (${c.updatedAt || 'n/a'}): ${c.goal || '(no goal)'}`;
@@ -1144,8 +1158,162 @@ function manageCheckpoint(params = {}) {
   return {
     action: 'list',
     count: keys.length,
+    items,
     text: `[TRIM Checkpoints: ${keys.length}]\n${rows.join('\n')}`,
   };
+}
+
+/**
+ * 6. Zero-token-overhead local telemetry (stats.jsonl) & 5-min prompt cache observation
+ */
+const STATS_MAX_LINES = 2000;
+const PROMPT_CACHE_WINDOW_MS = 5 * 60 * 1000;
+
+function getStatsFilePath(customPath) {
+  if (customPath) return path.resolve(String(customPath));
+  if (process.env.TRIM_STATS_FILE) return path.resolve(process.env.TRIM_STATS_FILE);
+  return path.join(os.homedir(), '.trim-mcp', 'stats.jsonl');
+}
+
+function recordTrimStat(event = {}, customPath) {
+  try {
+    const statsPath = getStatsFilePath(customPath);
+    fs.mkdirSync(path.dirname(statsPath), { recursive: true });
+    const originalChars = Math.max(0, Number(event.originalChars) || 0);
+    const outputChars = Math.max(0, Number(event.outputChars) || 0);
+    const savedChars = Math.max(0, originalChars - outputChars);
+    const savedTokens = event.savedTokens !== undefined
+      ? Math.max(0, Number(event.savedTokens) || 0)
+      : Math.max(0, estimateTokens('a'.repeat(savedChars)) - (savedChars === 0 ? 0 : 0));
+    const exactSavedTokens = event.savedTokens !== undefined
+      ? Math.max(0, Number(event.savedTokens) || 0)
+      : Math.round(savedChars * 0.35);
+
+    const record = {
+      ts: Date.now(),
+      tool: String(event.tool || 'unknown'),
+      profile: String(event.profile || 'auto'),
+      target: String(event.target || '').slice(0, 120),
+      originalChars,
+      outputChars,
+      savedChars,
+      savedTokens: exactSavedTokens || savedTokens,
+      savedPct: Math.max(0, Math.min(100, Number(event.savedPct) || 0)),
+      cached: Boolean(event.cached),
+    };
+    fs.appendFileSync(statsPath, JSON.stringify(record) + '\n', 'utf8');
+
+    // Trim oversized log occasionally
+    const st = fs.statSync(statsPath);
+    if (st.size > 512 * 1024) {
+      const lines = fs.readFileSync(statsPath, 'utf8').trim().split('\n');
+      if (lines.length > STATS_MAX_LINES) {
+        atomicWriteFileSync(statsPath, lines.slice(-STATS_MAX_LINES).join('\n') + '\n');
+      }
+    }
+    return record;
+  } catch {
+    return null;
+  }
+}
+
+function getTrimStats(options = {}) {
+  const statsPath = getStatsFilePath(options.statsPath);
+  const now = Number(options.now) || Date.now();
+  const recentLimit = Math.max(5, Math.min(100, Number(options.recentLimit) || 20));
+  const events = [];
+
+  if (fs.existsSync(statsPath)) {
+    const raw = fs.readFileSync(statsPath, 'utf8').trim();
+    if (raw) {
+      for (const line of raw.split('\n')) {
+        try {
+          const obj = JSON.parse(line);
+          if (obj && typeof obj === 'object') events.push(obj);
+        } catch {
+          // Skip corrupted line
+        }
+      }
+    }
+  }
+
+  let totalOriginalChars = 0;
+  let totalOutputChars = 0;
+  let totalSavedChars = 0;
+  let totalSavedTokens = 0;
+  let cacheHits = 0;
+  const byTool = {};
+
+  for (const e of events) {
+    const orig = Number(e.originalChars) || 0;
+    const out = Number(e.outputChars) || 0;
+    const saved = Math.max(0, Number(e.savedChars) || (orig - out));
+    const tok = Math.max(0, Number(e.savedTokens) || 0);
+    totalOriginalChars += orig;
+    totalOutputChars += out;
+    totalSavedChars += saved;
+    totalSavedTokens += tok;
+    if (e.cached) cacheHits += 1;
+
+    const tool = e.tool || 'unknown';
+    if (!byTool[tool]) byTool[tool] = { calls: 0, savedTokens: 0, savedChars: 0, originalChars: 0 };
+    byTool[tool].calls += 1;
+    byTool[tool].savedTokens += tok;
+    byTool[tool].savedChars += saved;
+    byTool[tool].originalChars += orig;
+  }
+
+  const avgSavedPct = totalOriginalChars > 0
+    ? Math.max(0, Math.round((totalSavedChars / totalOriginalChars) * 100))
+    : 0;
+
+  const lastEvent = events.length > 0 ? events[events.length - 1] : null;
+  const elapsedMs = lastEvent && Number.isFinite(lastEvent.ts) ? Math.max(0, now - lastEvent.ts) : null;
+  const remainingCacheMs = elapsedMs !== null ? Math.max(0, PROMPT_CACHE_WINDOW_MS - elapsedMs) : null;
+  const cacheLikelyWarm = remainingCacheMs !== null && remainingCacheMs > 0;
+
+  let cacheAdvice = 'No calls recorded yet. Use trim tools normally to track savings.';
+  if (lastEvent) {
+    if (cacheLikelyWarm) {
+      const mins = Math.floor(remainingCacheMs / 60000);
+      const secs = Math.floor((remainingCacheMs % 60000) / 1000);
+      cacheAdvice = `Prompt cache likely WARM (~${mins}m ${secs}s left in 5-min window). Continuing right now reuses cached prefix cheaply.`;
+    } else {
+      cacheAdvice = 'Over 5 min since last call (prompt cache likely expired). If this chat is long, save a trim_checkpoint and resume in a fresh chat.';
+    }
+  }
+
+  const checkpoints = manageCheckpoint({ action: 'list', storePath: options.checkpointPath });
+
+  return {
+    totalCalls: events.length,
+    totalOriginalChars,
+    totalOutputChars,
+    totalSavedChars,
+    totalSavedTokens,
+    avgSavedPct,
+    cacheHits,
+    byTool,
+    promptCache: {
+      windowMs: PROMPT_CACHE_WINDOW_MS,
+      lastCallAtMs: lastEvent ? lastEvent.ts : null,
+      elapsedMs,
+      remainingMs: remainingCacheMs,
+      likelyWarm: cacheLikelyWarm,
+      advice: cacheAdvice,
+    },
+    checkpoints: checkpoints.items || [],
+    recent: events.slice(-recentLimit).reverse(),
+  };
+}
+
+function clearTrimStats(customPath) {
+  const statsPath = getStatsFilePath(customPath);
+  if (fs.existsSync(statsPath)) {
+    fs.unlinkSync(statsPath);
+    return { cleared: true };
+  }
+  return { cleared: false };
 }
 
 module.exports = {
@@ -1160,5 +1328,9 @@ module.exports = {
   evaluateBudget,
   estimateTokens,
   manageCheckpoint,
+  atomicWriteFileSync,
+  recordTrimStat,
+  getTrimStats,
+  clearTrimStats,
   clearFileCache,
 };

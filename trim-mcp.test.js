@@ -16,6 +16,9 @@ const {
   compressLogText,
   evaluateBudget,
   manageCheckpoint,
+  recordTrimStat,
+  getTrimStats,
+  clearTrimStats,
   clearFileCache,
 } = require('./trim-core');
 const { getProfile, detectProfileFromClientInfo } = require('./profiles');
@@ -378,17 +381,18 @@ test('manageCheckpoint saves, lists, loads, and deletes compact handoff state', 
   }
 });
 
-test('MCP stdio server handles all 5 tools via newline-delimited JSON-RPC and Content-Length UTF-8 framing', async () => {
+test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource, prompts, and UTF-8 framing', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-mcp-e2e-'));
   const tmpFile = path.join(tmpDir, 'sample.js');
   const cpFile = path.join(tmpDir, 'cp.json');
+  const statsFile = path.join(tmpDir, 'stats.jsonl');
   const filler = Array.from({ length: 40 }, (_, i) => `function filler${i}() { return ${i}; }\n`).join('\n');
   fs.writeFileSync(tmpFile, `${filler}\nfunction verifyKoreanToken() {\n  return '한글_검증_성공_ok';\n}\n`, 'utf8');
 
   const serverPath = path.join(__dirname, 'mcp-server.js');
   const child = spawn(process.execPath, [serverPath], {
     stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env, TRIM_CHECKPOINT_FILE: cpFile },
+    env: { ...process.env, TRIM_CHECKPOINT_FILE: cpFile, TRIM_STATS_FILE: statsFile },
   });
 
   const responses = [];
@@ -428,18 +432,28 @@ test('MCP stdio server handles all 5 tools via newline-delimited JSON-RPC and Co
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.2.0');
+    assert.equal(initRes.result.serverInfo.version, '2.3.0');
+    assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
+    assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
+    assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
 
     send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
     const listRes = await waitForId(2);
-    const toolNames = listRes.result.tools.map((t) => t.name).sort();
-    assert.deepEqual(toolNames, [
+    const modelTools = listRes.result.tools
+      .filter((t) => !(t._meta && t._meta.ui && Array.isArray(t._meta.ui.visibility) && !t._meta.ui.visibility.includes('model')))
+      .map((t) => t.name)
+      .sort();
+    assert.deepEqual(modelTools, [
       'trim_budget_check',
       'trim_checkpoint',
       'trim_compress_log',
+      'trim_dashboard',
       'trim_read_excerpt',
       'trim_search_files',
     ]);
+    const dashTool = listRes.result.tools.find((t) => t.name === 'trim_dashboard');
+    assert.equal(dashTool._meta.ui.resourceUri, 'ui://trim/dashboard.html');
+    assert.equal(dashTool._meta['com.google.antigravity/ui'].entrypoints.length, 2);
 
     send({
       jsonrpc: '2.0',
@@ -509,6 +523,22 @@ test('MCP stdio server handles all 5 tools via newline-delimited JSON-RPC and Co
     });
     const cpLoadRes = await waitForId(8);
     assert.ok(cpLoadRes.result.content[0].text.includes('새 채팅 핸드오프 검증'));
+
+    // Verify MCP App UI resource & dashboard structuredContent & live recorded stats
+    send({ jsonrpc: '2.0', id: 9, method: 'resources/read', params: { uri: 'ui://trim/dashboard.html' } });
+    const uiRes = await waitForId(9);
+    assert.equal(uiRes.result.contents[0].mimeType, 'text/html;profile=mcp-app');
+    assert.ok(uiRes.result.contents[0].text.includes('TRIM Token Saver'));
+
+    send({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'trim_dashboard', arguments: {} } });
+    const dashRes = await waitForId(10);
+    assert.ok(dashRes.result.structuredContent.totalCalls >= 3, 'dashboard should reflect recorded tool calls');
+    assert.ok(dashRes.result.structuredContent.totalSavedTokens > 0, 'dashboard should track saved tokens');
+    assert.equal(dashRes.result.structuredContent.promptCache.likelyWarm, true);
+
+    send({ jsonrpc: '2.0', id: 11, method: 'prompts/list', params: {} });
+    const promptsRes = await waitForId(11);
+    assert.ok(promptsRes.result.prompts.some((p) => p.name === 'trim-dashboard'));
   } finally {
     child.kill();
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -629,13 +659,19 @@ test('install.js safely installs, auto-detects, preserves existing configs, and 
     assert.deepEqual(parsedClaude.mcpServers.trim.args.slice(-2), ['--profile', 'claude']);
     assert.ok(fs.existsSync(`${claudeCfg}.bak`), 'backup file should be created');
 
-    // 2. Install Codex TOML
+    // 2. Install Codex TOML + verify auto-rule injected into AGENTS.md
     const resCodex = runInstaller(['--target', 'codex', '--home', fakeHome, '--appdata', fakeAppData], {});
     assert.equal(resCodex.ok, true);
     const tomlAfter = fs.readFileSync(codexCfg, 'utf8');
     assert.ok(tomlAfter.includes('model = "gpt-5"'), 'existing TOML settings must be preserved');
     assert.ok(tomlAfter.includes('[mcp_servers.trim]'));
     assert.ok(tomlAfter.includes('"--profile", "chatgpt"'));
+    const agentsMd = fs.readFileSync(path.join(codexDir, 'AGENTS.md'), 'utf8');
+    assert.ok(agentsMd.includes('<!-- trim-mcp:start -->'), 'codex AGENTS.md should receive auto-use rule block');
+
+    // Verify install receipt created
+    const receiptPath = path.join(fakeHome, '.trim-mcp', '.trim-install.json');
+    assert.ok(fs.existsSync(receiptPath), '.trim-install.json receipt should exist');
 
     // 3. Auto-detect from active env var (CLAUDECODE=1)
     const resAuto = runInstaller(['--target', 'auto', '--dry-run', '--home', fakeHome, '--appdata', fakeAppData], { CLAUDECODE: '1' });
@@ -643,7 +679,14 @@ test('install.js safely installs, auto-detects, preserves existing configs, and 
     assert.equal(resAuto.results[0].target, 'claude-code');
     assert.equal(resAuto.results[0].profile, 'claude');
 
-    // 4. Uninstall Claude Desktop cleanly
+    // 4. Uninstall Codex cleanly removes only the marked auto-rule block and keeps user notes
+    fs.writeFileSync(path.join(codexDir, 'AGENTS.md'), '# My Custom Rule\n\n' + agentsMd, 'utf8');
+    runInstaller(['--target', 'codex', '--uninstall', '--home', fakeHome, '--appdata', fakeAppData], {});
+    const cleanedAgents = fs.readFileSync(path.join(codexDir, 'AGENTS.md'), 'utf8');
+    assert.ok(cleanedAgents.includes('# My Custom Rule'), 'user custom rules must survive uninstall');
+    assert.ok(!cleanedAgents.includes('<!-- trim-mcp:start -->'), 'trim rule block must be cleanly stripped');
+
+    // 5. Uninstall Claude Desktop cleanly
     const resUn = runInstaller(['--target', 'claude-desktop', '--uninstall', '--home', fakeHome, '--appdata', fakeAppData], {});
     assert.equal(resUn.ok, true);
     const afterUn = JSON.parse(fs.readFileSync(claudeCfg, 'utf8'));
@@ -651,5 +694,31 @@ test('install.js safely installs, auto-detects, preserves existing configs, and 
     assert.ok(afterUn.mcpServers.existing, 'existing server must still remain after uninstall');
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test('local stats telemetry tracks savings and 5-minute prompt cache warm/cold transitions', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-stats-test-'));
+  const statsPath = path.join(tmpDir, 'stats.jsonl');
+  const cpPath = path.join(tmpDir, 'cp.json');
+  try {
+    const rec = recordTrimStat({ tool: 'trim_read_excerpt', profile: 'claude', target: 'spec.pdf', originalChars: 10000, outputChars: 2000, savedPct: 80, cached: true }, statsPath);
+    assert.ok(rec && rec.savedChars === 8000);
+
+    const warm = getTrimStats({ statsPath, checkpointPath: cpPath, now: rec.ts + 60_000 });
+    assert.equal(warm.totalCalls, 1);
+    assert.equal(warm.avgSavedPct, 80);
+    assert.equal(warm.cacheHits, 1);
+    assert.equal(warm.promptCache.likelyWarm, true);
+
+    const cold = getTrimStats({ statsPath, checkpointPath: cpPath, now: rec.ts + 6 * 60_000 });
+    assert.equal(cold.promptCache.likelyWarm, false);
+    assert.ok(cold.promptCache.advice.includes('Over 5 min'));
+
+    clearTrimStats(statsPath);
+    const empty = getTrimStats({ statsPath, checkpointPath: cpPath });
+    assert.equal(empty.totalCalls, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

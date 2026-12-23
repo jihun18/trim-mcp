@@ -2,7 +2,7 @@
   "mcpServers": {
     "trim": {
       "command": "node",
-      "args": ["./mcp-server.js", "--profile", "antigravity"]
+      "args": ["${PLUGIN_ROOT}/mcp-server.js", "--profile", "antigravity"]
     }
   }
 }

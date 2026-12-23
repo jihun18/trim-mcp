@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <linearGradient id="trimGrad" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#trimGrad)"/>
+  <path d="M18 20H46V27H35.5V46H28.5V27H18V20Z" fill="#FFFFFF"/>
+  <path d="M40 33L48 39L40 45V41H34V37H40V33Z" fill="#D1FAE5"/>
+</svg>
