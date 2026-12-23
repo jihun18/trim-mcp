@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.6.0');
+    assert.equal(initRes.result.serverInfo.version, '2.6.1');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -2617,6 +2617,98 @@ test('v2.6.0 per-page status model (ok/empty/ocr-needed/partial/failed), drawn-i
       assert.ok(searchZero.includes('pages=2') && searchZero.includes('pages=5'), searchZero);
     } finally {
       child.kill();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.6.1 audit round-24 regressions: /ObjStm PDF unpacking & uninspectable guard, and multi-tile split scan union area', () => {
+  const { extractDocumentText } = require('./doc-parser');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v261-test-'));
+  const makeStream = (id, ops) => {
+    const st = zlib.deflateSync(Buffer.from(ops, 'latin1'));
+    return Buffer.concat([
+      Buffer.from(`${id} 0 obj\n<< /Length ${st.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      st,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+    ]);
+  };
+  try {
+    // 1. PDF 1.5+ storing Catalog, Pages, Page 1 (cover), Page 2 (scan), and Font inside /Type /ObjStm
+    const innerObjs = [
+      [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+      [2, '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>'],
+      [3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>'],
+      [4, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im1 8 0 R >> >> /Contents 7 0 R >>'],
+      [5, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'],
+    ];
+    let header = '';
+    let body = '';
+    for (const [id, str] of innerObjs) {
+      header += `${id} ${body.length} `;
+      body += `${str}\n`;
+    }
+    const objStmRaw = Buffer.from(header + body, 'latin1');
+    const objStmComp = zlib.deflateSync(objStmRaw);
+    const objStmPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n', 'latin1'),
+      makeStream(6, 'BT /F1 12 Tf 72 720 Td (ObjStm Cover Title) Tj ET'),
+      makeStream(7, 'q 500 0 0 700 56 60 cm /Im1 Do Q'),
+      Buffer.from('8 0 obj\n<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 12 >>\nstream\n', 'latin1'),
+      Buffer.alloc(12, 0x80),
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`9 0 obj\n<< /Type /ObjStm /N ${innerObjs.length} /First ${header.length} /Length ${objStmComp.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      objStmComp,
+      Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+
+    for (const eng of ['builtin', 'auto']) {
+      const doc = extractDocumentText(objStmPdf, 'objstm-mixed.pdf', { maxChars: 0, pdfEngine: eng });
+      assert.equal(doc.pages.length, 2, `engine=${eng} must unpack /ObjStm to 2 pages`);
+      assert.equal(doc.pages[0].status, 'ok', `engine=${eng} p.1 cover must be ok`);
+      assert.equal(doc.pages[0].text, 'ObjStm Cover Title', `engine=${eng} p.1 text`);
+      assert.equal(doc.pages[1].status, 'ocr-needed', `engine=${eng} p.2 scan must be ocr-needed (not empty!)`);
+      assert.deepEqual(doc.ocrPages, [2]);
+      assert.ok(doc.warning && doc.warning.includes('pages=2'));
+    }
+
+    // 2. Unreadable /ObjStm (unsupported /LZWDecode filter) must NEVER silently classify as empty
+    const badObjStmPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n', 'latin1'),
+      Buffer.from('9 0 obj\n<< /Type /ObjStm /N 2 /First 10 /Length 12 /Filter /LZWDecode >>\nstream\nfake-lzwdata\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const badDoc = extractDocumentText(badObjStmPdf, 'bad-objstm.pdf', { maxChars: 0, pdfEngine: 'builtin' });
+    assert.equal(badDoc.truncated, true);
+    assert.notEqual(badDoc.pages[0].status, 'empty');
+    assert.ok(badDoc.warning && badDoc.warning.includes('LZWDecode'));
+
+    // 3. Split/tiled scan: two non-overlapping 20% tiles (40% combined union area) + digital header -> NOT ok!
+    //    Also p.2 has two OVERLAPPING small 80x30 logos (0.5% union area) + text -> stays ok (no double-counting!)
+    //    612 * 792 = 484,704 pt^2. Each tile 500 x 194 = 97,000 pt^2 (~20.0%). Two non-overlapping tiles = 40.0%!
+    const splitScanPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> /XObject << /TileA 8 0 R /TileB 8 0 R >> >> /Contents 6 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> /XObject << /Logo 8 0 R >> >> /Contents 7 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+      makeStream(6, 'BT /F1 11 Tf 72 750 Td (Exhibit A - Scanned Document Header) Tj ET\nq 500 0 0 194 56 500 cm /TileA Do Q\nq 500 0 0 194 56 260 cm /TileB Do Q'),
+      makeStream(7, 'q 80 0 0 30 50 740 cm /Logo Do Q\nq 80 0 0 30 50 740 cm /Logo Do Q\nBT /F1 12 Tf 72 680 Td (Standard text page with repeated header logo.) Tj ET'),
+      Buffer.from('8 0 obj\n<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 12 >>\nstream\n', 'latin1'),
+      Buffer.alloc(12, 0x80),
+      Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+
+    for (const eng of ['builtin', 'auto']) {
+      const sDoc = extractDocumentText(splitScanPdf, 'split-scan.pdf', { maxChars: 0, pdfEngine: eng });
+      assert.equal(sDoc.pages.length, 2);
+      assert.ok(
+        sDoc.pages[0].status === 'ocr-needed' || sDoc.pages[0].status === 'partial',
+        `engine=${eng} p.1 split 40% scan + digital header must not be ok (got ${sDoc.pages[0].status})`
+      );
+      assert.equal(sDoc.pages[0].text, 'Exhibit A - Scanned Document Header', 'header text must be preserved');
+      assert.equal(sDoc.pages[1].status, 'ok', `engine=${eng} p.2 overlapping small logos must remain ok`);
+      assert.deepEqual(sDoc.unverifiedPages, [1]);
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
