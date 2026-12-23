@@ -656,17 +656,13 @@ function inflatePdfStream(rawStr) {
   }
 }
 
-function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = null) {
+function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = null, xobjCtx = null) {
   const pieces = [];
-  const btRegex = /BT([\s\S]*?)ET/g;
-  let m;
   let activeFontName = null;
-
   const hasExplicitFontTable = Boolean(fontCmaps && fontCmaps.size > 0);
   const resolveActiveCmap = () => {
     if (hasExplicitFontTable) {
       if (activeFontName && fontCmaps.has(activeFontName)) {
-        // Note: value may be null when that font intentionally has NO ToUnicode CMap
         return fontCmaps.get(activeFontName);
       }
       return null;
@@ -674,7 +670,17 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
     return fallbackCmap;
   };
 
-  while ((m = btRegex.exec(content)) !== null) {
+  // Tokenize both BT...ET blocks and Form XObject `/Name Do` invocations in exact visual order
+  const topRegex = /BT([\s\S]*?)ET|\/([A-Za-z0-9_.-]+)\s+Do\b/g;
+  let m;
+  while ((m = topRegex.exec(content)) !== null) {
+    if (m[2] !== undefined) {
+      if (xobjCtx && typeof xobjCtx.invoke === 'function') {
+        const formText = xobjCtx.invoke(m[2], fontCmaps);
+        if (formText) pieces.push(formText);
+      }
+      continue;
+    }
     const block = m[1];
     // Match font switch (/F1 12 Tf), TJ arrays, (...) Tj, <hex> Tj, or T*/Td line breaks in exact order
     const opRegex = /\/([A-Za-z0-9_.-]+)\s+-?\d+(?:\.\d+)?\s+Tf\b|\[((?:[^\]\\]|\\.)*)\]\s*TJ|\(((?:[^)\\]|\\.)*)\)\s*(?:Tj|'|")|<([0-9A-Fa-f\s]+)>\s*(?:Tj|'|")|(\bT\*|\b-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?\s+T[dD]\b)/g;
@@ -748,7 +754,7 @@ function extractPdfText(buf) {
       for (const [k, v] of map.entries()) mergedMap.set(k, v);
       for (const l of lens) mergedKeyLens.add(l);
     }
-    if (decoded.includes('BT')) {
+    if (decoded.includes('BT') || /\bDo\b/.test(decoded)) {
       decodedContentStreams.push({ objId, text: decoded });
     }
   }
@@ -777,9 +783,12 @@ function extractPdfText(buf) {
     }
   }
 
-  // 3. Map Resource Font alias (/F1, /F2, ...) -> Font's info (both page-scoped & global fallback)
+  // 3. Map Resource Font aliases (/F1, ...) and XObject aliases (/Fm1 -> objId) per Page / Form XObject
   const globalFontAliasToCmap = new Map();
-  const contentObjToFontMap = new Map();
+  const globalXObjAliasToId = new Map();
+  const objFontMaps = new Map();
+  const objXObjMaps = new Map();
+
   const extractFontDictBindings = (dictStr, targetMap) => {
     const pairRe = /\/([A-Za-z0-9_.-]+)\s+(\d+)\s+\d+\s+R/g;
     let pm;
@@ -789,26 +798,35 @@ function extractPdfText(buf) {
       targetMap.set(pm[1], fontInfo);
     }
   };
-  const collectFontsFromBody = (bodyStr, targetMap) => {
-    const inlineFont = bodyStr.match(/\/Font\s*<<([\s\S]*?)>>/);
-    if (inlineFont) extractFontDictBindings(inlineFont[1], targetMap);
-    const indirectFont = bodyStr.match(/\/Font\s+(\d+)\s+\d+\s+R/);
-    if (indirectFont) {
-      const refBody = objects.get(Number(indirectFont[1]));
-      if (refBody) extractFontDictBindings(refBody, targetMap);
+  const extractXObjDictBindings = (dictStr, targetMap) => {
+    const pairRe = /\/([A-Za-z0-9_.-]+)\s+(\d+)\s+\d+\s+R/g;
+    let pm;
+    while ((pm = pairRe.exec(dictStr)) !== null) {
+      targetMap.set(pm[1], Number(pm[2]));
     }
+  };
+  const collectResourcesFromBody = (bodyStr, fontTarget, xobjTarget) => {
+    const inspectDict = (str) => {
+      const inlineFont = str.match(/\/Font\s*<<([\s\S]*?)>>/);
+      if (inlineFont) extractFontDictBindings(inlineFont[1], fontTarget);
+      const indirectFont = str.match(/\/Font\s+(\d+)\s+\d+\s+R/);
+      if (indirectFont) {
+        const refBody = objects.get(Number(indirectFont[1]));
+        if (refBody) extractFontDictBindings(refBody, fontTarget);
+      }
+      const inlineXObj = str.match(/\/XObject\s*<<([\s\S]*?)>>/);
+      if (inlineXObj) extractXObjDictBindings(inlineXObj[1], xobjTarget);
+      const indirectXObj = str.match(/\/XObject\s+(\d+)\s+\d+\s+R/);
+      if (indirectXObj) {
+        const refBody = objects.get(Number(indirectXObj[1]));
+        if (refBody) extractXObjDictBindings(refBody, xobjTarget);
+      }
+    };
+    inspectDict(bodyStr);
     const indirectRes = bodyStr.match(/\/Resources\s+(\d+)\s+\d+\s+R/);
     if (indirectRes) {
       const resBody = objects.get(Number(indirectRes[1]));
-      if (resBody) {
-        const rf = resBody.match(/\/Font\s*<<([\s\S]*?)>>/);
-        if (rf) extractFontDictBindings(rf[1], targetMap);
-        const rif = resBody.match(/\/Font\s+(\d+)\s+\d+\s+R/);
-        if (rif) {
-          const fb = objects.get(Number(rif[1]));
-          if (fb) extractFontDictBindings(fb, targetMap);
-        }
-      }
+      if (resBody) inspectDict(resBody);
     }
   };
 
@@ -849,17 +867,14 @@ function extractPdfText(buf) {
     return ids;
   };
 
-  for (const [, body] of objects.entries()) {
-    collectFontsFromBody(body, globalFontAliasToCmap);
-    if (/\/Contents\b/.test(body)) {
-      const pageMap = new Map();
-      collectFontsFromBody(body, pageMap);
-      if (pageMap.size > 0) {
-        for (const sid of resolveContentsStreamIds(body)) {
-          contentObjToFontMap.set(sid, pageMap);
-        }
-      }
-    }
+  for (const [objId, body] of objects.entries()) {
+    const fMap = new Map();
+    const xMap = new Map();
+    collectResourcesFromBody(body, fMap, xMap);
+    for (const [k, v] of fMap.entries()) globalFontAliasToCmap.set(k, v);
+    for (const [k, v] of xMap.entries()) globalXObjAliasToId.set(k, v);
+    if (fMap.size > 0) objFontMaps.set(objId, fMap);
+    if (xMap.size > 0) objXObjMaps.set(objId, xMap);
   }
 
   // Fallback for streams outside standard obj wrappers
@@ -873,12 +888,13 @@ function extractPdfText(buf) {
       if (decoded.includes('beginbfchar') || decoded.includes('beginbfrange')) {
         parseToUnicodeCMap(decoded, mergedMap, mergedKeyLens);
       }
-      if (decoded.includes('BT')) decodedContentStreams.push({ objId: -1, text: decoded });
+      if (decoded.includes('BT') || /\bDo\b/.test(decoded)) decodedContentStreams.push({ objId: -1, text: decoded });
     }
   }
 
-  // 4. Order content streams by PDF Page Tree (/Catalog -> /Pages -> /Kids)
-  //    When a Page Tree exists, ONLY include streams actually referenced by pages (skip unreferenced/orphan streams).
+  // 4. Order pages by PDF Page Tree (/Catalog -> /Pages -> /Kids)
+  //    Preserve every page's own /Contents list (do NOT deduplicate shared streams across pages)
+  //    and inherit parent /Resources when needed.
   let rootPagesId = null;
   for (const [, body] of objects.entries()) {
     if (/\/Type\s*\/Catalog\b/.test(body)) {
@@ -898,62 +914,95 @@ function extractPdfText(buf) {
     }
   }
 
-  const orderedStreamIds = [];
+  const orderedPageEntries = [];
   const visitedNodes = new Set();
   let pageNodesFound = 0;
-  const walkPageTree = (nodeId) => {
+  const walkPageTree = (nodeId, inheritedFonts, inheritedXObjs) => {
     if (!Number.isFinite(nodeId) || visitedNodes.has(nodeId)) return;
     visitedNodes.add(nodeId);
     const body = objects.get(nodeId);
     if (!body) return;
+
+    const mergedFonts = new Map(inheritedFonts);
+    const ownFonts = objFontMaps.get(nodeId);
+    if (ownFonts) for (const [k, v] of ownFonts.entries()) mergedFonts.set(k, v);
+
+    const mergedXObjs = new Map(inheritedXObjs);
+    const ownXObjs = objXObjMaps.get(nodeId);
+    if (ownXObjs) for (const [k, v] of ownXObjs.entries()) mergedXObjs.set(k, v);
+
     const kidsMatch = body.match(/\/Kids\s*\[([\s\S]*?)\]/);
     if (kidsMatch && /\/Type\s*\/Pages\b/.test(body)) {
       for (const km of kidsMatch[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
-        walkPageTree(Number(km[1]));
+        walkPageTree(Number(km[1]), mergedFonts, mergedXObjs);
       }
       return;
     }
     if (/\/Type\s*\/Page\b/.test(body) || /\/Contents\b/.test(body)) {
       pageNodesFound += 1;
-      for (const sid of resolveContentsStreamIds(body)) {
-        orderedStreamIds.push(sid);
-      }
+      const streamIds = resolveContentsStreamIds(body);
+      orderedPageEntries.push({
+        streamIds,
+        fonts: mergedFonts.size > 0 ? mergedFonts : globalFontAliasToCmap,
+        xobjs: mergedXObjs.size > 0 ? mergedXObjs : globalXObjAliasToId,
+      });
     }
   };
-  if (rootPagesId !== null) walkPageTree(rootPagesId);
-
-  const orderedStreams = [];
-  if (pageNodesFound > 0) {
-    // Valid Page Tree exists: strictly emit ONLY referenced page streams in exact Page Tree order
-    const seenStreams = new Set();
-    for (const sid of orderedStreamIds) {
-      if (seenStreams.has(sid)) continue;
-      const s = streamByObjId.get(sid);
-      if (s) {
-        orderedStreams.push(s);
-        seenStreams.add(sid);
-      }
-    }
-  } else {
-    // Synthetic minimal PDF without /Pages tree: include all decoded content streams
-    for (const s of decodedContentStreams) {
-      orderedStreams.push(s);
-    }
-  }
+  if (rootPagesId !== null) walkPageTree(rootPagesId, new Map(), new Map());
 
   const fallbackCmap = mergedMap.size > 0
     ? { map: mergedMap, keyLens: [...mergedKeyLens].sort((a, b) => b - a), encodingDiffs: null }
     : null;
 
+  // Build recursive Form XObject invoker for `/Name Do` operators
+  const makeXObjContext = (xobjMap, activeStack = new Set()) => ({
+    invoke(name, callerFonts) {
+      if (activeStack.size >= 8) return '';
+      const targetId = xobjMap && xobjMap.has(name) ? xobjMap.get(name) : null;
+      if (targetId === null || activeStack.has(targetId)) return '';
+      const targetStream = streamByObjId.get(targetId);
+      if (!targetStream) return '';
+      const targetBody = objects.get(targetId) || '';
+      if (/\/Subtype\s*\/Image\b/.test(targetBody)) return '';
+
+      const nextStack = new Set(activeStack);
+      nextStack.add(targetId);
+      const formFonts = new Map(callerFonts || globalFontAliasToCmap);
+      const ownFormFonts = objFontMaps.get(targetId);
+      if (ownFormFonts) for (const [k, v] of ownFormFonts.entries()) formFonts.set(k, v);
+
+      const formXObjs = new Map(xobjMap || globalXObjAliasToId);
+      const ownFormXObjs = objXObjMaps.get(targetId);
+      if (ownFormXObjs) for (const [k, v] of ownFormXObjs.entries()) formXObjs.set(k, v);
+
+      return extractTextFromPdfContent(targetStream.text, formFonts, fallbackCmap, makeXObjContext(formXObjs, nextStack));
+    },
+  });
+
   const chunks = [];
-  for (const s of orderedStreams) {
-    const scopedFonts = contentObjToFontMap.get(s.objId) || globalFontAliasToCmap;
-    const txt = extractTextFromPdfContent(s.text, scopedFonts, fallbackCmap);
-    if (txt) chunks.push(txt);
-  }
-  if (chunks.length === 0 && latin.includes('BT')) {
-    const direct = extractTextFromPdfContent(latin, globalFontAliasToCmap, fallbackCmap);
-    if (direct) chunks.push(direct);
+  if (pageNodesFound > 0) {
+    // Valid Page Tree exists: strictly emit each page's referenced streams (+ invoked Form XObjects) in exact Page Tree order.
+    // Do NOT fall back to scanning unreferenced streams if pages are intentionally empty.
+    for (const page of orderedPageEntries) {
+      const pageParts = [];
+      for (const sid of page.streamIds) {
+        const s = streamByObjId.get(sid);
+        if (!s) continue;
+        const txt = extractTextFromPdfContent(s.text, page.fonts, fallbackCmap, makeXObjContext(page.xobjs));
+        if (txt) pageParts.push(txt);
+      }
+      if (pageParts.length > 0) chunks.push(pageParts.join('\n'));
+    }
+  } else {
+    // Synthetic minimal PDF without /Pages tree: process decoded content streams (and raw fallback if none)
+    for (const s of decodedContentStreams) {
+      const txt = extractTextFromPdfContent(s.text, globalFontAliasToCmap, fallbackCmap, makeXObjContext(globalXObjAliasToId));
+      if (txt) chunks.push(txt);
+    }
+    if (chunks.length === 0 && latin.includes('BT')) {
+      const direct = extractTextFromPdfContent(latin, globalFontAliasToCmap, fallbackCmap, makeXObjContext(globalXObjAliasToId));
+      if (direct) chunks.push(direct);
+    }
   }
   return chunks.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }

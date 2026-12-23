@@ -490,20 +490,21 @@ function validateTomlStructure(text) {
   const inlineTables = new Set();
   const arrayTableCounts = new Map();
   let currentPath = [];
-  // Stack of active enclosing [[array_of_tables]] scopes: { rawSegments, scopedSegments }
-  const activeArrayStack = [];
 
-  const isStrictPrefix = (prefix, target) =>
-    prefix.length < target.length && prefix.every((seg, idx) => target[idx] === seg);
-
-  const applyActiveArrayScopes = (rawSegments) => {
-    // Keep only stack entries that are strict prefixes of rawSegments
-    while (activeArrayStack.length > 0 && !isStrictPrefix(activeArrayStack[activeArrayStack.length - 1].rawSegments, rawSegments)) {
-      activeArrayStack.pop();
+  // Resolve any raw header path against the MOST RECENT element index of every enclosing [[array_of_tables]]
+  // even when unrelated tables appeared in between (exact TOML 1.0 rule).
+  const resolveWithLatestArrayIndices = (rawSegments) => {
+    const scoped = [];
+    for (let k = 0; k < rawSegments.length; k++) {
+      scoped.push(rawSegments[k]);
+      if (k < rawSegments.length - 1) {
+        const prefixKey = JSON.stringify(scoped);
+        if (arrayTableCounts.has(prefixKey)) {
+          scoped.push(`#${arrayTableCounts.get(prefixKey) - 1}`);
+        }
+      }
     }
-    if (activeArrayStack.length === 0) return rawSegments;
-    const top = activeArrayStack[activeArrayStack.length - 1];
-    return [...top.scopedSegments, ...rawSegments.slice(top.rawSegments.length)];
+    return scoped;
   };
 
   for (let i = 0; i < lines.length; i++) {
@@ -517,7 +518,7 @@ function validateTomlStructure(text) {
           if (!hdr) {
             return { ok: false, error: `Invalid TOML table header at line ${i + 1}: ${trimmed}` };
           }
-          const parentScoped = applyActiveArrayScopes(hdr.segments);
+          const parentScoped = resolveWithLatestArrayIndices(hdr.segments);
           if (hdr.isArrayTable) {
             const scopedArrayKey = JSON.stringify(parentScoped);
             if (definedTables.has(scopedArrayKey) || inlineTables.has(scopedArrayKey)) {
@@ -525,9 +526,7 @@ function validateTomlStructure(text) {
             }
             const itemIdx = arrayTableCounts.get(scopedArrayKey) || 0;
             arrayTableCounts.set(scopedArrayKey, itemIdx + 1);
-            const scopedItem = [...parentScoped, `#${itemIdx}`];
-            activeArrayStack.push({ rawSegments: hdr.segments, scopedSegments: scopedItem });
-            currentPath = scopedItem;
+            currentPath = [...parentScoped, `#${itemIdx}`];
           } else {
             const keyStr = JSON.stringify(parentScoped);
             if (definedTables.has(keyStr) || dottedImplicitTables.has(keyStr) || definedKeys.has(keyStr)) {

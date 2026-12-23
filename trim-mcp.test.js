@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.4.4');
+    assert.equal(initRes.result.serverInfo.version, '2.4.5');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -1307,6 +1307,95 @@ test('v2.4.4 audit round-5 regressions: indirect PDF /Contents array & orphan st
     assert.equal(res.ok, true);
     const outToml = fs.readFileSync(cfgPath, 'utf8');
     assert.ok(outToml.includes('owner = "team-a"') && outToml.includes('owner = "team-b"'));
+    assert.ok(outToml.includes('[mcp_servers.trim]'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.4.5 audit round-6 regressions: PDF Form XObject Do, empty page + orphan stream, shared /Contents across 2 pages, interleaved TOML array subtables', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-r6-test-'));
+  try {
+    // 1. PDF with Form XObject invoked via /Fm1 Do (and uninvoked /FmUnused)
+    const pageStream = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (Page Heading) Tj ET\nq /Fm1 Do Q', 'latin1'));
+    const formStream = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (Text In Form) Tj ET', 'latin1'));
+    const unusedForm = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (Unused Form Text) Tj ET', 'latin1'));
+    const xobjPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n', 'latin1'),
+      Buffer.from('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Fm1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Length ${pageStream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), pageStream, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`5 0 obj\n<< /Type /XObject /Subtype /Form /Length ${formStream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), formStream, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`6 0 obj\n<< /Type /XObject /Subtype /Form /Length ${unusedForm.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), unusedForm, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const xobjPath = path.join(tmpDir, 'form-xobj.pdf');
+    fs.writeFileSync(xobjPath, xobjPdf);
+    const xobjRes = readFileExcerpt(xobjPath, '', 1200);
+    assert.ok(xobjRes.text.includes('Page Heading'), 'must include page heading');
+    assert.ok(xobjRes.text.includes('Text In Form'), 'must include invoked Form XObject text');
+    assert.ok(xobjRes.text.indexOf('Page Heading') < xobjRes.text.indexOf('Text In Form'));
+    assert.ok(!xobjRes.text.includes('Unused Form Text'), 'uninvoked Form XObject must stay excluded');
+
+    // 2. Empty PDF page + unreferenced orphan stream -> must return empty string (no Unused Stream leak)
+    const emptyPageStream = zlib.deflateSync(Buffer.from('q Q', 'latin1'));
+    const orphanText = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (Unused Stream) Tj ET', 'latin1'));
+    const emptyPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n', 'latin1'),
+      Buffer.from('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Length ${emptyPageStream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), emptyPageStream, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`5 0 obj\n<< /Length ${orphanText.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), orphanText, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const emptyPath = path.join(tmpDir, 'empty-page.pdf');
+    fs.writeFileSync(emptyPath, emptyPdf);
+    const emptyRes = readFileExcerpt(emptyPath, '', 1200);
+    assert.equal(emptyRes.text, '', 'empty page must not fall back to unreferenced orphan streams');
+
+    // 3. Two pages sharing the SAME /Contents stream -> Shared Notice must appear TWICE
+    const sharedStream = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (Shared Notice) Tj ET', 'latin1'));
+    const sharedPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n', 'latin1'),
+      Buffer.from('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('4 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`5 0 obj\n<< /Length ${sharedStream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), sharedStream, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const sharedPath = path.join(tmpDir, 'shared-contents.pdf');
+    fs.writeFileSync(sharedPath, sharedPdf);
+    const sharedRes = readFileExcerpt(sharedPath, '', 1200);
+    const count = (sharedRes.text.match(/Shared Notice/g) || []).length;
+    assert.equal(count, 2, `Shared Notice must appear twice (once per page), got ${count}`);
+
+    // 4. TOML array table -> unrelated table -> array item subtable (valid TOML 1.0)
+    const fakeHome = path.join(tmpDir, 'interleaved-toml-home');
+    const codexDir = path.join(fakeHome, '.codex');
+    fs.mkdirSync(codexDir, { recursive: true });
+    const cfgPath = path.join(codexDir, 'config.toml');
+    const interleavedToml = [
+      '[[items]]',
+      'name = "first"',
+      '[other_one]',
+      'x = 1',
+      '[items.sub]',
+      'val = "a"',
+      '',
+      '[[items]]',
+      'name = "second"',
+      '[other_two]',
+      'y = 2',
+      '[items.sub]',
+      'val = "b"',
+      '',
+    ].join('\n');
+    fs.writeFileSync(cfgPath, interleavedToml, 'utf8');
+
+    const res = runInstaller(['--target', 'codex', '--home', fakeHome], {});
+    assert.equal(res.ok, true);
+    const outToml = fs.readFileSync(cfgPath, 'utf8');
+    assert.ok(outToml.includes('val = "a"') && outToml.includes('val = "b"'));
     assert.ok(outToml.includes('[mcp_servers.trim]'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
