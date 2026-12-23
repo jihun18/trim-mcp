@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.5.0');
+    assert.equal(initRes.result.serverInfo.version, '2.5.1');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -2372,6 +2372,105 @@ test('v2.5.0 separated PDF engine, ordered /Filter chains (ASCII85+Flate, ASCIIH
       assert.ok(outText.includes('1 PARTIAL DOC(S)'), 'MCP search header must note partial docs');
       assert.ok(outText.includes('lzw-doc.pdf'), 'MCP search output must list partially extracted filename');
       assert.ok(outText.includes('pdf-unsupported-filter:LZWDecode'), 'MCP search output must include reason');
+    } finally {
+      child.kill();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.5.1 audit round-23 regressions: mixed text+scan PDF flags OCR-needed page 2 in both read and search (builtin & auto/pdftotext)', async () => {
+  const { extractDocumentText } = require('./doc-parser');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v251-test-'));
+  try {
+    // 2-page PDF: Page 1 = text cover ("Cover Summary"), Page 2 = scanned image appendix (0 text + /Subtype /Image XObject)
+    const st1 = zlib.deflateSync(Buffer.from('BT /F1 12 Tf 72 720 Td (Cover Summary) Tj ET', 'latin1'));
+    const st2 = zlib.deflateSync(Buffer.from('q 500 0 0 700 50 50 cm /Im1 Do Q', 'latin1'));
+    const mixedPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im1 8 0 R >> >> /Contents 7 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+      Buffer.from(`6 0 obj\n<< /Length ${st1.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), st1, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`7 0 obj\n<< /Length ${st2.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), st2, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from('8 0 obj\n<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 12 >>\nstream\n', 'latin1'),
+      Buffer.alloc(12, 0x80),
+      Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+
+    const pdfDir = path.join(tmpDir, 'mixed-docs');
+    fs.mkdirSync(pdfDir);
+    const mixedPath = path.join(pdfDir, 'mixed-report.pdf');
+    fs.writeFileSync(mixedPath, mixedPdf);
+
+    // 1. Direct extraction: both builtin & auto detect page 2 as OCR-needed while keeping page 1 text
+    for (const eng of ['builtin', 'auto']) {
+      const r = extractDocumentText(mixedPdf, 'mixed-report.pdf', { maxChars: 0, pdfEngine: eng });
+      assert.equal(r.text, 'Cover Summary', `engine=${eng} should extract page 1 cover`);
+      assert.equal(r.ocrNeeded, true, `engine=${eng} must flag ocrNeeded=true`);
+      assert.deepEqual(r.ocrPages, [2], `engine=${eng} must identify page 2 as needing OCR`);
+      assert.ok(r.warning && r.warning.includes('pdf-no-text-layer-ocr-needed:pages=2'), `engine=${eng} warning=${r.warning}`);
+    }
+
+    // 2. readFileExcerpt and searchFiles both surface page 2 OCR warning even on 0-match search
+    const readRes = readFileExcerpt(mixedPath, '', 1200);
+    assert.equal(readRes.ocrNeeded, true);
+    assert.deepEqual(readRes.ocrPages, [2]);
+    assert.ok(readRes.warning && readRes.warning.includes('pages=2'));
+
+    const searchRes = searchFiles(pdfDir, 'scanned_appendix_term');
+    assert.equal(searchRes.matchedFiles, 0);
+    assert.equal(searchRes.hasDocumentWarnings, true);
+    assert.equal(searchRes.partialFiles.length, 1);
+    assert.equal(searchRes.partialFiles[0].rel, 'mixed-report.pdf');
+    assert.ok(searchRes.partialFiles[0].warning.includes('pages=2'));
+    assert.ok(searchRes.text.includes('mixed-report.pdf'));
+    assert.ok(searchRes.text.includes('pages=2'));
+
+    // 3. Live MCP trim_read_excerpt + trim_search_files both report the OCR-needed page
+    const cpFile = path.join(tmpDir, 'cp.json');
+    const statsFile = path.join(tmpDir, 'stats.jsonl');
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: cpFile, TRIM_STATS_FILE: statsFile },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (msg) => child.stdin.write(`${JSON.stringify(msg)}\n`);
+    const waitForId = (id) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const t = setInterval(() => {
+          const found = responses.find((r) => r.id === id);
+          if (found) { clearInterval(t); resolve(found); }
+          else if (Date.now() - start > 5000) { clearInterval(t); reject(new Error(`Timeout id=${id}`)); }
+        }, 20);
+      });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } } });
+      await waitForId(1);
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: mixedPath, mode: 'range', startLine: 1, endLine: 1 } } });
+      const mcpRead = await waitForId(2);
+      const readText = mcpRead.result.content[0].text;
+      assert.ok(readText.includes('Cover Summary'));
+      assert.ok(readText.includes('OCR NEEDED') && readText.includes('pages=2'), `MCP read must warn OCR needed on page 2: ${readText}`);
+
+      send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trim_search_files', arguments: { dir: pdfDir, query: 'scanned_appendix_term' } } });
+      const mcpSearch = await waitForId(3);
+      const searchText = mcpSearch.result.content[0].text;
+      assert.ok(searchText.includes('1 PARTIAL DOC(S)'), `MCP search header must note partial doc: ${searchText}`);
+      assert.ok(searchText.includes('mixed-report.pdf') && searchText.includes('pages=2'), `MCP search body must show page 2 OCR warning: ${searchText}`);
     } finally {
       child.kill();
     }

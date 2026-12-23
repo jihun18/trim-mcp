@@ -1832,7 +1832,7 @@ function extractPdfText(buf, state = null) {
   const allDecodedStreams = new Map();
   const decodedContentStreams = [];
   let totalInflated = 0;
-  let hasImageStreams = false;
+  const imageObjIds = new Set();
   let hasObjStm = false;
   const hasEncrypt = /\/Encrypt\b/.test(latin);
 
@@ -1842,7 +1842,7 @@ function extractPdfText(buf, state = null) {
     const dictPart = body.slice(0, sm.index);
     // Skip embedded raster Image and XRef streams before decoding so large images never trigger false warnings
     if (/\/Subtype\s*\/Image\b/.test(dictPart)) {
-      hasImageStreams = true;
+      imageObjIds.add(objId);
       continue;
     }
     if (/\/Type\s*\/XRef\b/.test(dictPart)) continue;
@@ -2116,6 +2116,7 @@ function extractPdfText(buf, state = null) {
         streamIds,
         fonts: mergedFonts.size > 0 ? mergedFonts : globalFontAliasToCmap,
         xobjs: mergedXObjs.size > 0 ? mergedXObjs : globalXObjAliasToId,
+        ownXObjs: ownXObjs || null,
       });
     }
   };
@@ -2153,11 +2154,58 @@ function extractPdfText(buf, state = null) {
     },
   });
 
+  const hasImageInContent = (contentStr, xobjMap, seenForms = new Set()) => {
+    if (!contentStr) return false;
+    const cleaned = stripPdfComments(contentStr);
+    if (/\bBI\b[\s\S]*?\bID\b[\s\S]*?\bEI\b/.test(cleaned)) return true;
+    const tokens = tokenizePdfContent(cleaned);
+    let prevName = null;
+    for (const tok of tokens) {
+      if (tok.type === 'name') {
+        prevName = tok.value;
+      } else if (tok.type === 'word' && tok.value === 'Do' && prevName !== null) {
+        const targetId = xobjMap && xobjMap.has(prevName) ? xobjMap.get(prevName) : null;
+        if (targetId !== null) {
+          if (imageObjIds.has(targetId)) return true;
+          if (!seenForms.has(targetId) && seenForms.size < 16) {
+            const nextSeen = new Set(seenForms);
+            nextSeen.add(targetId);
+            const formStream = streamByObjId.get(targetId);
+            if (formStream && formStream.text) {
+              const formXObjs = new Map(xobjMap);
+              const own = objXObjMaps.get(targetId);
+              if (own) for (const [k, v] of own.entries()) formXObjs.set(k, v);
+              if (hasImageInContent(formStream.text, formXObjs, nextSeen)) return true;
+            }
+          }
+        } else if (imageObjIds.size > 0) {
+          return true;
+        }
+        prevName = null;
+      } else {
+        prevName = null;
+      }
+    }
+    return false;
+  };
+
+  const pageHasImage = (page, combinedContent) => {
+    if (combinedContent && hasImageInContent(combinedContent, page.xobjs)) return true;
+    if (page.ownXObjs) {
+      for (const targetId of page.ownXObjs.values()) {
+        if (imageObjIds.has(targetId)) return true;
+      }
+    }
+    return false;
+  };
+
   const chunks = [];
+  const ocrPages = [];
   if (pageNodesFound > 0) {
     // Valid Page Tree exists: concatenate each page's /Contents streams into ONE continuous operator stream
     // so BT...ET pairs spanning multiple streams work identically to standard PDF viewers.
-    for (const page of orderedPageEntries) {
+    for (let pageIdx = 0; pageIdx < orderedPageEntries.length; pageIdx++) {
+      const page = orderedPageEntries[pageIdx];
       const rawParts = [];
       let pageBytes = 0;
       for (const sid of page.streamIds) {
@@ -2170,10 +2218,17 @@ function extractPdfText(buf, state = null) {
         rawParts.push(s.text);
         pageBytes += s.text.length;
       }
-      if (rawParts.length === 0) continue;
+      if (rawParts.length === 0) {
+        if (pageHasImage(page, '')) ocrPages.push(pageIdx + 1);
+        continue;
+      }
       const combinedPageStream = rawParts.join('\n');
       const txt = extractTextFromPdfContent(combinedPageStream, page.fonts, fallbackCmap, makeXObjContext(page.xobjs));
-      if (txt) chunks.push(txt);
+      if (txt) {
+        chunks.push(txt);
+      } else if (pageHasImage(page, combinedPageStream)) {
+        ocrPages.push(pageIdx + 1);
+      }
     }
   } else {
     // Synthetic minimal PDF without /Pages tree: process decoded content streams (and raw fallback if none)
@@ -2185,6 +2240,9 @@ function extractPdfText(buf, state = null) {
       const direct = extractTextFromPdfContent(latin, globalFontAliasToCmap, fallbackCmap, makeXObjContext(globalXObjAliasToId));
       if (direct) chunks.push(direct);
     }
+    if (chunks.length === 0 && imageObjIds.size > 0) {
+      ocrPages.push(1);
+    }
   }
   const outText = chunks.join('\n').replace(/\n{3,}/g, '\n\n').trim();
   if (state) {
@@ -2194,15 +2252,197 @@ function extractPdfText(buf, state = null) {
         markTruncated('pdf-encrypted');
       } else if (hasObjStm && pageNodesFound === 0) {
         markTruncated('pdf-compressed-objstm');
-      } else if (hasImageStreams) {
-        if (Array.isArray(state.warnings) && !state.warnings.includes('pdf-no-text-layer-ocr-needed')) {
-          state.warnings.push('pdf-no-text-layer-ocr-needed');
-        }
-        state.ocrNeeded = true;
       }
+    }
+    if (ocrPages.length > 0) {
+      const pageList = ocrPages.length <= 10
+        ? ocrPages.join(',')
+        : `${ocrPages.slice(0, 10).join(',')},+${ocrPages.length - 10}`;
+      const warn = `pdf-no-text-layer-ocr-needed:pages=${pageList}`;
+      if (Array.isArray(state.warnings) && !state.warnings.includes(warn)) {
+        state.warnings.push(warn);
+      }
+      state.ocrNeeded = true;
+      state.ocrPages = ocrPages;
     }
   }
   return outText;
+}
+
+/**
+ * Lightweight per-page image inspector used when Poppler `pdftotext` returns empty text on one or more pages,
+ * distinguishing genuinely blank pages from scanned image pages needing OCR.
+ */
+function detectPdfEmptyPagesWithImages(buf, emptyPageIndices) {
+  if (!emptyPageIndices || emptyPageIndices.length === 0) return [];
+  const latin = buf.toString('latin1');
+  const objects = parsePdfObjects(latin);
+  const imageObjIds = new Set();
+  for (const [objId, body] of objects.entries()) {
+    const sm = body.match(/stream\r?\n/);
+    const dictPart = sm ? body.slice(0, sm.index) : body;
+    if (/\/Subtype\s*\/Image\b/.test(dictPart)) imageObjIds.add(objId);
+  }
+
+  const objXObjMaps = new Map();
+  const extractXObjBindings = (dictStr, target) => {
+    const pairRe = /\/([^\s/<>\[\]()%{}]+)\s+(\d+)\s+\d+\s+R/g;
+    let pm;
+    while ((pm = pairRe.exec(dictStr)) !== null) {
+      target.set(decodePdfName(pm[1]), Number(pm[2]));
+    }
+  };
+  for (const [objId, body] of objects.entries()) {
+    const xMap = new Map();
+    const inspect = (str) => {
+      const inlineX = str.match(/\/XObject\s*<<([\s\S]*?)>>/);
+      if (inlineX) extractXObjBindings(inlineX[1], xMap);
+      const refX = str.match(/\/XObject\s+(\d+)\s+\d+\s+R/);
+      if (refX) {
+        const rb = objects.get(Number(refX[1]));
+        if (rb) extractXObjBindings(rb, xMap);
+      }
+    };
+    inspect(body);
+    const refRes = body.match(/\/Resources\s+(\d+)\s+\d+\s+R/);
+    if (refRes) {
+      const rb = objects.get(Number(refRes[1]));
+      if (rb) inspect(rb);
+    }
+    if (xMap.size > 0) objXObjMaps.set(objId, xMap);
+  }
+
+  let rootPagesId = null;
+  for (const [, body] of objects.entries()) {
+    if (/\/Type\s*\/Catalog\b/.test(body)) {
+      const pm = body.match(/\/Pages\s+(\d+)\s+\d+\s+R/);
+      if (pm) { rootPagesId = Number(pm[1]); break; }
+    }
+  }
+  if (rootPagesId === null) {
+    for (const [objId, body] of objects.entries()) {
+      if (/\/Type\s*\/Pages\b/.test(body) && !/\/Parent\b/.test(body)) { rootPagesId = objId; break; }
+    }
+  }
+
+  const pages = [];
+  const visited = new Set();
+  const walk = (nodeId, inheritedX) => {
+    if (!Number.isFinite(nodeId) || visited.has(nodeId)) return;
+    visited.add(nodeId);
+    const body = objects.get(nodeId);
+    if (!body) return;
+    const mergedX = new Map(inheritedX);
+    const ownX = objXObjMaps.get(nodeId);
+    if (ownX) for (const [k, v] of ownX.entries()) mergedX.set(k, v);
+    const kidsM = body.match(/\/Kids\s*\[([\s\S]*?)\]/);
+    if (kidsM && /\/Type\s*\/Pages\b/.test(body)) {
+      for (const km of kidsM[1].matchAll(/(\d+)\s+\d+\s+R/g)) walk(Number(km[1]), mergedX);
+      return;
+    }
+    if (/\/Type\s*\/Page\b/.test(body) || /\/Contents\b/.test(body)) {
+      pages.push({ body, mergedX, ownX: ownX || null });
+    }
+  };
+  if (rootPagesId !== null) walk(rootPagesId, new Map());
+
+  // Fallback when /ObjStm hid the Page Tree but the PDF clearly embeds images
+  if (pages.length === 0) {
+    if (imageObjIds.size > 0 || /\/Subtype\s*\/Image\b/.test(latin)) {
+      return emptyPageIndices.map((idx) => idx + 1);
+    }
+    return [];
+  }
+
+  const decodeObjStream = (objId) => {
+    const body = objects.get(objId);
+    if (!body) return '';
+    const sm = body.match(/stream\r?\n([\s\S]*?)\r?\nendstream/);
+    if (!sm) return '';
+    const dictPart = body.slice(0, sm.index);
+    if (/\/Subtype\s*\/Image\b/.test(dictPart)) return '';
+    const filters = parsePdfStreamFilters(dictPart, objects);
+    return filters.length > 0 ? decodePdfStreamWithFilters(sm[1], filters, null, MAX_INFLATE_BYTES) : sm[1];
+  };
+
+  const resolvePageStreamIds = (bodyStr) => {
+    const out = [];
+    const active = new Set();
+    const expand = (refId, depth = 0) => {
+      if (!Number.isFinite(refId) || depth > 16 || active.has(refId)) return;
+      const rb = objects.get(refId);
+      if (!rb) return;
+      if (/stream\r?\n/.test(rb)) { out.push(refId); return; }
+      const am = rb.match(/^\s*\[([\s\S]*?)\]\s*$/);
+      if (am) {
+        active.add(refId);
+        for (const rm of am[1].matchAll(/(\d+)\s+\d+\s+R/g)) expand(Number(rm[1]), depth + 1);
+        active.delete(refId);
+      }
+    };
+    const arr = bodyStr.match(/\/Contents\s*\[([^\]]+)\]/);
+    if (arr) {
+      for (const rm of arr[1].matchAll(/(\d+)\s+\d+\s+R/g)) expand(Number(rm[1]), 0);
+      return out;
+    }
+    const single = bodyStr.match(/\/Contents\s+(\d+)\s+\d+\s+R/);
+    if (single) expand(Number(single[1]), 0);
+    return out;
+  };
+
+  const contentDrawsImage = (contentStr, xobjMap, seenForms = new Set()) => {
+    if (!contentStr) return false;
+    const cleaned = stripPdfComments(contentStr);
+    if (/\bBI\b[\s\S]*?\bID\b[\s\S]*?\bEI\b/.test(cleaned)) return true;
+    const tokens = tokenizePdfContent(cleaned);
+    let prevName = null;
+    for (const tok of tokens) {
+      if (tok.type === 'name') {
+        prevName = tok.value;
+      } else if (tok.type === 'word' && tok.value === 'Do' && prevName !== null) {
+        const targetId = xobjMap && xobjMap.has(prevName) ? xobjMap.get(prevName) : null;
+        if (targetId !== null) {
+          if (imageObjIds.has(targetId)) return true;
+          if (!seenForms.has(targetId) && seenForms.size < 16) {
+            const nextSeen = new Set(seenForms);
+            nextSeen.add(targetId);
+            const formText = decodeObjStream(targetId);
+            if (formText) {
+              const formX = new Map(xobjMap);
+              const own = objXObjMaps.get(targetId);
+              if (own) for (const [k, v] of own.entries()) formX.set(k, v);
+              if (contentDrawsImage(formText, formX, nextSeen)) return true;
+            }
+          }
+        } else if (imageObjIds.size > 0) {
+          return true;
+        }
+        prevName = null;
+      } else {
+        prevName = null;
+      }
+    }
+    return false;
+  };
+
+  const ocrPages = [];
+  for (const idx of emptyPageIndices) {
+    const page = pages[idx];
+    if (!page) continue;
+    let hasImg = false;
+    if (page.ownX) {
+      for (const tid of page.ownX.values()) {
+        if (imageObjIds.has(tid)) { hasImg = true; break; }
+      }
+    }
+    if (!hasImg) {
+      const sids = resolvePageStreamIds(page.body);
+      const combined = sids.map((id) => decodeObjStream(id)).filter(Boolean).join('\n');
+      if (contentDrawsImage(combined, page.mergedX)) hasImg = true;
+    }
+    if (hasImg) ocrPages.push(idx + 1);
+  }
+  return ocrPages;
 }
 
 function isPdftotextAvailable(customBin = null) {
@@ -2216,6 +2456,7 @@ function isPdftotextAvailable(customBin = null) {
 
 /**
  * Precision PDF extraction via Poppler `pdftotext` when installed (zero npm deps).
+ * Keeps form-feed (\f) page boundaries internally to detect per-page OCR-needed scans, then strips \f cleanly.
  * Returns extracted text string, or `null` to signal fallback to the builtin JS parser.
  */
 function extractPdfWithPdftotext(buf, state = null) {
@@ -2229,7 +2470,7 @@ function extractPdfWithPdftotext(buf, state = null) {
   const maxBuf = (state && Number.isFinite(state.maxPageBytes) && state.maxPageBytes > 0)
     ? state.maxPageBytes
     : MAX_TOTAL_ZIP_BYTES;
-  const res = spawnSync(bin, ['-enc', 'UTF-8', '-nopgbrk', '-', '-'], {
+  const res = spawnSync(bin, ['-enc', 'UTF-8', '-', '-'], {
     input: buf,
     maxBuffer: maxBuf,
     timeout: 15000,
@@ -2245,7 +2486,7 @@ function extractPdfWithPdftotext(buf, state = null) {
           state.warnings.push('pdf-pdftotext-buffer-limit');
         }
       }
-      return res.stdout ? res.stdout.toString('utf8') : '';
+      return res.stdout ? res.stdout.toString('utf8').replace(/\f/g, '\n') : '';
     }
     return null;
   }
@@ -2265,9 +2506,12 @@ function extractPdfWithPdftotext(buf, state = null) {
     return null;
   }
 
-  const outText = res.stdout
-    ? res.stdout.toString('utf8').replace(/\r\n/g, '\n').replace(/[ \t]+\n/g, '\n').trim()
-    : '';
+  const rawStdout = res.stdout ? res.stdout.toString('utf8').replace(/\r\n/g, '\n') : '';
+  const rawPages = rawStdout.split('\f');
+  const pageTexts = rawStdout.includes('\f') ? rawPages.slice(0, -1) : rawPages;
+  const cleanedPages = pageTexts.map((p) => p.replace(/[ \t]+\n/g, '\n').trim());
+  const outText = cleanedPages.filter(Boolean).join('\n').trim();
+
   // Synthetic minimal PDFs without MediaBox may cause Poppler to emit empty output + Syntax Error -> fall back to builtin
   if (!outText && /Syntax Error|Missing or invalid MediaBox/i.test(stderrStr)) {
     return null;
@@ -2275,13 +2519,22 @@ function extractPdfWithPdftotext(buf, state = null) {
 
   if (state) {
     state.engine = 'pdftotext';
-    if (!outText) {
-      const latinHead = buf.toString('latin1');
-      if (/\/Subtype\s*\/Image\b/.test(latinHead)) {
-        if (Array.isArray(state.warnings) && !state.warnings.includes('pdf-no-text-layer-ocr-needed')) {
-          state.warnings.push('pdf-no-text-layer-ocr-needed');
+    const emptyPageIndices = [];
+    for (let i = 0; i < cleanedPages.length; i++) {
+      if (!cleanedPages[i]) emptyPageIndices.push(i);
+    }
+    if (emptyPageIndices.length > 0) {
+      const ocrPages = detectPdfEmptyPagesWithImages(buf, emptyPageIndices);
+      if (ocrPages.length > 0) {
+        const pageList = ocrPages.length <= 10
+          ? ocrPages.join(',')
+          : `${ocrPages.slice(0, 10).join(',')},+${ocrPages.length - 10}`;
+        const warn = `pdf-no-text-layer-ocr-needed:pages=${pageList}`;
+        if (Array.isArray(state.warnings) && !state.warnings.includes(warn)) {
+          state.warnings.push(warn);
         }
         state.ocrNeeded = true;
+        state.ocrPages = ocrPages;
       }
     }
   }
@@ -2363,6 +2616,7 @@ function extractDocumentText(buf, fileName = '', options = {}) {
     parserWarnings = pdfState.warnings;
     var pdfEngineUsed = pdfState.engine;
     var pdfOcrNeeded = pdfState.ocrNeeded;
+    var pdfOcrPages = pdfState.ocrPages || [];
   } else {
     throw new Error(`지원하지 않는 파일 형식입니다: ${ext || '(확장자 없음)'}`);
   }
@@ -2387,7 +2641,10 @@ function extractDocumentText(buf, fileName = '', options = {}) {
   };
   if (parserWarnings.length > 0) result.warning = parserWarnings.join('; ');
   if (ext === '.pdf' && pdfEngineUsed) result.engine = pdfEngineUsed;
-  if (ext === '.pdf' && pdfOcrNeeded) result.ocrNeeded = true;
+  if (ext === '.pdf' && pdfOcrNeeded) {
+    result.ocrNeeded = true;
+    if (pdfOcrPages.length > 0) result.ocrPages = pdfOcrPages;
+  }
   return result;
 }
 

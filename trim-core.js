@@ -709,19 +709,23 @@ function loadFileTextCached(filePath, options = {}) {
   const buf = fs.readFileSync(resolved);
   let docTruncated = false;
   let docWarning = null;
+  let docOcrNeeded = false;
+  let docOcrPages = null;
   if (isBinaryDocumentExt(ext)) {
     const parsed = extractDocumentText(buf, name, { maxChars: 2_000_000, pdfEngine: options && options.pdfEngine });
     rawText = parsed && parsed.text ? parsed.text : '';
     format = (parsed && parsed.format) || format;
     docTruncated = Boolean(parsed && parsed.truncated);
     docWarning = (parsed && parsed.warning) || null;
+    docOcrNeeded = Boolean(parsed && parsed.ocrNeeded);
+    docOcrPages = (parsed && Array.isArray(parsed.ocrPages) && parsed.ocrPages.length > 0) ? parsed.ocrPages : null;
   } else {
     const decoded = decodeTextBuffer(buf);
     rawText = decoded.text;
     encoding = decoded.encoding;
   }
 
-  const entry = { file: name, path: resolved, ext, format, encoding, rawText, size: stat.size, docTruncated, docWarning };
+  const entry = { file: name, path: resolved, ext, format, encoding, rawText, size: stat.size, docTruncated, docWarning, docOcrNeeded, docOcrPages };
   fileCache.set(cacheKey, entry);
   if (fileCache.size > FILE_CACHE_MAX) {
     const oldestKey = fileCache.keys().next().value;
@@ -753,6 +757,10 @@ function readFileExcerpt(filePath, query = '', maxChars = 4800, options = {}) {
       out.docTruncated = true;
     }
     if (loaded.docWarning) out.warning = loaded.docWarning;
+    if (loaded.docOcrNeeded) {
+      out.ocrNeeded = true;
+      if (loaded.docOcrPages) out.ocrPages = loaded.docOcrPages;
+    }
     return out;
   };
 

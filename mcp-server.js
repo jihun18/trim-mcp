@@ -59,7 +59,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.5.0',
+  version: '2.5.1',
 };
 
 const DASHBOARD_URI = 'ui://trim/dashboard.html';
@@ -404,7 +404,9 @@ function handleRequest(req) {
         const cacheTag = res.cached ? ' · cached' : '';
         const encTag = res.encoding && res.encoding !== 'utf-8' ? ` · ${res.encoding}` : '';
         const warnTag = res.warning
-          ? (res.truncated ? ` · PARTIAL/TRUNCATED (${res.warning})` : ` · WARNING (${res.warning})`)
+          ? (res.truncated
+              ? ` · PARTIAL/TRUNCATED (${res.warning})`
+              : (res.ocrNeeded ? ` · PARTIAL/OCR NEEDED (${res.warning})` : ` · WARNING (${res.warning})`))
           : (res.truncated ? ' · TRUNCATED' : '');
         if (res.mode === 'outline') {
           const meta = `TRIM Outline: ${res.file} (${res.format.toUpperCase()}${encTag}) · ${res.totalLines} lines · ${res.outlineItems} items · -${res.savedPct}%${cacheTag}${warnTag}`;
