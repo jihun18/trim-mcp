@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.4.14');
+    assert.equal(initRes.result.serverInfo.version, '2.4.15');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -1885,6 +1885,55 @@ test('v2.4.14 audit round-15 regressions: MacRoman 0xDB currency ¤, Times-Roman
       )
     );
     assert.equal(readFileExcerpt(pStd, '', 1200).text, '\u00A4 ø');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.4.15 audit round-16 regressions: omitted /Encoding defaults to StandardEncoding (Text: file) and 0x27/0x60 smart quotes (John’s note)', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-r16-test-'));
+  const makeFontPdf = (fontDict, ops) => {
+    const st = zlib.deflateSync(Buffer.from(ops, 'latin1'));
+    return Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Type /Font ${fontDict} >>\nendobj\n`, 'latin1'),
+      Buffer.from(`5 0 obj\n<< /Length ${st.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), st, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+  };
+  try {
+    // 1. Helvetica with omitted /Encoding defaults to StandardEncoding: 0xAE (\256) -> fi -> "Text: file" (NOT ®le)
+    const pDefaultStd = path.join(tmpDir, 'helvetica-default-standard.pdf');
+    fs.writeFileSync(
+      pDefaultStd,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /Helvetica',
+        'BT /F1 12 Tf (Text: \\256le) Tj ET'
+      )
+    );
+    assert.equal(readFileExcerpt(pDefaultStd, '', 1200).text, 'Text: file');
+
+    // 2. Explicit /StandardEncoding: 0x27 -> ’ (\u2019), 0x60 -> ‘ (\u2018), 0xA9 (\251) -> ASCII ', 0xC1 (\301) -> ASCII `
+    const pQuotes = path.join(tmpDir, 'standard-quotes.pdf');
+    fs.writeFileSync(
+      pQuotes,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /Helvetica /Encoding /StandardEncoding',
+        "BT /F1 12 Tf (John's `note' \\251\\301) Tj ET"
+      )
+    );
+    assert.equal(readFileExcerpt(pQuotes, '', 1200).text, "John\u2019s \u2018note\u2019 '`");
+
+    // 3. WinAnsiEncoding keeps ASCII 0x27 (') and 0x60 (`) unchanged
+    const pWinAnsi = path.join(tmpDir, 'winansi-quotes.pdf');
+    fs.writeFileSync(
+      pWinAnsi,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding',
+        "BT /F1 12 Tf (John's `note') Tj ET"
+      )
+    );
+    assert.equal(readFileExcerpt(pWinAnsi, '', 1200).text, "John's `note'");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

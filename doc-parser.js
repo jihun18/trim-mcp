@@ -536,6 +536,8 @@ function decodeSingleByteByEncoding(code, baseEncoding) {
     return String.fromCharCode(code);
   }
   if (baseEncoding === 'standard') {
+    if (code === 0x27) return '\u2019';
+    if (code === 0x60) return '\u2018';
     if (Object.prototype.hasOwnProperty.call(STANDARD_80_FF, code)) return STANDARD_80_FF[code];
     if (code >= 0x20 && code <= 0x7E) return String.fromCharCode(code);
     return '';
@@ -545,7 +547,7 @@ function decodeSingleByteByEncoding(code, baseEncoding) {
   return String.fromCharCode(code);
 }
 
-function decodeUnmappedGlyphHex(keyHex, encodingDiffs = null, baseEncoding = 'winansi') {
+function decodeUnmappedGlyphHex(keyHex, encodingDiffs = null, baseEncoding = 'standard') {
   const code = parseInt(keyHex, 16);
   if (!Number.isFinite(code) || code === 0) return '';
   if (encodingDiffs && encodingDiffs.has(code)) {
@@ -562,7 +564,7 @@ function decodeUnmappedGlyphHex(keyHex, encodingDiffs = null, baseEncoding = 'wi
   return '\u25A1';
 }
 
-function decodeHexWithCMap(cleanHex, cmap, cmapKeyLens, encodingDiffs = null, baseEncoding = 'winansi') {
+function decodeHexWithCMap(cleanHex, cmap, cmapKeyLens, encodingDiffs = null, baseEncoding = 'standard') {
   if (!cleanHex) return null;
   const hasCmap = Boolean(cmap && cmap.size > 0);
   const hasDiffs = Boolean(encodingDiffs && encodingDiffs.size > 0);
@@ -597,7 +599,7 @@ function decodeHexWithCMap(cleanHex, cmap, cmapKeyLens, encodingDiffs = null, ba
   return null;
 }
 
-function decodePdfLiteral(str, cmap = null, cmapKeyLens = null, encodingDiffs = null, baseEncoding = 'winansi') {
+function decodePdfLiteral(str, cmap = null, cmapKeyLens = null, encodingDiffs = null, baseEncoding = 'standard') {
   const rawBytes = decodePdfLiteralBytes(str);
   if (rawBytes.length > 0) {
     const hex = rawBytes.toString('hex').toUpperCase();
@@ -718,7 +720,7 @@ function parseToUnicodeCMap(cmapText, targetMap, keyLens) {
   }
 }
 
-function decodePdfHex(hex, cmap = null, cmapKeyLens = null, encodingDiffs = null, baseEncoding = 'winansi') {
+function decodePdfHex(hex, cmap = null, cmapKeyLens = null, encodingDiffs = null, baseEncoding = 'standard') {
   const clean = String(hex || '').replace(/\s+/g, '').toUpperCase();
   if (!clean) return '';
 
@@ -1222,11 +1224,15 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
       const mapped = fontInfo.map.get(key);
       if (mapped) return widthForDecodedChar(mapped, stdTable, extTable);
     }
+    const baseEnc = (fontInfo && fontInfo.baseEncoding) || 'standard';
+    if (baseEnc === 'standard' && (rawCode === 0x27 || rawCode === 0x60)) {
+      const decodedCh = decodeSingleByteByEncoding(rawCode, baseEnc);
+      if (decodedCh) return widthForDecodedChar(decodedCh, stdTable, extTable);
+    }
     if (rawCode >= 32 && rawCode <= 126) {
       return stdTable[rawCode - 32];
     }
     if (rawCode >= 0x80 && rawCode <= 0xFF) {
-      const baseEnc = (fontInfo && fontInfo.baseEncoding) || 'winansi';
       const decodedCh = decodeSingleByteByEncoding(rawCode, baseEnc);
       if (decodedCh) return widthForDecodedChar(decodedCh, stdTable, extTable);
     }
@@ -1264,7 +1270,7 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
       } else {
         rawCodes = [...rawBytes];
       }
-      const baseEnc = (fontInfo && fontInfo.baseEncoding) || 'winansi';
+      const baseEnc = (fontInfo && fontInfo.baseEncoding) || 'standard';
       decoded = decodePdfLiteral(
         tok.value,
         fontInfo ? fontInfo.map : null,
@@ -1281,7 +1287,7 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
           rawCodes.push(parseInt(cleanHex.slice(i, i + step), 16));
         }
       }
-      const baseEnc = (fontInfo && fontInfo.baseEncoding) || 'winansi';
+      const baseEnc = (fontInfo && fontInfo.baseEncoding) || 'standard';
       decoded = decodePdfHex(
         tok.value,
         fontInfo ? fontInfo.map : null,
@@ -1596,15 +1602,15 @@ function extractPdfText(buf) {
     }
 
     const metrics = parseFontWidths(body, objects);
-    let baseEncoding = 'winansi';
-    if (/(?:^|\+)symbol$/i.test(metrics.baseFont)) {
-      baseEncoding = 'symbol';
-    } else if (/\/(?:BaseEncoding|Encoding)\s*\/MacRomanEncoding\b/.test(encTextForBase)) {
+    let baseEncoding = /\/Subtype\s*\/TrueType\b/.test(body) ? 'winansi' : 'standard';
+    if (/\/(?:BaseEncoding|Encoding)\s*\/MacRomanEncoding\b/.test(encTextForBase)) {
       baseEncoding = 'macroman';
-    } else if (/\/(?:BaseEncoding|Encoding)\s*\/StandardEncoding\b/.test(encTextForBase)) {
-      baseEncoding = 'standard';
     } else if (/\/(?:BaseEncoding|Encoding)\s*\/WinAnsiEncoding\b/.test(encTextForBase)) {
       baseEncoding = 'winansi';
+    } else if (/\/(?:BaseEncoding|Encoding)\s*\/StandardEncoding\b/.test(encTextForBase)) {
+      baseEncoding = 'standard';
+    } else if (/(?:^|\+)symbol$/i.test(metrics.baseFont)) {
+      baseEncoding = 'symbol';
     }
 
     fontObjToInfo.set(objId, {
