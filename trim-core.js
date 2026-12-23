@@ -3016,6 +3016,8 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
   const INTERRUPTED_RE = /^!+\s*(Interrupted:.+?)\s*!+$/i;
   const SHORT_FAILED_RE = /^FAILED\s+(\S+)(?:\s+-\s+(.+))?$/;
   const SHORT_ERROR_RE = /^ERROR\s+(\S+)(?:\s+-\s+(.+))?$/;
+  const SHORT_XPASS_RE = /^XPASS\s+(\S+)(?:\s+(.*))?$/;
+  const VERBOSE_XPASS_RE = /^(\S+::\S+)\s+XPASS\b(?:\s*(.*))?$/;
 
   let hasSessionStart = false;
   let hasSection = false;
@@ -3067,6 +3069,7 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
   // Parse ERRORS, FAILURES, and short test summary info sections
   const errors = [];
   const failures = [];
+  const xpassedItems = [];
   const shortSummaryErrors = [];
   const shortSummaryFailures = [];
   const extraNonPytestLines = [];
@@ -3145,6 +3148,25 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
         shortSummaryErrors.push({ nodeId: se[1], reason: se[2] ? se[2].trim() : null, rawLine: i + 1 });
         continue;
       }
+      const sx = trimmed.match(SHORT_XPASS_RE);
+      if (sx) {
+        const detail = sx[2] ? sx[2].trim() : null;
+        const existing = xpassedItems.find((x) => x.nodeId === sx[1]);
+        if (existing) {
+          if (detail) existing.detail = detail;
+          existing.rawLine = i + 1;
+        } else {
+          xpassedItems.push({ nodeId: sx[1], detail, rawLine: i + 1 });
+        }
+        continue;
+      }
+      continue;
+    }
+
+    // Track verbose XPASS lines if short test summary info is absent
+    const vx = trimmed.match(VERBOSE_XPASS_RE);
+    if (vx && !xpassedItems.some((x) => x.nodeId === vx[1])) {
+      xpassedItems.push({ nodeId: vx[1], detail: vx[2] ? vx[2].replace(/\[\s*\d+%\s*\]$/, '').trim() || null : null, rawLine: i + 1 });
       continue;
     }
 
@@ -3217,6 +3239,8 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
   const reportedErrors = finalSummary ? finalSummary.errors : null;
   const passedCount = finalSummary ? finalSummary.passed : 0;
   const skippedCount = finalSummary ? finalSummary.skipped : 0;
+  const xfailedCount = finalSummary ? finalSummary.xfailed : 0;
+  const xpassedCount = finalSummary ? finalSummary.xpassed : xpassedItems.length;
   const duration = finalSummary ? finalSummary.duration : null;
 
   const countMismatch =
@@ -3231,6 +3255,8 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
     if (parsedErrors > 0) summaryParts.push(`${parsedErrors} error${parsedErrors === 1 ? '' : 's'}`);
   }
   if (passedCount > 0) summaryParts.push(`${passedCount} passed`);
+  if (xpassedCount > 0) summaryParts.push(`${xpassedCount} xpassed`);
+  if (xfailedCount > 0) summaryParts.push(`${xfailedCount} xfailed`);
   if (skippedCount > 0) summaryParts.push(`${skippedCount} skipped`);
 
   const header = `pytest${countMismatch ? ' (partial parse)' : ''}: ${summaryParts.join(', ')}${duration ? ` (${duration})` : ''}`;
@@ -3275,8 +3301,13 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
     return `  ${label}${loc}: ${f.reason} [traceback raw ${span}]`;
   });
 
+  emitGroup('XPASSED', xpassedItems, (x) => {
+    const detail = x.detail ? ` (${x.detail})` : '';
+    return `  ${x.nodeId}${detail} [raw L${x.rawLine}]`;
+  });
+
   if (omittedItems.length > 0) {
-    const omRanges = omittedItems.map((it) => [it.rawStartLine, it.rawEndLine]);
+    const omRanges = omittedItems.map((it) => [it.rawStartLine || it.rawLine, it.rawEndLine || it.rawLine]);
     outLines.push(`... [${omittedItems.length} more pytest failures/errors omitted, raw ${formatRawSpans(omRanges, lines)}] ...`);
   }
 
@@ -3296,6 +3327,9 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
     failedCount: parsedFailed,
     errorCount: parsedErrors,
     passedCount,
+    xpassedCount,
+    xfailedCount,
+    skippedCount,
     reportedFailedCount: reportedFailed,
     reportedErrorCount: reportedErrors,
     partialParse: countMismatch,

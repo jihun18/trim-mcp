@@ -15,7 +15,7 @@ const PROFILES = {
     defaultLogLines: 60,
     outputFormat: 'xml',
     autoInstructions:
-      'AUTOMATIC TOKEN SAVING (ALWAYS ON — DO NOT WAIT FOR USER TO ASK): For large local files (>200 lines) or PDF/DOCX/HWPX/HWP/EUC-KR docs, ALWAYS call trim_read_excerpt (mode="outline" or "excerpt" first, then lossless "range" before edits). For folders, call trim_search_files first. For long logs (>50 lines) or repetitive JSON, call trim_compress_log first. When a chat grows long or >5 min idle, proactively save trim_checkpoint(action="save") so the user can resume cleanly in a fresh chat. Strip greetings/filler only; NEVER reduce reasoning depth, accuracy, or code completeness.',
+      'AUTOMATIC TOKEN SAVING (ALWAYS ON): Explore folders with trim_search_files first. For large files (>200 lines) or PDF/DOCX/HWPX/HWP/EUC-KR, use trim_read_excerpt: jump straight to page when a PDF page is known, symbol when a JS/TS function/class name is known, else outline/excerpt then range before edits. Compress long logs/diffs/JSON/tsc/eslint/pytest with trim_compress_log first, and re-read exact raw spans via refId + startLine/endLine when needed. Save trim_checkpoint before long/idle chat handoffs. Strip filler only; never reduce accuracy or completeness.',
     budgetHint:
       'Optimize for Claude rolling quota: keep turns compact, avoid resending long history, and save a trim_checkpoint before switching to a fresh chat.',
     toolDescriptions: {
@@ -41,7 +41,7 @@ const PROFILES = {
     defaultLogLines: 80,
     outputFormat: 'markdown',
     autoInstructions:
-      'AUTOMATIC TOKEN SAVING (ALWAYS ON): Proactively use trim_read_excerpt (outline/excerpt/range) for large files and PDF/DOCX/HWPX/HWP/EUC-KR docs, trim_search_files for BM25/doc folder search, trim_compress_log for verbose logs/JSON, and trim_checkpoint for cross-chat handoffs—without waiting for the user to ask. Strip filler only; never compromise accuracy or deliverable quality.',
+      'AUTOMATIC TOKEN SAVING (ALWAYS ON): Use trim_search_files for folders; trim_read_excerpt for large files/PDF/DOCX/HWPX/HWP (jump directly via page for known PDF pages, symbol for known JS/TS declarations, else outline/excerpt then range); trim_compress_log for verbose logs/diffs/JSON/CLI output (re-read raw details via refId + startLine/endLine); trim_checkpoint for handoffs. Strip filler only; never compromise accuracy.',
     budgetHint:
       'Follow loaded AGENTS.md/SKILL.md rules; combine trim_read_excerpt (PDF/DOCX/HWPX/HWP & BM25) with lossless range reads before edits.',
     toolDescriptions: {
@@ -61,7 +61,7 @@ const PROFILES = {
     defaultLogLines: 100,
     outputFormat: 'markdown',
     autoInstructions:
-      'AUTOMATIC TOKEN SAVING (ALWAYS ON): Proactively call trim_read_excerpt, trim_search_files, trim_compress_log, and trim_checkpoint before dumping large files or logs into context. Stop circular re-verification once verified (CONCISON); never reduce factual or code accuracy.',
+      'AUTOMATIC TOKEN SAVING (ALWAYS ON): Use trim_search_files for folders, trim_read_excerpt for large files/docs (jump directly via page for known PDF pages or symbol for known JS/TS declarations; else outline/excerpt/range), trim_compress_log for logs/diffs/JSON/CLI output (re-read raw details via refId), and trim_checkpoint for handoffs. Stop circular re-verification once verified (CONCISON); never reduce accuracy.',
     budgetHint:
       'Avoid overthinking/circular verification (CONCISON); focus thinking budget only on the core bottleneck and stop once verified.',
     toolDescriptions: {
@@ -87,7 +87,7 @@ const PROFILES = {
     defaultLogLines: 75,
     outputFormat: 'markdown',
     autoInstructions:
-      'AUTOMATIC TOKEN SAVING (ALWAYS ON): Automatically call trim_read_excerpt (outline/excerpt/range) for large files & PDF/DOCX/HWPX/HWP, trim_search_files for folders, trim_compress_log for verbose logs/JSON, and trim_checkpoint for long-session handoffs without waiting for the user to ask. Lead with direct answers/code; never drop accuracy.',
+      'AUTOMATIC TOKEN SAVING (ALWAYS ON): Use trim_search_files for folders; trim_read_excerpt for large files/docs (jump directly via page for known PDF pages, symbol for known JS/TS declarations, else outline/excerpt/range); trim_compress_log for verbose logs/diffs/JSON/CLI output (re-read exact raw ranges via refId); trim_checkpoint for handoffs. Lead with direct answers/code; never drop accuracy.',
     budgetHint:
       'Lead with direct answer/code in concise Markdown; keep full accuracy without verbose preambles or repetitive summaries.',
     toolDescriptions: {

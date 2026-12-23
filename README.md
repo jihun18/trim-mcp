@@ -1,6 +1,6 @@
 <div align="center">
   <img src="assets/trim-mcp-logo.svg" width="72" height="72" alt="TRIM Token Saver Logo" />
-  <h1>trim-mcp (v2.6)</h1>
+  <h1>trim-mcp (v2.10)</h1>
   <p><strong>Zero-dependency, zero-friction automatic token saver &amp; interactive MCP App dashboard</strong></p>
   <p>Works out of the box on <strong>Claude Desktop (Free/Pro)</strong>, <strong>Claude Code</strong>, <strong>Antigravity</strong>, <strong>Gemini CLI</strong>, <strong>OpenAI Codex / ChatGPT</strong>, and <strong>Cursor</strong></p>
 </div>
@@ -13,7 +13,7 @@
 - **Interactive MCP App Dashboard (`ui://trim/dashboard.html`)** — displays local measured vs. estimated savings, local 5-minute activity timer, saved checkpoints, and recent trimmed operations inside SEP-1865 MCP Apps hosts — refreshing the UI costs **0 model tokens**.
 - **Hardened Data Fidelity & Security Boundaries** — structure-aware TOML updater (preserves indented sections and `.orig.bak`), per-font PDF `ToUnicode CMap` binding, C-quoted Korean `git diff` handling, strict uniform-schema/safe-integer JSON compaction, optional `--root` / `TRIM_ALLOWED_ROOTS` directory sandboxing, and decompression byte limits.
 - **Adaptive Platform Profiles (`--profile auto|claude|antigravity|gemini|chatgpt`)** — auto-detects the host AI both during installation (`install.js`) and during MCP `initialize.clientInfo`.
-- **Quality-preserving by design** — never runs lossy secondary LLM summaries; combines BM25 + Korean/code-aware excerpting, `outline` maps (~95% smaller), lossless `range` reads, lossless JSON array compaction, and ~100-token cross-chat checkpoints.
+- **Quality-preserving by design** — never runs lossy secondary LLM summaries; combines direct PDF `page` & JS/TS `symbol` reads, BM25 + Korean/code-aware excerpting, `outline` maps (~95% smaller), lossless `range` reads, deterministic `tsc`/`eslint`/`pytest`/`git diff`/JSON compression with session `refId` verbatim raw recovery (preserving ANSI & LF/CRLF), and ~100-token cross-chat checkpoints.
 - **Separated PDF Engine & Native Document Parser** — zero npm dependencies; automatically uses Poppler `pdftotext` when installed for full-fidelity PDF extraction (`TRIM_PDF_ENGINE=auto|pdftotext|builtin`), with an automatic built-in JS fallback supporting Korean `ToUnicode CMap`, Standard-14 encodings/AFM widths, ordered `/Filter` chains (`/ASCII85Decode`, `/ASCIIHexDecode`, `/RunLengthDecode`, `/FlateDecode`), scan/OCR-needed detection, plus native **DOCX, HWPX, HWP, and EUC-KR/CP949** parsing with `mtime` caching.
 
 ---
@@ -57,9 +57,9 @@ bash "$HOME/.trim-mcp-src/install.sh" --target auto
 ## MCP Tools, Resources & Prompts
 
 **Model-visible Tools (6):**
-1. **`trim_read_excerpt`** — `path`, `query?`, `mode?` (`excerpt` | `outline` | `range`), `startLine?`, `endLine?`, `page?` (1-based physical PDF page), `maxChars?`
+1. **`trim_read_excerpt`** — `path`, `query?`, `mode?` (`excerpt` | `outline` | `range`), `startLine?`, `endLine?`, `page?` (1-based physical PDF page), `symbol?` (named JS/TS function or class declaration; lists candidates on duplicates), `maxChars?`
 2. **`trim_search_files`** — `dir`, `query?`, `mode?` (`search` | `tree`), `extensions?`, `maxResults?`, `maxFiles?`, `offset?`, `maxChars?` (reports PDF physical page citations `p.N`, unverified/OCR-needed pages, and partial scan `offset`)
-3. **`trim_compress_log`** — `text`, `maxLines?` (strips ANSI, folds `node_modules` frames, keeps test summaries, collapses noisy lockfiles/context in `git diff` while keeping all code hunks, and losslessly compacts JSON arrays)
+3. **`trim_compress_log`** — `text?`, `maxLines?`, `refId?`, `startLine?`, `endLine?`, `charOffset?`, `maxChars?` (compresses logs, `git diff`, JSON arrays, and `tsc`/`eslint`/`pytest` output while caching raw text in-memory under a bounded session `refId` for exact LF/CRLF/ANSI line-range and long-line continuation re-reads)
 4. **`trim_budget_check`** — `prompt`, `concise?` (includes 5-min prompt cache advice)
 5. **`trim_checkpoint`** — `action` (`save` | `load` | `list` | `delete`), `id?`, `goal?`, `decisions?`, `files?`, `next?`, `notes?`
 6. **`trim_dashboard`** — opens the live MCP App UI (`ui://trim/dashboard.html`)

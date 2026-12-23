@@ -464,7 +464,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.10.0');
+    assert.equal(initRes.result.serverInfo.version, '2.10.1');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -4472,6 +4472,97 @@ test('v2.10.0 tsc indented failure guard and pytest CLI compression (collection 
       send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { text: truncPytest } } });
       const truncMcp = (await waitForId(6)).result.content[0].text;
       assert.ok(truncMcp.includes('partial parse: 1F/0E vs 3F/0E reported'), truncMcp);
+    } finally {
+      child.kill();
+    }
+  } finally {
+    clearLogCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.10.1 pytest xpassed/xfailed preservation and concise page/symbol/refId guidance & README sync', async () => {
+  clearLogCache();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v2101-test-'));
+  try {
+    // 1. Unit: 1 xpassed (0 failed) must preserve xpassed status and nodeId in summary & XPASSED section
+    const xpassLog = [
+      '============================= test session starts ==============================',
+      'collected 1 item',
+      '',
+      'tests/test_xfail.py::test_unexpected_pass XPASS [100%]',
+      '=========================== short test summary info ============================',
+      'XPASS tests/test_xfail.py::test_unexpected_pass - reason: known bug fixed',
+      '============================== 1 xpassed in 0.05s ==============================',
+    ].join('\n');
+    const xpRes = compressLogText(xpassLog, 20);
+    assert.equal(xpRes.mode, 'cli-pytest');
+    assert.equal(xpRes.failedCount, 0);
+    assert.equal(xpRes.xpassedCount, 1);
+    assert.ok(xpRes.text.includes('pytest: 0 failed, 1 xpassed (0.05s)'), xpRes.text);
+    assert.ok(xpRes.text.includes('XPASSED (1):') && xpRes.text.includes('tests/test_xfail.py::test_unexpected_pass'), xpRes.text);
+
+    // 1b. Mixed passed + xpassed + xfailed preserves all counts
+    const mixedXpLog = [
+      '============================= test session starts ==============================',
+      'tests/test_mix.py .xX [100%]',
+      '=================== 1 passed, 1 xfailed, 1 xpassed in 0.12s ====================',
+    ].join('\n');
+    const mixXpRes = compressLogText(mixedXpLog, 20);
+    assert.equal(mixXpRes.xpassedCount, 1);
+    assert.equal(mixXpRes.xfailedCount, 1);
+    assert.ok(mixXpRes.text.includes('1 passed, 1 xpassed, 1 xfailed'), mixXpRes.text);
+
+    // 2. Concise direct-jump guidance check across all profiles, rules, skill, and README
+    for (const profName of ['claude', 'antigravity', 'gemini', 'chatgpt']) {
+      const p = getProfile(profName);
+      assert.ok(p.autoInstructions.includes('page'), `${profName} autoInstructions must mention page`);
+      assert.ok(p.autoInstructions.includes('symbol'), `${profName} autoInstructions must mention symbol`);
+      assert.ok(p.autoInstructions.includes('refId'), `${profName} autoInstructions must mention refId`);
+      assert.ok(p.autoInstructions.length <= 650, `${profName} autoInstructions must stay concise (${p.autoInstructions.length} chars)`);
+    }
+    for (const rel of ['README.md', 'rules/AGENTS.md', 'skills/trim-token-saver/SKILL.md', 'install.js']) {
+      const content = fs.readFileSync(path.join(__dirname, rel), 'utf8');
+      assert.ok(content.includes('page') && content.includes('symbol') && content.includes('refId'), `${rel} must document page, symbol, and refId`);
+    }
+
+    // 3. Live MCP stdio check for xpassed header (`1XP`) + concise initialize instructions
+    const cpFile = path.join(tmpDir, 'cp.json');
+    const statsFile = path.join(tmpDir, 'stats.jsonl');
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: cpFile, TRIM_STATS_FILE: statsFile },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (msg) => child.stdin.write(`${JSON.stringify(msg)}\n`);
+    const waitForId = (id) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const t = setInterval(() => {
+          const found = responses.find((r) => r.id === id);
+          if (found) { clearInterval(t); resolve(found); }
+          else if (Date.now() - start > 5000) { clearInterval(t); reject(new Error(`Timeout id=${id}`)); }
+        }, 15);
+      });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'codex', version: '1.0' } } });
+      const initRes = await waitForId(1);
+      assert.ok(initRes.result.instructions.includes('page') && initRes.result.instructions.includes('symbol') && initRes.result.instructions.includes('refId'));
+
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { text: xpassLog } } });
+      const xpMcp = (await waitForId(2)).result.content[0].text;
+      assert.ok(xpMcp.includes('TRIM pytest: 0F/0P/1XP'), xpMcp);
+      assert.ok(xpMcp.includes('1 xpassed') && xpMcp.includes('test_unexpected_pass'), xpMcp);
     } finally {
       child.kill();
     }

@@ -1,21 +1,23 @@
 ---
 name: trim-token-saver
-description: Apply TRIM v2.1 quality-preserving token-saving techniques (BM25 + Korean/code excerpting, Korean PDF CMap & EUC-KR parsing, outline/range lossless reading, folder search, ANSI/JSON log compression, cross-chat checkpoints, Plan-and-Budget, TALE, and CONCISON).
+description: Apply TRIM v2.10 quality-preserving token-saving techniques (direct PDF page & JS/TS symbol reads, BM25/outline/range lossless reading, folder search, ANSI/diff/JSON/tsc/eslint/pytest log compression with refId raw recovery, cross-chat checkpoints, Plan-and-Budget, TALE, and CONCISON).
 ---
 
-# TRIM Token Saver (v2.0)
+# TRIM Token Saver (v2.10)
 
 Minimize unnecessary input and output tokens **without sacrificing answer accuracy or deliverable quality**:
 
-## 1. Progressive Lossless File & Folder Reading
-- **Folder / Project discovery**: Call `trim_search_files` (`mode="search"` with keywords, or `mode="tree"`) first instead of reading multiple files into context.
-- **Large files & docs (code, MD, PDF, DOCX, HWPX, HWP)**:
-  - Use `trim_read_excerpt` with `mode="outline"` (~95% savings) to inspect code symbols or document headings with exact line numbers.
-  - Use `trim_read_excerpt` with `mode="excerpt"` + `query` to pull BM25-ranked relevant sections with line numbers and heading breadcrumbs.
-  - Use `trim_read_excerpt` with `mode="range"` (`startLine`, `endLine`) whenever you need exact, lossless code or clauses before editing or quoting.
+## 1. Direct & Progressive Lossless File/Folder Reading
+- **Folder discovery**: Call `trim_search_files` (`mode="search"` or `"tree"`) first instead of opening files one by one.
+- **Direct jump when location is known (skip extra discovery calls)**:
+  - Known PDF page (e.g. `p.N` from `trim_search_files`): call `trim_read_excerpt` with `page`.
+  - Known JS/TS function/class declaration name: call `trim_read_excerpt` with `symbol` (returns exact lines or duplicate candidates).
+- **Unknown location in large files & docs (code, MD, PDF, DOCX, HWPX, HWP)**:
+  - Use `mode="outline"` or `mode="excerpt"` + `query`, then lossless `mode="range"` (`startLine`, `endLine`) before editing or quoting.
 
-## 2. Log, Stack Trace & Lossless JSON Compression
-- When analyzing long build/test logs (> 50 lines or > 3,000 chars) or large repetitive JSON arrays, call `trim_compress_log` first. It strips ANSI codes, folds `node_modules` frames, keeps errors/warnings/test summaries, and losslessly compacts JSON object arrays into `_schema` + `_rows`.
+## 2. Logs, Diffs, JSON & CLI Output (`refId` Raw Recovery)
+- Call `trim_compress_log` first for verbose logs (> 50 lines), `git diff`, repetitive JSON arrays, or `tsc`/`eslint`/`pytest` output.
+- When omitted code frames, warnings, or tracebacks are needed, call `trim_compress_log` with the returned `refId` + `startLine`/`endLine` (and `charOffset` if a long line was truncated) to recover the exact raw slice verbatim.
 
 ## 3. Difficulty-Scaled Output Budget (`TALE`) — Quality Guardrail
 - Match response length to complexity, **never dropping required logic, code, or critical details**:

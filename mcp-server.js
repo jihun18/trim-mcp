@@ -60,7 +60,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.10.0',
+  version: '2.10.1',
 };
 
 const DASHBOARD_URI = 'ui://trim/dashboard.html';
@@ -569,7 +569,7 @@ function handleRequest(req) {
                     : res.mode === 'cli-eslint'
                       ? `TRIM eslint${res.partialParse ? ` (partial parse: ${res.errorCount}E/${res.warningCount}W vs ${res.reportedErrorCount}E/${res.reportedWarningCount}W reported)` : `: ${res.errorCount}E/${res.warningCount}W`} · ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)${refTag}`
                       : res.mode === 'cli-pytest'
-                        ? `TRIM pytest${res.partialParse ? ` (partial parse: ${res.failedCount}F/${res.errorCount}E vs ${res.reportedFailedCount}F/${res.reportedErrorCount}E reported)` : `: ${res.failedCount}F${res.errorCount ? `/${res.errorCount}E` : ''}/${res.passedCount}P`} · ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)${refTag}`
+                        ? `TRIM pytest${res.partialParse ? ` (partial parse: ${res.failedCount}F/${res.errorCount}E vs ${res.reportedFailedCount}F/${res.reportedErrorCount}E reported)` : `: ${res.failedCount}F${res.errorCount ? `/${res.errorCount}E` : ''}/${res.passedCount}P${res.xpassedCount ? `/${res.xpassedCount}XP` : ''}`} · ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)${refTag}`
                         : `TRIM Compressed Log: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)${refTag}`;
           textResult = formatToolOutput(activeProfile, 'log', meta, res.text);
         }
