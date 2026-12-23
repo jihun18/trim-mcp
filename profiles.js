@@ -15,7 +15,7 @@ const PROFILES = {
     defaultLogLines: 60,
     outputFormat: 'xml',
     autoInstructions:
-      'AUTOMATIC TOKEN SAVING (ALWAYS ON): Explore folders with trim_search_files first. For large files (>200 lines) or PDF/DOCX/HWPX/HWP/EUC-KR, use trim_read_excerpt: jump straight to page when a PDF page is known, symbol when a JS/TS function/class name is known, else outline/excerpt then range before edits. Compress long logs/diffs/JSON/tsc/eslint/pytest with trim_compress_log first, and re-read exact raw spans via refId + startLine/endLine when needed. Save trim_checkpoint before long/idle chat handoffs. Strip filler only; never reduce accuracy or completeness.',
+      'AUTOMATIC TOKEN SAVING (ALWAYS ON): Explore folders with trim_search_files first. For large files (>200 lines) or PDF/DOCX/HWPX/HWP/EUC-KR, use trim_read_excerpt: jump straight to page when a PDF page is known, symbol when a JS/TS function/class name is known, else outline/excerpt then range before edits. For verbose logs/diffs/JSON/tsc/eslint/pytest, call trim_compress_log first (pass filePath for log files on disk before reading raw text, or text), and re-read exact raw spans via refId + startLine/endLine when needed. Save trim_checkpoint before long/idle chat handoffs. Strip filler only; never reduce accuracy or completeness.',
     budgetHint:
       'Optimize for Claude rolling quota: keep turns compact, avoid resending long history, and save a trim_checkpoint before switching to a fresh chat.',
     toolDescriptions: {
@@ -24,7 +24,7 @@ const PROFILES = {
       trim_search_files:
         'ALWAYS call FIRST for local folder search (code & PDF/DOCX/HWPX/HWP; skips node_modules/.git) to get ranked file+line snippets or mode="tree".',
       trim_compress_log:
-        'ALWAYS call FIRST for verbose logs, git diffs, or repetitive JSON arrays. Returns a session refId so you can inspect exact raw lines via refId + startLine/endLine.',
+        'ALWAYS call FIRST for verbose logs, git diffs, or repetitive JSON arrays. Pass filePath for log files on disk (compresses server-side without reading raw text into context), text for inline output, or refId + startLine/endLine to inspect exact raw lines.',
       trim_budget_check:
         'Classify task complexity (0-100) and return quality-preserving token budget + 5-min prompt cache advice.',
       trim_checkpoint:
@@ -41,13 +41,13 @@ const PROFILES = {
     defaultLogLines: 80,
     outputFormat: 'markdown',
     autoInstructions:
-      'AUTOMATIC TOKEN SAVING (ALWAYS ON): Use trim_search_files for folders; trim_read_excerpt for large files/PDF/DOCX/HWPX/HWP (jump directly via page for known PDF pages, symbol for known JS/TS declarations, else outline/excerpt then range); trim_compress_log for verbose logs/diffs/JSON/CLI output (re-read raw details via refId + startLine/endLine); trim_checkpoint for handoffs. Strip filler only; never compromise accuracy.',
+      'AUTOMATIC TOKEN SAVING (ALWAYS ON): Use trim_search_files for folders; trim_read_excerpt for large files/PDF/DOCX/HWPX/HWP (jump directly via page for known PDF pages, symbol for known JS/TS declarations, else outline/excerpt then range); trim_compress_log for verbose logs/diffs/JSON/CLI output (pass filePath for log files before reading raw text, re-read raw details via refId + startLine/endLine); trim_checkpoint for handoffs. Strip filler only; never compromise accuracy.',
     budgetHint:
       'Follow loaded AGENTS.md/SKILL.md rules; combine trim_read_excerpt (PDF/DOCX/HWPX/HWP & BM25) with lossless range reads before edits.',
     toolDescriptions: {
       trim_read_excerpt: 'BM25/outline/range/page/symbol reader for large files, JS/TS code, PDF, DOCX, HWPX, HWP, EUC-KR.',
       trim_search_files: 'BM25 folder search or file tree across code and binary docs (PDF/DOCX/HWPX/HWP).',
-      trim_compress_log: 'ANSI/stack-trace/git-diff compressor & lossless JSON compactor with session refId raw line-range re-read.',
+      trim_compress_log: 'ANSI/stack-trace/git-diff/CLI compressor & lossless JSON compactor (accepts filePath for server-side log reading, text, or refId + startLine/endLine).',
       trim_budget_check: 'Task complexity, TALE/CONCISON budget, and 5-min cache advisor.',
       trim_checkpoint: 'Save/load compact cross-chat task handoff state.',
       trim_dashboard: 'Open TRIM Token Saver live dashboard (savings, 5-min cache, checkpoints).',
@@ -61,7 +61,7 @@ const PROFILES = {
     defaultLogLines: 100,
     outputFormat: 'markdown',
     autoInstructions:
-      'AUTOMATIC TOKEN SAVING (ALWAYS ON): Use trim_search_files for folders, trim_read_excerpt for large files/docs (jump directly via page for known PDF pages or symbol for known JS/TS declarations; else outline/excerpt/range), trim_compress_log for logs/diffs/JSON/CLI output (re-read raw details via refId), and trim_checkpoint for handoffs. Stop circular re-verification once verified (CONCISON); never reduce accuracy.',
+      'AUTOMATIC TOKEN SAVING (ALWAYS ON): Use trim_search_files for folders, trim_read_excerpt for large files/docs (jump directly via page for known PDF pages or symbol for known JS/TS declarations; else outline/excerpt/range), trim_compress_log for logs/diffs/JSON/CLI output (pass filePath for log files before reading raw text; re-read raw details via refId), and trim_checkpoint for handoffs. Stop circular re-verification once verified (CONCISON); never reduce accuracy.',
     budgetHint:
       'Avoid overthinking/circular verification (CONCISON); focus thinking budget only on the core bottleneck and stop once verified.',
     toolDescriptions: {
@@ -70,7 +70,7 @@ const PROFILES = {
       trim_search_files:
         'Search a folder across code and binary documents; returns ranked file+line snippets or mode="tree".',
       trim_compress_log:
-        'Compress long logs/traces/git diffs or losslessly compact JSON arrays; returns a session refId to re-read exact raw lines (refId + startLine/endLine).',
+        'Compress long logs/traces/git diffs/CLI output or losslessly compact JSON arrays. Pass filePath for log files on disk (server-side before reading raw text), text, or refId + startLine/endLine for exact raw lines.',
       trim_budget_check:
         'Score prompt complexity and return anti-overthinking TALE/Plan-and-Budget + 5-min cache guidance.',
       trim_checkpoint:
@@ -87,7 +87,7 @@ const PROFILES = {
     defaultLogLines: 75,
     outputFormat: 'markdown',
     autoInstructions:
-      'AUTOMATIC TOKEN SAVING (ALWAYS ON): Use trim_search_files for folders; trim_read_excerpt for large files/docs (jump directly via page for known PDF pages, symbol for known JS/TS declarations, else outline/excerpt/range); trim_compress_log for verbose logs/diffs/JSON/CLI output (re-read exact raw ranges via refId); trim_checkpoint for handoffs. Lead with direct answers/code; never drop accuracy.',
+      'AUTOMATIC TOKEN SAVING (ALWAYS ON): Use trim_search_files for folders; trim_read_excerpt for large files/docs (jump directly via page for known PDF pages, symbol for known JS/TS declarations, else outline/excerpt/range); trim_compress_log for verbose logs/diffs/JSON/CLI output (pass filePath for log files on disk before reading raw text; re-read exact raw ranges via refId); trim_checkpoint for handoffs. Lead with direct answers/code; never drop accuracy.',
     budgetHint:
       'Lead with direct answer/code in concise Markdown; keep full accuracy without verbose preambles or repetitive summaries.',
     toolDescriptions: {
@@ -96,7 +96,7 @@ const PROFILES = {
       trim_search_files:
         'Search local directory (skips node_modules/.git) for ranked file+line matches or mode="tree".',
       trim_compress_log:
-        'Compress verbose logs, git diffs, or JSON arrays; returns a session refId to re-read exact raw lines via refId + startLine/endLine.',
+        'Compress verbose logs, git diffs, CLI output, or JSON arrays. Pass filePath for local log files (compresses server-side without reading raw text first), text for inline output, or refId + startLine/endLine for exact raw lines.',
       trim_budget_check:
         'Score complexity (0-100) and return quality-preserving Markdown token guidance + 5-min cache advice.',
       trim_checkpoint:

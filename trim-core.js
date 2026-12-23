@@ -3500,6 +3500,53 @@ function compressLogText(logText, maxLines = 80, options = {}) {
   return attachCache({ text: out, originalLines: lines.length, outputLines: outLines.length, savedPct, mode: 'log' });
 }
 
+function compressLogFile(filePath, maxLines = 80, options = {}) {
+  const rawPath = String(filePath || '').trim();
+  if (!rawPath) {
+    throw new Error('filePath is required.');
+  }
+  const resolved = path.resolve(rawPath);
+  assertPathAllowed(resolved, options.allowedRoots);
+  if (!fs.existsSync(resolved)) {
+    throw new Error(`Log file not found: ${resolved}`);
+  }
+  const stat = fs.statSync(resolved);
+  if (!stat.isFile()) {
+    throw new Error(`Not a file: ${resolved}`);
+  }
+  const maxBytes = Number.isFinite(Number(options.maxBytes)) && Number(options.maxBytes) > 0
+    ? Number(options.maxBytes)
+    : (Number(process.env.TRIM_MAX_LOG_FILE_BYTES) > 0 ? Number(process.env.TRIM_MAX_LOG_FILE_BYTES) : MAX_RAW_FILE_BYTES);
+  if (stat.size > maxBytes) {
+    const limitLabel = maxBytes >= 1024 * 1024
+      ? `${Math.round((maxBytes / (1024 * 1024)) * 10) / 10} MiB`
+      : `${maxBytes} bytes`;
+    throw new Error(`Log file exceeds maximum allowed size (${limitLabel}): ${resolved}`);
+  }
+
+  const name = path.basename(resolved);
+  const ext = normalizeExt(name);
+  if (isBinaryDocumentExt(ext)) {
+    throw new Error(`Binary document "${name}" is not a plain text log; use trim_read_excerpt instead.`);
+  }
+
+  const buf = fs.readFileSync(resolved);
+  const decoded = decodeTextBuffer(buf);
+  if (decoded.text.slice(0, 8192).includes('\0')) {
+    throw new Error(`Binary file "${name}" cannot be compressed as a text log.`);
+  }
+
+  const res = compressLogText(decoded.text, maxLines, options);
+  return {
+    ...res,
+    file: name,
+    path: resolved,
+    encoding: decoded.encoding,
+    originalChars: decoded.text.length,
+    outputChars: res.text.length,
+  };
+}
+
 /**
  * 4. Plan-and-Budget (ICLR 2026) + TALE (ACL 2025) + CONCISON (AACL 2026)
  *    with strict quality-preservation guardrails.
@@ -4018,6 +4065,7 @@ module.exports = {
   readFileExcerpt,
   searchFiles,
   compressLogText,
+  compressLogFile,
   storeLogInCache,
   readCachedLogRange,
   clearLogCache,

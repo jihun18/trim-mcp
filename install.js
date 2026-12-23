@@ -31,7 +31,7 @@ const AUTO_RULE_BLOCK = `${RULE_START}
 Apply automatically without waiting for the user to ask, **never reducing accuracy, reasoning depth, or code completeness**:
 - Folder exploration: call \`trim_search_files\` (\`mode="search"\` or \`"tree"\`) first instead of opening many files.
 - Large files (>200 lines) or PDF/DOCX/HWPX/HWP/EUC-KR: call \`trim_read_excerpt\` — jump straight to \`page\` when a PDF page is known (e.g. \`p.N\`), \`symbol\` when a JS/TS function/class name is known, otherwise \`outline\`/\`excerpt\` then lossless \`range\` before editing.
-- Verbose logs (>50 lines), git diffs, JSON arrays, or \`tsc\`/\`eslint\`/\`pytest\` output: call \`trim_compress_log\` first; re-read omitted details/tracebacks verbatim via \`refId\` + \`startLine\`/\`endLine\`.
+- Verbose logs (>50 lines), git diffs, JSON arrays, or \`tsc\`/\`eslint\`/\`pytest\` output: call \`trim_compress_log\` first (use \`filePath\` for log files on disk before reading raw text, or \`text\`); re-read omitted details/tracebacks verbatim via \`refId\` + \`startLine\`/\`endLine\`.
 - Long chats (or >5 min idle): save a compact handoff with \`trim_checkpoint(action="save")\` to resume cleanly in a fresh chat.
 - Strip filler greetings/restatements only; honor explicit requests for detailed output (\`자세히\`, \`detailed\`).
 ${RULE_END}`;

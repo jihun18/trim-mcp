@@ -17,6 +17,7 @@ const {
   readFileExcerpt,
   searchFiles,
   compressLogText,
+  compressLogFile,
   readCachedLogRange,
   evaluateBudget,
   estimateTokens,
@@ -61,7 +62,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.11.3',
+  version: '2.12.0',
 };
 
 let lastDashboardAuditDir = null;
@@ -208,14 +209,15 @@ function buildToolsForProfile(profile) {
       inputSchema: {
         type: 'object',
         properties: {
-          text: { type: 'string', description: 'Raw log, git diff, or JSON string to compress (caches raw text and returns refId).' },
+          text: { type: 'string', description: 'Raw log, git diff, or JSON string to compress (mutually exclusive with filePath and refId).' },
+          filePath: { type: 'string', description: 'Local log/diff/JSON file path to read and compress server-side before loading raw text into context (mutually exclusive with text and refId).' },
           maxLines: {
             type: 'number',
             description: `Max lines for log mode (default ${profile.defaultLogLines}).`,
           },
           refId: {
             type: 'string',
-            description: 'Session refId from a previous trim_compress_log result to read exact raw lines.',
+            description: 'Session refId from a previous trim_compress_log result to read exact raw lines (mutually exclusive with text and filePath).',
           },
           startLine: { type: 'number', description: '1-based start line of original raw log (with refId).' },
           endLine: { type: 'number', description: '1-based end line of original raw log (with refId).' },
@@ -541,11 +543,20 @@ function handleRequest(req) {
         textResult = formatToolOutput(activeProfile, 'search', meta, res.text);
       } else if (toolName === 'trim_compress_log') {
         const hasRefId = args.refId !== undefined && args.refId !== null && String(args.refId).trim() !== '';
+        const hasFilePath = args.filePath !== undefined && args.filePath !== null && String(args.filePath).trim() !== '';
         const hasText = args.text !== undefined && args.text !== null;
+        const providedModes = [
+          hasRefId ? 'refId' : null,
+          hasFilePath ? 'filePath' : null,
+          hasText ? 'text' : null,
+        ].filter(Boolean);
+        if (providedModes.length > 1) {
+          throw new Error(`Provide exactly one of "text", "filePath", or "refId", not multiple (${providedModes.join(', ')}).`);
+        }
+        if (providedModes.length === 0) {
+          throw new Error('Provide exactly one of "text" (log/diff/JSON string), "filePath" (local log file to compress server-side), or "refId" (to read raw lines from a previously compressed log).');
+        }
         if (hasRefId) {
-          if (hasText && String(args.text) !== '') {
-            throw new Error('Provide either "text" to compress or "refId" to read cached raw lines, not both.');
-          }
           const res = readCachedLogRange(args.refId, args.startLine, args.endLine, {
             charOffset: args.charOffset,
             maxChars: args.maxChars,
@@ -571,46 +582,46 @@ function handleRequest(req) {
           const meta = `TRIM Raw Log: refId=${res.refId} · L${res.startLine}-L${res.endLine}/${res.totalLines}${offsetTag} (-${res.savedPct}%)${nextTag}`;
           textResult = formatToolOutput(activeProfile, 'log', meta, res.text);
         } else {
-          if (!hasText) {
-            throw new Error('Provide either "text" (log/diff/JSON to compress) or "refId" (to read raw lines from a previously compressed log).');
-          }
-          const rawText = String(args.text);
           const maxLines = args.maxLines !== undefined ? args.maxLines : activeProfile.defaultLogLines;
-          const res = compressLogText(rawText, maxLines);
+          const res = hasFilePath
+            ? compressLogFile(args.filePath, maxLines, { allowedRoots: cliAllowedRoots })
+            : compressLogText(String(args.text), maxLines);
+          const originalChars = hasFilePath ? res.originalChars : String(args.text).length;
+          const modeLabel =
+            res.mode === 'lossless-json' ? 'json-array'
+              : res.mode === 'json-unmodified' ? 'json-raw'
+              : res.mode === 'git-diff' ? `git-diff (${res.originalLines}L)`
+              : res.mode === 'cli-tsc' ? `tsc (${res.errorCount}E)`
+              : res.mode === 'cli-eslint' ? `eslint (${res.errorCount}E/${res.warningCount}W)`
+              : res.mode === 'cli-pytest' ? `pytest (${res.failedCount}F/${res.errorCount}E)`
+              : `${res.originalLines} lines`;
           recordTrimStat({
             tool: toolName,
             profile: activeProfile.name,
-            target:
-              res.mode === 'lossless-json' ? 'json-array'
-                : res.mode === 'json-unmodified' ? 'json-raw'
-                : res.mode === 'git-diff' ? `git-diff (${res.originalLines}L)`
-                : res.mode === 'cli-tsc' ? `tsc (${res.errorCount}E)`
-                : res.mode === 'cli-eslint' ? `eslint (${res.errorCount}E/${res.warningCount}W)`
-                : res.mode === 'cli-pytest' ? `pytest (${res.failedCount}F/${res.errorCount}E)`
-                : `${res.originalLines} lines`,
-            originalChars: rawText.length,
+            target: res.file ? `${res.file} (${modeLabel})` : modeLabel,
+            originalChars,
             outputChars: res.text.length,
-            savedTokens: Math.max(0, estimateTokens(rawText) - estimateTokens(res.text)),
             savedPct: res.savedPct,
             estimated: false,
           });
+          const fileTag = res.file ? ` · ${res.file}${res.encoding && res.encoding !== 'utf-8' ? ` (${res.encoding})` : ''}` : '';
           const refTag = res.refId
             ? ` · refId=${res.refId} (L1-L${res.rawTotalLines} raw cached ${res.rawTtlLabel})`
             : (res.rawCacheSkipReason === 'exceeds-max-entry-bytes' ? ' · raw not cached (>size limit)' : '');
           const meta =
             res.mode === 'lossless-json'
-              ? `TRIM Lossless JSON: -${res.savedPct}% chars${refTag}`
+              ? `TRIM Lossless JSON${fileTag}: -${res.savedPct}% chars${refTag}`
               : res.mode === 'json-unmodified'
-                ? `TRIM JSON (unmodified for exact fidelity)${refTag}`
+                ? `TRIM JSON${fileTag} (unmodified for exact fidelity)${refTag}`
                 : res.mode === 'git-diff'
-                  ? `TRIM Git Diff: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%${res.lockfilesCollapsed ? `, ${res.lockfilesCollapsed} lockfile collapsed` : ''})${refTag}`
+                  ? `TRIM Git Diff${fileTag}: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%${res.lockfilesCollapsed ? `, ${res.lockfilesCollapsed} lockfile collapsed` : ''})${refTag}`
                   : res.mode === 'cli-tsc'
-                    ? `TRIM tsc${res.partialParse ? ` (partial parse: ${res.errorCount}E vs ${res.reportedErrorCount}E reported)` : `: ${res.errorCount}E${res.warningCount ? `/${res.warningCount}W` : ''}`} · ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)${refTag}`
+                    ? `TRIM tsc${res.partialParse ? ` (partial parse: ${res.errorCount}E vs ${res.reportedErrorCount}E reported)` : `: ${res.errorCount}E${res.warningCount ? `/${res.warningCount}W` : ''}`}${fileTag} · ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)${refTag}`
                     : res.mode === 'cli-eslint'
-                      ? `TRIM eslint${res.partialParse ? ` (partial parse: ${res.errorCount}E/${res.warningCount}W vs ${res.reportedErrorCount}E/${res.reportedWarningCount}W reported)` : `: ${res.errorCount}E/${res.warningCount}W`} · ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)${refTag}`
+                      ? `TRIM eslint${res.partialParse ? ` (partial parse: ${res.errorCount}E/${res.warningCount}W vs ${res.reportedErrorCount}E/${res.reportedWarningCount}W reported)` : `: ${res.errorCount}E/${res.warningCount}W`}${fileTag} · ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)${refTag}`
                       : res.mode === 'cli-pytest'
-                        ? `TRIM pytest${res.partialParse ? ` (partial parse: ${res.failedCount}F/${res.errorCount}E vs ${res.reportedFailedCount}F/${res.reportedErrorCount}E reported)` : `: ${res.failedCount}F${res.errorCount ? `/${res.errorCount}E` : ''}/${res.passedCount}P${res.xpassedCount ? `/${res.xpassedCount}XP` : ''}`} · ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)${refTag}`
-                        : `TRIM Compressed Log: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)${refTag}`;
+                        ? `TRIM pytest${res.partialParse ? ` (partial parse: ${res.failedCount}F/${res.errorCount}E vs ${res.reportedFailedCount}F/${res.reportedErrorCount}E reported)` : `: ${res.failedCount}F${res.errorCount ? `/${res.errorCount}E` : ''}/${res.passedCount}P${res.xpassedCount ? `/${res.xpassedCount}XP` : ''}`}${fileTag} · ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)${refTag}`
+                        : `TRIM Compressed Log${fileTag}: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)${refTag}`;
           textResult = formatToolOutput(activeProfile, 'log', meta, res.text);
         }
       } else if (toolName === 'trim_budget_check') {

@@ -465,7 +465,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.11.3');
+    assert.equal(initRes.result.serverInfo.version, '2.12.0');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -4895,6 +4895,172 @@ test('v2.11.3 pytest multi-frame underscore dividers (_ _ _ _) are not counted a
       send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { refId: refM[1], startLine: failStart, endLine: failEnd } } });
       const mcpRaw = (await waitForId(3)).result.content[0].text;
       assert.ok(mcpRaw.includes('test_trim_inventory_demo.py:8:') && mcpRaw.includes('test_trim_inventory_demo.py:2: KeyError'), mcpRaw);
+    } finally {
+      child.kill();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.12.0 trim_compress_log(filePath): server-side log reading, --root & size limits, UTF-16LE/CRLF fidelity, mutual exclusivity, and 6-tool discipline over MCP', async () => {
+  const { compressLogFile, readCachedLogRange, clearLogCache } = require('./trim-core');
+  clearLogCache();
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v2120-test-'));
+  try {
+    const allowedDir = path.join(tmpDir, 'allowed');
+    const outsideDir = path.join(tmpDir, 'outside');
+    fs.mkdirSync(allowedDir, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+
+    // 1. Realistic pytest log with CRLF endings on disk
+    const pytestLines = [
+      '============================= test session starts =============================',
+      'collected 81 items',
+      ...Array.from({ length: 80 }, (_, idx) => `tests/test_ok.py::test_case_${idx + 1} PASSED`),
+      '================================== FAILURES ===================================',
+      '_______________________________ test_billing __________________________________',
+      '    def test_billing():',
+      '>       assert calc_fee(100) == 250',
+      'E       assert 200 == 250',
+      'tests/test_billing.py:14: AssertionError',
+      '=========================== short test summary info ===========================',
+      'FAILED tests/test_billing.py::test_billing - assert 200 == 250',
+      '======================== 1 failed, 80 passed in 0.88s =========================',
+    ];
+    const crlfLog = pytestLines.join('\r\n');
+    const logPath = path.join(allowedDir, 'pytest-run.log');
+    fs.writeFileSync(logPath, crlfLog, 'utf8');
+
+    const outsideLog = path.join(outsideDir, 'secret.log');
+    fs.writeFileSync(outsideLog, crlfLog, 'utf8');
+
+    // UTF-16LE BOM log (Windows PowerShell > redirection)
+    const utf16LogPath = path.join(allowedDir, 'ps-output.log');
+    const utf16Buf = Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.from(pytestLines.join('\n'), 'utf16le')]);
+    fs.writeFileSync(utf16LogPath, utf16Buf);
+
+    // Binary / PDF / oversized guards
+    const binPath = path.join(allowedDir, 'raw.bin');
+    fs.writeFileSync(binPath, Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x00, 0x00, 0x01, 0x02]));
+    const fakePdfPath = path.join(allowedDir, 'doc.pdf');
+    fs.writeFileSync(fakePdfPath, '%PDF-1.4\n%%EOF\n', 'latin1');
+
+    // Direct compressLogFile unit checks
+    const fileRes = compressLogFile(logPath, 80, { allowedRoots: [allowedDir] });
+    assert.equal(fileRes.mode, 'cli-pytest');
+    assert.equal(fileRes.file, 'pytest-run.log');
+    assert.equal(fileRes.failedCount, 1);
+    assert.equal(fileRes.passedCount, 80);
+    assert.equal(fileRes.partialParse, false);
+    assert.ok(fileRes.refId, 'compressLogFile must return session refId');
+    const spanM = fileRes.text.match(/\[traceback raw L(\d+)-L(\d+)\]/);
+    assert.ok(spanM, fileRes.text);
+    const rawSlice = readCachedLogRange(fileRes.refId, Number(spanM[1]), Number(spanM[2]));
+    assert.ok(rawSlice.text.includes('assert calc_fee(100) == 250\r\n'), 'CRLF must be preserved verbatim via filePath -> refId');
+
+    // UTF-16LE BOM log
+    const utf16Res = compressLogFile(utf16LogPath, 80, { allowedRoots: [allowedDir] });
+    assert.equal(utf16Res.mode, 'cli-pytest');
+    assert.equal(utf16Res.encoding, 'utf-16le');
+    assert.equal(utf16Res.failedCount, 1);
+
+    // Root guard, size limit, binary/dir rejections
+    assert.throws(() => compressLogFile(outsideLog, 80, { allowedRoots: [allowedDir] }), /Access denied/);
+    assert.throws(() => compressLogFile(logPath, 80, { allowedRoots: [allowedDir], maxBytes: 128 }), /exceeds maximum allowed size/);
+    assert.throws(() => compressLogFile(allowedDir, 80, { allowedRoots: [allowedDir] }), /Not a file/);
+    assert.throws(() => compressLogFile(fakePdfPath, 80, { allowedRoots: [allowedDir] }), /trim_read_excerpt/);
+    assert.throws(() => compressLogFile(binPath, 80, { allowedRoots: [allowedDir] }), /Binary file/);
+
+    // Symlink escape check (skip gracefully if OS denies symlink creation without admin)
+    const escapeLink = path.join(allowedDir, 'escape.log');
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(outsideLog, escapeLink);
+      symlinkCreated = true;
+    } catch {}
+    if (symlinkCreated) {
+      assert.throws(() => compressLogFile(escapeLink, 80, { allowedRoots: [allowedDir] }), /Access denied/);
+    }
+
+    // 2. Live MCP stdio E2E with --root allowedDir and TRIM_MAX_LOG_FILE_BYTES check
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js'), '--root', allowedDir], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        TRIM_CHECKPOINT_FILE: path.join(tmpDir, 'cp.json'),
+        TRIM_STATS_FILE: path.join(tmpDir, 'stats.jsonl'),
+      },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (msg) => child.stdin.write(`${JSON.stringify(msg)}\n`);
+    const waitForId = (id) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const t = setInterval(() => {
+          const found = responses.find((r) => r.id === id);
+          if (found) { clearInterval(t); resolve(found); }
+          else if (Date.now() - start > 5000) { clearInterval(t); reject(new Error(`Timeout id=${id}`)); }
+        }, 15);
+      });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'codex', version: '1.0' } } });
+      const initMsg = await waitForId(1);
+      assert.ok(initMsg.result.instructions.includes('filePath'), `instructions must guide filePath: ${initMsg.result.instructions}`);
+
+      // Verify model-visible tool count remains strictly 6 and schema includes filePath
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+      const listRes = await waitForId(2);
+      const modelTools = listRes.result.tools.filter((t) => !(t._meta && t._meta.ui && Array.isArray(t._meta.ui.visibility) && t._meta.ui.visibility.includes('app')));
+      assert.equal(modelTools.length, 6, `model-visible tools must remain 6, got ${modelTools.length}`);
+      const logTool = modelTools.find((t) => t.name === 'trim_compress_log');
+      assert.ok(logTool.inputSchema.properties.filePath, 'trim_compress_log schema must expose filePath');
+
+      // Compress via filePath over MCP -> recover raw traceback via refId
+      send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { filePath: logPath } } });
+      const mcpComp = await waitForId(3);
+      assert.ok(!mcpComp.result.isError, JSON.stringify(mcpComp.result));
+      const compText = mcpComp.result.content[0].text;
+      assert.ok(compText.includes('TRIM pytest: 1F/80P · pytest-run.log'), compText);
+      const refM = compText.match(/refId=([a-z0-9-]+)/);
+      const mcpSpanM = compText.match(/\[traceback raw L(\d+)-L(\d+)\]/);
+      assert.ok(refM && mcpSpanM, compText);
+
+      send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { refId: refM[1], startLine: Number(mcpSpanM[1]), endLine: Number(mcpSpanM[2]) } } });
+      const mcpRaw = await waitForId(4);
+      assert.ok(!mcpRaw.result.isError);
+      assert.ok(mcpRaw.result.content[0].text.includes('assert calc_fee(100) == 250\r\n'), mcpRaw.result.content[0].text);
+
+      // Root boundary enforced over MCP
+      send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { filePath: outsideLog } } });
+      const outsideRes = await waitForId(5);
+      assert.equal(outsideRes.result.isError, true);
+      assert.ok(outsideRes.result.content[0].text.includes('Access denied'), outsideRes.result.content[0].text);
+
+      // Mutual exclusivity checks over MCP: text+filePath, filePath+refId, text+refId, none
+      const invalidCases = [
+        { id: 6, args: { text: 'abc', filePath: logPath } },
+        { id: 7, args: { filePath: logPath, refId: refM[1] } },
+        { id: 8, args: { text: 'abc', refId: refM[1] } },
+        { id: 9, args: {} },
+      ];
+      for (const c of invalidCases) {
+        send({ jsonrpc: '2.0', id: c.id, method: 'tools/call', params: { name: 'trim_compress_log', arguments: c.args } });
+        const errRes = await waitForId(c.id);
+        assert.equal(errRes.result.isError, true, `case ${c.id} must error`);
+        assert.ok(errRes.result.content[0].text.includes('Provide exactly one of'), errRes.result.content[0].text);
+      }
     } finally {
       child.kill();
     }

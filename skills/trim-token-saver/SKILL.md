@@ -15,8 +15,8 @@ Minimize unnecessary input and output tokens **without sacrificing answer accura
 - **Unknown location in large files & docs (code, MD, PDF, DOCX, HWPX, HWP)**:
   - Use `mode="outline"` or `mode="excerpt"` + `query`, then lossless `mode="range"` (`startLine`, `endLine`) before editing or quoting.
 
-## 2. Logs, Diffs, JSON & CLI Output (`refId` Raw Recovery)
-- Call `trim_compress_log` first for verbose logs (> 50 lines), `git diff`, repetitive JSON arrays, or `tsc`/`eslint`/`pytest` output.
+## 2. Logs, Diffs, JSON & CLI Output (`filePath` & `refId` Raw Recovery)
+- Call `trim_compress_log` first for verbose logs (> 50 lines), `git diff`, repetitive JSON arrays, or `tsc`/`eslint`/`pytest` output — pass `filePath` directly for local log files so the server reads and compresses them before raw text enters context (or pass `text` for inline output).
 - When omitted code frames, warnings, or tracebacks are needed, call `trim_compress_log` with the returned `refId` + `startLine`/`endLine` (and `charOffset` if a long line was truncated) to recover the exact raw slice verbatim.
 
 ## 3. Difficulty-Scaled Output Budget (`TALE`) — Quality Guardrail
