@@ -464,7 +464,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.9.0');
+    assert.equal(initRes.result.serverInfo.version, '2.9.1');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -4150,6 +4150,133 @@ test('v2.9.0 CLI output compression (tsc & eslint): preserves file/line/col/code
       send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { refId: esRef, startLine: Number(esOmitSpan[1]), endLine: Number(esOmitSpan[2]) } } });
       const esRawRecovered = parseMcpBody((await waitForId(5)).result.content[0].text);
       assert.ok(esRawRecovered.body.includes('\x1b[33mwarning\x1b[39m') && esRawRecovered.body.includes('Unexpected console statement #30'), 'refId must recover omitted eslint warnings with original ANSI codes verbatim');
+    } finally {
+      child.kill();
+    }
+  } finally {
+    clearLogCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.9.1 CLI compression safety: mixed tsc+eslint+npm output never drops diagnostics, ruleless ESLint warnings preserved, and summary mismatch flags partial parse over MCP', async () => {
+  clearLogCache();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v291-test-'));
+  try {
+    // 1. Mixed npm script output containing tsc + eslint + npm ERR!
+    const mixedNpmLog = [
+      '> app@1.0.0 check',
+      '> tsc --noEmit && eslint .',
+      '',
+      'src/a.ts(5,1): error TS2322: Type \'string\' is not assignable to type \'number\'.',
+      '',
+      '/workspace/src/b.ts',
+      '  10:3  error  \'missingVar\' is not defined  no-undef',
+      '',
+      '✖ 1 problem (1 error, 0 warnings)',
+      'npm ERR! Lifecycle script `check` failed with error',
+    ].join('\n');
+    const mixedRes = compressLogText(mixedNpmLog, 25);
+    assert.equal(mixedRes.mode, 'log', 'mixed tsc+eslint log must not be hijacked as single-tool tsc');
+    assert.ok(mixedRes.text.includes('TS2322'), mixedRes.text);
+    assert.ok(mixedRes.text.includes('/workspace/src/b.ts') && mixedRes.text.includes('no-undef'), 'ESLint error must be preserved in mixed output');
+    assert.ok(mixedRes.text.includes('npm ERR!'), 'npm failure line must be preserved in mixed output');
+    assert.ok(mixedRes.refId);
+    assert.equal(readCachedLogRange(mixedRes.refId, 1, 10).text, mixedNpmLog);
+
+    // 2. Pure tsc with trailing npm ERR! preserves npm ERR! explicitly (never swallowed into diagnostic frame)
+    const tscWithNpmErr = [
+      '> tsc --noEmit --pretty',
+      'src/auth.ts:10:3 - error TS2345: Bad arg.',
+      '',
+      '10   bad(1);',
+      '     ~~~~~~',
+      '',
+      'Found 1 error in 1 file.',
+      'npm ERR! Exit status 2',
+    ].join('\n');
+    const tscErrRes = compressLogText(tscWithNpmErr, 20);
+    assert.equal(tscErrRes.mode, 'cli-tsc');
+    assert.ok(tscErrRes.text.includes('10:3 error TS2345: Bad arg. [raw L2-L5]'), tscErrRes.text);
+    assert.ok(tscErrRes.text.includes('additional non-tsc lines (1):') && tscErrRes.text.includes('[raw L8] npm ERR! Exit status 2'), tscErrRes.text);
+
+    // 3. ESLint stylish with ruleless file-ignored warning (0:0 warning File ignored...)
+    const eslintIgnoredLog = [
+      '/workspace/src/ignored.js',
+      '  0:0  warning  File ignored because of a matching ignore pattern. Use "--no-ignore" to override',
+      '',
+      '/workspace/src/app.js',
+      '  12:5  error  \'x\' is not defined  no-undef',
+      '',
+      '✖ 2 problems (1 error, 1 warning)',
+    ].join('\n');
+    const esIgnRes = compressLogText(eslintIgnoredLog, 20);
+    assert.equal(esIgnRes.mode, 'cli-eslint');
+    assert.equal(esIgnRes.errorCount, 1);
+    assert.equal(esIgnRes.warningCount, 1, 'ruleless file-ignored warning must be counted and preserved');
+    assert.equal(esIgnRes.partialParse, false);
+    assert.ok(esIgnRes.text.includes('0:0 warning (no-rule): File ignored because of a matching ignore pattern'), esIgnRes.text);
+    assert.ok(esIgnRes.text.includes('12:5 error no-undef:'), esIgnRes.text);
+
+    // 4. Summary count mismatch (unrecognized diagnostic line) flags partial parse and preserves unparsed line
+    const eslintMismatchLog = [
+      '/workspace/src/app.js',
+      '  12:5  error  \'x\' is not defined  no-undef',
+      '  CUSTOM_UNPARSED_DIAGNOSTIC: fatal lint plugin crash',
+      '',
+      '✖ 2 problems (2 errors, 0 warnings)',
+    ].join('\n');
+    const esMisRes = compressLogText(eslintMismatchLog, 20);
+    assert.equal(esMisRes.mode, 'cli-eslint');
+    assert.equal(esMisRes.partialParse, true, 'must flag partialParse when parsed count != reported summary');
+    assert.ok(esMisRes.text.includes('partial parse') && esMisRes.text.includes('parsed 1 error, 0 warnings vs reported 2 errors, 0 warnings'), esMisRes.text);
+    assert.ok(esMisRes.text.includes('[raw L3] CUSTOM_UNPARSED_DIAGNOSTIC: fatal lint plugin crash'), esMisRes.text);
+
+    // 5. Live MCP stdio E2E verification for mixed log, ruleless ESLint warning, and mismatch partial-parse header
+    const cpFile = path.join(tmpDir, 'cp.json');
+    const statsFile = path.join(tmpDir, 'stats.jsonl');
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: cpFile, TRIM_STATS_FILE: statsFile },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (msg) => child.stdin.write(`${JSON.stringify(msg)}\n`);
+    const waitForId = (id) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const t = setInterval(() => {
+          const found = responses.find((r) => r.id === id);
+          if (found) { clearInterval(t); resolve(found); }
+          else if (Date.now() - start > 5000) { clearInterval(t); reject(new Error(`Timeout id=${id}`)); }
+        }, 15);
+      });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'codex', version: '1.0' } } });
+      await waitForId(1);
+
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { text: mixedNpmLog } } });
+      const mixedMcp = (await waitForId(2)).result.content[0].text;
+      assert.ok(mixedMcp.includes('TS2322') && mixedMcp.includes('no-undef') && mixedMcp.includes('npm ERR!'), mixedMcp);
+
+      send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { text: eslintIgnoredLog } } });
+      const ignMcp = (await waitForId(3)).result.content[0].text;
+      assert.ok(ignMcp.includes('TRIM eslint: 1E/1W'), ignMcp);
+      assert.ok(ignMcp.includes('File ignored because of a matching ignore pattern'), ignMcp);
+
+      send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { text: eslintMismatchLog } } });
+      const misMcp = (await waitForId(4)).result.content[0].text;
+      assert.ok(misMcp.includes('partial parse: 1E/0W vs 2E/0W reported'), misMcp);
+      assert.ok(misMcp.includes('CUSTOM_UNPARSED_DIAGNOSTIC'), misMcp);
     } finally {
       child.kill();
     }
