@@ -818,7 +818,10 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
   const tokens = tokenizePdfContent(cleanedContent);
   const pieces = [];
   let activeFontName = null;
+  let activeFontSize = 12;
+  const gsStack = [];
   let inText = false;
+  let textY = null;
   let inArray = false;
   let arrayItems = [];
   let lineParts = [];
@@ -840,6 +843,12 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
     const joined = lineParts.join('').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     if (joined) pieces.push(joined);
     lineParts = [];
+  };
+
+  const lastPartEndsWithSpace = () => {
+    if (lineParts.length === 0) return true;
+    const last = lineParts[lineParts.length - 1];
+    return !last || /\s$/.test(last);
   };
 
   const decodeTokenString = (tok) => {
@@ -868,7 +877,11 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
       continue;
     }
     if (inArray) {
-      if (tok.type === 'literal' || tok.type === 'hex') arrayItems.push(tok);
+      if (tok.type === 'literal' || tok.type === 'hex') {
+        arrayItems.push(tok);
+      } else if (tok.type === 'word' && /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(tok.value)) {
+        arrayItems.push({ type: 'number', value: Number(tok.value) });
+      }
       continue;
     }
     if (tok.type !== 'word') {
@@ -878,13 +891,25 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
     }
 
     const op = tok.value;
-    if (op === 'BT') {
+    if (op === 'q') {
+      gsStack.push({ font: activeFontName, fontSize: activeFontSize });
+      operands.length = 0;
+    } else if (op === 'Q') {
+      if (gsStack.length > 0) {
+        const prev = gsStack.pop();
+        activeFontName = prev.font;
+        activeFontSize = prev.fontSize;
+      }
+      operands.length = 0;
+    } else if (op === 'BT') {
       inText = true;
+      textY = null;
       lineParts = [];
       operands.length = 0;
     } else if (op === 'ET') {
       flushTextBlock();
       inText = false;
+      textY = null;
       operands.length = 0;
     } else if (op === 'Do') {
       const nameTok = operands[operands.length - 1];
@@ -897,7 +922,11 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
       }
       operands.length = 0;
     } else if (op === 'Tf') {
-      // Pattern: /FontName size Tf
+      const sizeTok = operands[operands.length - 1];
+      if (sizeTok && sizeTok.type === 'number') {
+        const sz = Number(sizeTok.value);
+        if (Number.isFinite(sz) && sz > 0) activeFontSize = sz;
+      }
       const nameTok = operands.length >= 2 && operands[operands.length - 2].type === 'name'
         ? operands[operands.length - 2]
         : operands.findLast ? operands.findLast((t) => t.type === 'name') : null;
@@ -913,12 +942,47 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
     } else if (inText && op === 'TJ') {
       const arrTok = operands[operands.length - 1];
       if (arrTok && arrTok.type === 'array') {
+        let pendingSpace = false;
         for (const item of arrTok.value) {
-          lineParts.push(decodeTokenString(item));
+          if (item.type === 'number') {
+            // In PDF TJ arrays, negative numbers advance rightward (in 1/1000 em units);
+            // values <= -180 represent word spacing rather than tight kerning.
+            if (item.value <= -180) pendingSpace = true;
+          } else {
+            const decoded = decodeTokenString(item);
+            if (!decoded) continue;
+            if (pendingSpace && !lastPartEndsWithSpace() && !/^\s/.test(decoded)) {
+              lineParts.push(' ');
+            }
+            pendingSpace = false;
+            lineParts.push(decoded);
+          }
         }
       }
       operands.length = 0;
-    } else if (inText && (op === 'Td' || op === 'TD' || op === 'T*')) {
+    } else if (inText && op === 'Tm') {
+      // a b c d e f Tm -> f is vertical coordinate
+      if (operands.length >= 6) {
+        const newY = Number(operands[operands.length - 1].value);
+        if (Number.isFinite(newY)) {
+          if (textY !== null && Math.abs(newY - textY) > 1.5 && lineParts.length > 0) {
+            lineParts.push('\n');
+          }
+          textY = newY;
+        }
+      }
+      operands.length = 0;
+    } else if (inText && (op === 'Td' || op === 'TD')) {
+      const tx = operands.length >= 2 ? Number(operands[operands.length - 2].value) : NaN;
+      const ty = operands.length >= 1 ? Number(operands[operands.length - 1].value) : NaN;
+      if (Number.isFinite(ty) && Math.abs(ty) > 1.5) {
+        if (lineParts.length > 0) lineParts.push('\n');
+        textY = (textY === null ? 0 : textY) + ty;
+      } else if (Number.isFinite(tx) && tx > 2 && !lastPartEndsWithSpace()) {
+        lineParts.push(' ');
+      }
+      operands.length = 0;
+    } else if (inText && op === 'T*') {
       if (lineParts.length > 0) lineParts.push('\n');
       operands.length = 0;
     } else if (/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(op)) {

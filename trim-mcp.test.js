@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.4.7');
+    assert.equal(initRes.result.serverInfo.version, '2.4.8');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -1504,6 +1504,59 @@ test('v2.4.7 audit round-8 regressions: page text containing beginbfchar, % comm
     const mktRes = readFileExcerpt(mktPath, '', 1200);
     assert.ok(mktRes.text.includes('MARKET report'), `expected MARKET report in "${mktRes.text}"`);
     assert.ok(mktRes.text.includes('Nested (ET) note'), `expected Nested (ET) note in "${mktRes.text}"`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.4.8 audit round-9 regressions: PDF q/Q font state restore, Tm line breaks, and TJ word spacing', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-r9-test-'));
+  try {
+    // 1. q/Q graphics state save & restore active font: 가가가가 -> 나나나나 -> 가가가가
+    const cmap1 = zlib.deflateSync(Buffer.from('begincmap\n1 beginbfchar\n<0001> <AC00>\nendbfchar\nendcmap', 'latin1'));
+    const cmap2 = zlib.deflateSync(Buffer.from('begincmap\n1 beginbfchar\n<0001> <B098>\nendbfchar\nendcmap', 'latin1'));
+    const qStream = zlib.deflateSync(
+      Buffer.from(
+        'BT /F1 12 Tf <0001000100010001> Tj ET\n' +
+        'q\n' +
+        'BT /F2 12 Tf <0001000100010001> Tj ET\n' +
+        'Q\n' +
+        'BT <0001000100010001> Tj ET\n',
+        'latin1'
+      )
+    );
+    const qPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n', 'latin1'),
+      Buffer.from('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 8 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('4 0 obj\n<< /Type /Font /ToUnicode 6 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('5 0 obj\n<< /Type /Font /ToUnicode 7 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`6 0 obj\n<< /Length ${cmap1.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), cmap1, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`7 0 obj\n<< /Length ${cmap2.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), cmap2, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`8 0 obj\n<< /Length ${qStream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), qStream, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const qPath = path.join(tmpDir, 'q-restore.pdf');
+    fs.writeFileSync(qPath, qPdf);
+    assert.equal(readFileExcerpt(qPath, '', 1200).text, '가가가가\n나나나나\n가가가가');
+
+    // 2. Tm vertical line breaks + TJ negative kerning word spacing
+    const tmTjStream = zlib.deflateSync(
+      Buffer.from(
+        'BT /F1 12 Tf 1 0 0 1 72 720 Tm (First line) Tj 1 0 0 1 72 700 Tm (Second line) Tj 1 0 0 1 72 680 Tm [(First) -250 (word)] TJ ET',
+        'latin1'
+      )
+    );
+    const tmTjPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n', 'latin1'),
+      Buffer.from('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Length ${tmTjStream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), tmTjStream, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const tmPath = path.join(tmpDir, 'tm-tj.pdf');
+    fs.writeFileSync(tmPath, tmTjPdf);
+    assert.equal(readFileExcerpt(tmPath, '', 1200).text, 'First line\nSecond line\nFirst word');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
