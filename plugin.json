@@ -1,14 +1,14 @@
 {
   "name": "trim-mcp",
-  "version": "2.0.0",
-  "description": "Zero-dependency MCP server & Agent Skill implementing quality-preserving token reduction (BM25 + Korean/code excerpting, outline/range lossless reading, folder search, ANSI/JSON log compression, and TALE/CONCISON).",
+  "version": "2.2.0",
+  "description": "Zero-dependency MCP server & Agent Skill implementing quality-preserving token reduction with adaptive platform profiles (Claude, Antigravity, Gemini, ChatGPT/Codex), Korean PDF CMap & EUC-KR parsing, BM25/outline/range reading, folder search, lossless JSON compaction, and cross-chat checkpoints.",
   "author": "jihun18",
   "license": "MIT",
   "repository": "https://github.com/jihun18/trim-mcp",
   "mcpServers": {
     "trim": {
       "command": "node",
-      "args": ["./mcp-server.js"]
+      "args": ["./mcp-server.js", "--profile", "antigravity"]
     }
   },
   "skills": [

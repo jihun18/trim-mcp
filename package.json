@@ -1,10 +1,11 @@
 {
   "name": "trim-mcp",
-  "version": "2.0.0",
-  "description": "Zero-dependency MCP server & skill plugin for Claude Desktop, Claude Code, Antigravity, Codex, and Cursor — cuts tokens without sacrificing output quality.",
+  "version": "2.2.0",
+  "description": "Zero-dependency MCP server & skill plugin with adaptive platform profiles for Claude Desktop, Claude Code, Antigravity, Gemini CLI, Codex/ChatGPT, and Cursor — cuts tokens without sacrificing output quality.",
   "main": "mcp-server.js",
   "bin": {
-    "trim-mcp": "./mcp-server.js"
+    "trim-mcp": "./mcp-server.js",
+    "trim-mcp-install": "./install.js"
   },
   "scripts": {
     "start": "node mcp-server.js",

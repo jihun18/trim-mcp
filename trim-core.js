@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const {
   TEXT_EXTENSIONS,
@@ -8,6 +9,7 @@ const {
   normalizeExt,
   isSupportedDocumentExt,
   isBinaryDocumentExt,
+  decodeTextBuffer,
   extractDocumentText,
 } = require('./doc-parser');
 
@@ -591,17 +593,20 @@ function loadFileTextCached(filePath) {
   const ext = normalizeExt(name);
   let rawText = '';
   let format = ext.replace(/^\./, '') || 'txt';
+  let encoding = 'utf-8';
 
+  const buf = fs.readFileSync(resolved);
   if (isBinaryDocumentExt(ext)) {
-    const buf = fs.readFileSync(resolved);
     const parsed = extractDocumentText(buf, name, { maxChars: 2_000_000 });
     rawText = parsed && parsed.text ? parsed.text : '';
     format = (parsed && parsed.format) || format;
   } else {
-    rawText = fs.readFileSync(resolved, 'utf8');
+    const decoded = decodeTextBuffer(buf);
+    rawText = decoded.text;
+    encoding = decoded.encoding;
   }
 
-  const entry = { file: name, path: resolved, ext, format, rawText, size: stat.size };
+  const entry = { file: name, path: resolved, ext, format, encoding, rawText, size: stat.size };
   fileCache.set(cacheKey, entry);
   if (fileCache.size > FILE_CACHE_MAX) {
     const oldestKey = fileCache.keys().next().value;
@@ -620,18 +625,18 @@ function readFileExcerpt(filePath, query = '', maxChars = 4800, options = {}) {
 
   if (mode === 'outline') {
     const res = buildOutline(loaded.rawText, loaded.ext, maxChars);
-    return { file: loaded.file, path: loaded.path, format: loaded.format, mode: 'outline', cached: loaded.cached, ...res };
+    return { file: loaded.file, path: loaded.path, format: loaded.format, encoding: loaded.encoding, mode: 'outline', cached: loaded.cached, ...res };
   }
   if (mode === 'range') {
     const res = readLineRange(loaded.rawText, options.startLine, options.endLine, maxChars);
-    return { file: loaded.file, path: loaded.path, format: loaded.format, mode: 'range', cached: loaded.cached, ...res };
+    return { file: loaded.file, path: loaded.path, format: loaded.format, encoding: loaded.encoding, mode: 'range', cached: loaded.cached, ...res };
   }
 
   const res = selectRelevantExcerpt(loaded.rawText, query, maxChars, {
     ext: loaded.ext,
     includeLineHeaders: options.includeLineHeaders,
   });
-  return { file: loaded.file, path: loaded.path, format: loaded.format, mode: 'excerpt', cached: loaded.cached, ...res };
+  return { file: loaded.file, path: loaded.path, format: loaded.format, encoding: loaded.encoding, mode: 'excerpt', cached: loaded.cached, ...res };
 }
 
 /**
@@ -1008,6 +1013,141 @@ function evaluateBudget(prompt, concise = false) {
   };
 }
 
+/**
+ * 5. Cross-chat compact checkpoint (saves ~85-95% tokens vs continuing long conversations)
+ */
+function getCheckpointFilePath(customPath) {
+  if (customPath) return path.resolve(String(customPath));
+  if (process.env.TRIM_CHECKPOINT_FILE) return path.resolve(process.env.TRIM_CHECKPOINT_FILE);
+  return path.join(os.homedir(), '.trim-mcp', 'checkpoints.json');
+}
+
+function readCheckpointStore(storePath) {
+  if (!fs.existsSync(storePath)) return {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(storePath, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeCheckpointStore(storePath, store) {
+  fs.mkdirSync(path.dirname(storePath), { recursive: true });
+  fs.writeFileSync(storePath, JSON.stringify(store, null, 2), 'utf8');
+}
+
+function cleanList(items, maxItems = 12, maxItemChars = 220) {
+  if (!Array.isArray(items)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of items) {
+    const s = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, maxItemChars);
+    if (!s || seen.has(s)) continue;
+    seen.add(s);
+    out.push(s);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function formatCheckpointHandoff(id, cp) {
+  const lines = [`[TRIM Checkpoint: ${id} · ${cp.updatedAt}]`];
+  if (cp.goal) lines.push(`Goal: ${cp.goal}`);
+  if (cp.decisions && cp.decisions.length > 0) {
+    lines.push('Decisions:');
+    for (const d of cp.decisions) lines.push(`- ${d}`);
+  }
+  if (cp.files && cp.files.length > 0) {
+    lines.push(`Files: ${cp.files.join(', ')}`);
+  }
+  if (cp.next && cp.next.length > 0) {
+    lines.push('Next:');
+    for (const n of cp.next) lines.push(`- ${n}`);
+  }
+  if (cp.notes) lines.push(`Notes: ${cp.notes}`);
+  return lines.join('\n');
+}
+
+function manageCheckpoint(params = {}) {
+  const action = String(params.action || 'list').toLowerCase();
+  const id = String(params.id || 'default').trim().replace(/[^a-zA-Z0-9가-힣._-]/g, '_').slice(0, 64) || 'default';
+  const storePath = getCheckpointFilePath(params.storePath);
+  const store = readCheckpointStore(storePath);
+
+  if (action === 'save') {
+    const entry = {
+      goal: String(params.goal || '').replace(/\s+/g, ' ').trim().slice(0, 300),
+      decisions: cleanList(params.decisions, 12, 240),
+      files: cleanList(params.files, 16, 180),
+      next: cleanList(params.next, 10, 220),
+      notes: String(params.notes || '').replace(/\s+/g, ' ').trim().slice(0, 400),
+      updatedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+    };
+    store[id] = entry;
+    writeCheckpointStore(storePath, store);
+    const handoff = formatCheckpointHandoff(id, entry);
+    return {
+      action: 'save',
+      id,
+      estimatedTokens: estimateTokens(handoff),
+      text: `Saved checkpoint "${id}" (~${estimateTokens(handoff)} tokens). Start a fresh chat and call trim_checkpoint(action="load", id="${id}") to resume cleanly.\n\n${handoff}`,
+    };
+  }
+
+  if (action === 'load') {
+    const entry = store[id];
+    if (!entry) {
+      const available = Object.keys(store);
+      return {
+        action: 'load',
+        id,
+        found: false,
+        text: available.length > 0
+          ? `Checkpoint "${id}" not found. Available: ${available.join(', ')}`
+          : `Checkpoint "${id}" not found (no saved checkpoints yet).`,
+      };
+    }
+    const handoff = formatCheckpointHandoff(id, entry);
+    return {
+      action: 'load',
+      id,
+      found: true,
+      estimatedTokens: estimateTokens(handoff),
+      text: handoff,
+    };
+  }
+
+  if (action === 'delete') {
+    const existed = Object.prototype.hasOwnProperty.call(store, id);
+    if (existed) {
+      delete store[id];
+      writeCheckpointStore(storePath, store);
+    }
+    return {
+      action: 'delete',
+      id,
+      deleted: existed,
+      text: existed ? `Deleted checkpoint "${id}".` : `Checkpoint "${id}" did not exist.`,
+    };
+  }
+
+  // list
+  const keys = Object.keys(store).sort((a, b) => String(store[b].updatedAt || '').localeCompare(String(store[a].updatedAt || '')));
+  if (keys.length === 0) {
+    return { action: 'list', count: 0, text: '(No saved checkpoints)' };
+  }
+  const rows = keys.map((k) => {
+    const c = store[k];
+    return `- ${k} (${c.updatedAt || 'n/a'}): ${c.goal || '(no goal)'}`;
+  });
+  return {
+    action: 'list',
+    count: keys.length,
+    text: `[TRIM Checkpoints: ${keys.length}]\n${rows.join('\n')}`,
+  };
+}
+
 module.exports = {
   tokenizeText,
   extractQueryTerms,
@@ -1019,5 +1159,6 @@ module.exports = {
   compressLogText,
   evaluateBudget,
   estimateTokens,
+  manageCheckpoint,
   clearFileCache,
 };

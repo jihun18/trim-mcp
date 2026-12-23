@@ -350,9 +350,143 @@ function decodePdfLiteral(str) {
     .replace(/\\([0-7]{1,3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8)));
 }
 
-function decodePdfHex(hex) {
-  const clean = hex.replace(/\s+/g, '');
+function decodeTextBuffer(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length === 0) return { text: '', encoding: 'utf-8' };
+  // UTF-8 BOM
+  if (buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF) {
+    return { text: buf.subarray(3).toString('utf8'), encoding: 'utf-8' };
+  }
+  // UTF-16LE BOM
+  if (buf.length >= 2 && buf[0] === 0xFF && buf[1] === 0xFE) {
+    return { text: buf.subarray(2).toString('utf16le'), encoding: 'utf-16le' };
+  }
+  // UTF-16BE BOM
+  if (buf.length >= 2 && buf[0] === 0xFE && buf[1] === 0xFF) {
+    const swapped = Buffer.allocUnsafe(buf.length - 2);
+    for (let i = 2; i + 1 < buf.length; i += 2) {
+      swapped[i - 2] = buf[i + 1];
+      swapped[i - 1] = buf[i];
+    }
+    return { text: swapped.toString('utf16le'), encoding: 'utf-16be' };
+  }
+  // Try strict UTF-8 first
+  try {
+    const strictUtf8 = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+    return { text: strictUtf8, encoding: 'utf-8' };
+  } catch {
+    // Fallback to EUC-KR / CP949 (common on Windows Korean .txt/.csv/.log files)
+    try {
+      const eucKr = new TextDecoder('euc-kr').decode(buf);
+      return { text: eucKr, encoding: 'euc-kr' };
+    } catch {
+      return { text: buf.toString('utf8'), encoding: 'utf-8' };
+    }
+  }
+}
+
+function decodeHexToUnicode(hex) {
+  const clean = String(hex || '').replace(/\s+/g, '');
   if (!clean) return '';
+  const padded = clean.length % 2 === 1 ? clean + '0' : clean;
+  const bytes = Buffer.from(padded, 'hex');
+  if (bytes.length >= 2 && bytes.length % 2 === 0) {
+    const chars = [];
+    for (let i = 0; i + 1 < bytes.length; i += 2) {
+      const code = (bytes[i] << 8) | bytes[i + 1];
+      if (code !== 0) chars.push(String.fromCharCode(code));
+    }
+    return chars.join('');
+  }
+  return bytes.toString('latin1');
+}
+
+/**
+ * Parse PDF ToUnicode CMap streams (beginbfchar / beginbfrange) for Korean/CJK CIDFonts.
+ */
+function parseToUnicodeCMap(cmapText, targetMap, keyLens) {
+  const text = String(cmapText || '');
+
+  // 1. beginbfchar ... endbfchar
+  const bfCharRe = /beginbfchar([\s\S]*?)endbfchar/g;
+  let m;
+  while ((m = bfCharRe.exec(text)) !== null) {
+    const pairRe = /<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g;
+    let pm;
+    while ((pm = pairRe.exec(m[1])) !== null) {
+      const src = pm[1].toUpperCase();
+      const dst = decodeHexToUnicode(pm[2]);
+      if (dst) {
+        targetMap.set(src, dst);
+        keyLens.add(src.length);
+      }
+    }
+  }
+
+  // 2. beginbfrange ... endbfrange
+  const bfRangeRe = /beginbfrange([\s\S]*?)endbfrange/g;
+  while ((m = bfRangeRe.exec(text)) !== null) {
+    const body = m[1];
+    const lineRe = /<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(?:<([0-9A-Fa-f]+)>|\[([^\]]+)\])/g;
+    let lm;
+    while ((lm = lineRe.exec(body)) !== null) {
+      const startHex = lm[1].toUpperCase();
+      const endHex = lm[2].toUpperCase();
+      const width = startHex.length;
+      const startCode = parseInt(startHex, 16);
+      const endCode = parseInt(endHex, 16);
+      if (!Number.isFinite(startCode) || !Number.isFinite(endCode) || endCode < startCode) continue;
+      // Guard against malformed massive ranges
+      const span = Math.min(endCode - startCode, 4096);
+      keyLens.add(width);
+
+      if (lm[3] !== undefined) {
+        const baseDst = parseInt(lm[3], 16);
+        if (!Number.isFinite(baseDst)) continue;
+        for (let off = 0; off <= span; off++) {
+          const srcKey = (startCode + off).toString(16).toUpperCase().padStart(width, '0');
+          const codePoint = baseDst + off;
+          if (codePoint > 0 && codePoint <= 0xFFFF) {
+            targetMap.set(srcKey, String.fromCharCode(codePoint));
+          }
+        }
+      } else if (lm[4] !== undefined) {
+        const arrHexes = [...lm[4].matchAll(/<([0-9A-Fa-f]+)>/g)].map((x) => x[1]);
+        for (let off = 0; off <= span && off < arrHexes.length; off++) {
+          const srcKey = (startCode + off).toString(16).toUpperCase().padStart(width, '0');
+          const dst = decodeHexToUnicode(arrHexes[off]);
+          if (dst) targetMap.set(srcKey, dst);
+        }
+      }
+    }
+  }
+}
+
+function decodePdfHex(hex, cmap = null, cmapKeyLens = null) {
+  const clean = String(hex || '').replace(/\s+/g, '').toUpperCase();
+  if (!clean) return '';
+
+  // Try ToUnicode CMap decoding first (handles Korean/CJK Identity-H CIDFonts)
+  if (cmap && cmap.size > 0) {
+    const lens = cmapKeyLens && cmapKeyLens.length > 0 ? cmapKeyLens : [4, 2];
+    for (const step of lens) {
+      if (clean.length % step !== 0) continue;
+      const decoded = [];
+      let hits = 0;
+      const total = clean.length / step;
+      for (let i = 0; i < clean.length; i += step) {
+        const key = clean.slice(i, i + step);
+        const mapped = cmap.get(key);
+        if (mapped !== undefined) {
+          decoded.push(mapped);
+          hits += 1;
+        }
+      }
+      if (hits > 0 && hits / total >= 0.5) {
+        return decoded.join('');
+      }
+    }
+  }
+
   const bytes = Buffer.from(clean.length % 2 === 1 ? clean + '0' : clean, 'hex');
   if (bytes.length >= 2 && bytes[0] === 0xFE && bytes[1] === 0xFF) {
     // UTF-16BE
@@ -365,14 +499,14 @@ function decodePdfHex(hex) {
   return bytes.toString('latin1');
 }
 
-function extractTextFromPdfContent(content) {
+function extractTextFromPdfContent(content, cmap = null, cmapKeyLens = null) {
   const pieces = [];
   const btRegex = /BT([\s\S]*?)ET/g;
   let m;
   while ((m = btRegex.exec(content)) !== null) {
     const block = m[1];
-    // Match TJ arrays [...] TJ or single (...) Tj or <hex> Tj
-    const opRegex = /\[((?:[^\]\\]|\\.)*)\]\s*TJ|\(((?:[^)\\]|\\.)*)\)\s*(?:Tj|'|")|<([0-9A-Fa-f\s]+)>\s*Tj/g;
+    // Match TJ arrays [...] TJ, single (...) Tj, <hex> Tj, or T* line breaks
+    const opRegex = /\[((?:[^\]\\]|\\.)*)\]\s*TJ|\(((?:[^)\\]|\\.)*)\)\s*(?:Tj|'|")|<([0-9A-Fa-f\s]+)>\s*(?:Tj|'|")|(\bT\*|\b-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?\s+T[dD]\b)/g;
     let om;
     const lineParts = [];
     while ((om = opRegex.exec(block)) !== null) {
@@ -381,15 +515,17 @@ function extractTextFromPdfContent(content) {
         let am;
         while ((am = arrRegex.exec(om[1])) !== null) {
           if (am[1] !== undefined) lineParts.push(decodePdfLiteral(am[1]));
-          else if (am[2] !== undefined) lineParts.push(decodePdfHex(am[2]));
+          else if (am[2] !== undefined) lineParts.push(decodePdfHex(am[2], cmap, cmapKeyLens));
         }
       } else if (om[2] !== undefined) {
         lineParts.push(decodePdfLiteral(om[2]));
       } else if (om[3] !== undefined) {
-        lineParts.push(decodePdfHex(om[3]));
+        lineParts.push(decodePdfHex(om[3], cmap, cmapKeyLens));
+      } else if (om[4] !== undefined && lineParts.length > 0) {
+        lineParts.push('\n');
       }
     }
-    const joined = lineParts.join('').trim();
+    const joined = lineParts.join('').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     if (joined) pieces.push(joined);
   }
   return pieces.join('\n');
@@ -400,8 +536,11 @@ function extractPdfText(buf) {
     return '';
   }
   const latin = buf.toString('latin1');
-  const chunks = [];
   const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  const decodedStreams = [];
+  const cmap = new Map();
+  const keyLenSet = new Set();
+
   let m;
   while ((m = streamRegex.exec(latin)) !== null) {
     const raw = Buffer.from(m[1], 'latin1');
@@ -415,13 +554,25 @@ function extractPdfText(buf) {
         decoded = m[1];
       }
     }
-    if (decoded && decoded.includes('BT')) {
-      const txt = extractTextFromPdfContent(decoded);
-      if (txt) chunks.push(txt);
+    if (!decoded) continue;
+    if (decoded.includes('beginbfchar') || decoded.includes('beginbfrange')) {
+      parseToUnicodeCMap(decoded, cmap, keyLenSet);
+    }
+    if (decoded.includes('BT')) {
+      decodedStreams.push(decoded);
     }
   }
+
+  // Prefer longer key widths first (4-hex-char CIDFont before 2-hex-char)
+  const cmapKeyLens = [...keyLenSet].sort((a, b) => b - a);
+
+  const chunks = [];
+  for (const s of decodedStreams) {
+    const txt = extractTextFromPdfContent(s, cmap, cmapKeyLens);
+    if (txt) chunks.push(txt);
+  }
   if (chunks.length === 0 && latin.includes('BT')) {
-    const direct = extractTextFromPdfContent(latin);
+    const direct = extractTextFromPdfContent(latin, cmap, cmapKeyLens);
     if (direct) chunks.push(direct);
   }
   return chunks.join('\n').replace(/\n{3,}/g, '\n\n').trim();
@@ -453,7 +604,7 @@ function extractDocumentText(buf, fileName = '', options = {}) {
   let format = ext.replace(/^\./, '') || 'text';
 
   if (TEXT_EXTENSIONS.has(ext)) {
-    text = buf.toString('utf8');
+    text = decodeTextBuffer(buf).text;
   } else if (ext === '.docx') {
     text = extractDocxText(buf);
   } else if (ext === '.hwpx') {
@@ -486,6 +637,8 @@ module.exports = {
   normalizeExt,
   isSupportedDocumentExt,
   isBinaryDocumentExt,
+  decodeTextBuffer,
+  parseToUnicodeCMap,
   extractDocumentText,
   extractDocxText,
   extractHwpxText,

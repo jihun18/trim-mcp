@@ -1,6 +1,6 @@
 ---
 name: trim-token-saver
-description: Apply TRIM v2.0 quality-preserving token-saving techniques (BM25 + Korean/code query-aware excerpting, outline/range lossless reading, folder search, ANSI/JSON log compression, Plan-and-Budget, TALE, and CONCISON).
+description: Apply TRIM v2.1 quality-preserving token-saving techniques (BM25 + Korean/code excerpting, Korean PDF CMap & EUC-KR parsing, outline/range lossless reading, folder search, ANSI/JSON log compression, cross-chat checkpoints, Plan-and-Budget, TALE, and CONCISON).
 ---
 
 # TRIM Token Saver (v2.0)
@@ -24,6 +24,7 @@ Minimize unnecessary input and output tokens **without sacrificing answer accura
   - **Complex**: <= 800 words unless the user asks for an exhaustive write-up (`자세히`, `detailed`).
 - Call `trim_budget_check` when unsure about the right effort tier.
 
-## 4. Sub-step Focus (`Plan-and-Budget`) & Anti-Overthinking (`CONCISON`)
+## 4. Sub-step Focus (`Plan-and-Budget`), Anti-Overthinking (`CONCISON`) & Checkpoints
 - For complex tasks, briefly outline 2–4 sub-steps and spend reasoning budget on the hardest step.
 - Omit greetings, question restatement, and redundant closing summaries; lead with the direct answer or code, and stop once verified.
+- When a conversation gets long, save a dense handoff with `trim_checkpoint(action="save")` so the user can open a fresh chat and resume via `trim_checkpoint(action="load")` without re-sending old history.

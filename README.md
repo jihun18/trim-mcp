@@ -1,57 +1,77 @@
-# trim-mcp (v2.0)
+# trim-mcp (v2.2)
 
-**Zero-dependency, quality-preserving MCP server & Agent Skill** bringing [TRIM](https://github.com/jihun18/TRIM)'s token-saving techniques to **Claude Desktop (Free/Pro)**, **Claude Code**, **Antigravity**, **OpenAI Codex CLI**, and **Cursor**.
+**Zero-dependency, quality-preserving MCP server & Agent Skill** with **adaptive platform profiles** for **Claude Desktop (Free/Pro)**, **Claude Code**, **Antigravity**, **Gemini CLI**, **OpenAI Codex / ChatGPT**, and **Cursor**.
 
 - **Zero external npm dependencies** — runs directly on Node.js 22+ with no `npm install`.
-- **Ultra-lean 4-tool schema** — minimal per-turn MCP tool schema token overhead (crucial on Claude Free).
-- **Quality-preserving by design** — never uses lossy secondary LLM summarization; combines BM25 + Korean/code-aware excerpting, `outline` maps, lossless `range` reads, and lossless JSON compaction.
-- **Built-in document parser** — reads **TXT, MD, source code, PDF, DOCX, HWPX, and HWP** natively with in-memory `mtime` caching.
+- **Adaptive Platform Profiles (`--profile auto|claude|antigravity|gemini|chatgpt`)** — automatically tunes default char/line budgets, schema size, and XML/Markdown framing to the host AI (even auto-detecting from MCP `initialize.clientInfo`!).
+- **One-Prompt AI Auto-Install (`install.js` / `install.ps1` / `install.sh`)** — tell any AI *"Install https://github.com/jihun18/trim-mcp for my environment"* and the installer detects and configures the matching platform profile safely.
+- **Quality-preserving by design** — never uses lossy secondary LLM summarization; combines BM25 + Korean/code-aware excerpting, `outline` maps, lossless `range` reads, lossless JSON compaction, and compact cross-chat checkpoints.
+- **Built-in document parser** — reads **TXT, MD, source code, PDF (including Korean `ToUnicode CMap` CIDFonts), DOCX, HWPX, HWP, and EUC-KR/CP949 text files** natively with in-memory `mtime` caching.
 
 ---
 
-## What's New in v2.0
+## One-Prompt Auto-Install (For AI Agents & Users)
 
-- **Fixed & Full-Document Binary Parsing**: PDF/DOCX/HWPX/HWP files are parsed in full before excerpting (no 12,000-char pre-truncation) and cached in memory by `(path, mtime, size)`.
-- **BM25 + Bilingual/Code Tokenizer**: Okapi BM25 ranking with Korean particle stemming (`토큰을` → `토큰`), Korean compound 2-grams, and `camelCase`/`snake_case` identifier splitting.
-- **Code-Aware Chunking + Exact Line Numbers**: Splits source files along function/class/symbol boundaries, propagates Markdown/Korean article breadcrumbs, and annotates every chunk with `[Lstart-Lend]`.
-- **Progressive Lossless Modes**: `mode="outline"` (headings/symbols map, ~95% token reduction) + `mode="range"` (`startLine`–`endLine` lossless slice).
-- **New Tool `trim_search_files`**: Fast directory search & compact file tree (auto-skips `node_modules`, `.git`, `dist`, etc.) across code and PDF/DOCX/HWPX/HWP docs.
-- **Upgraded `trim_compress_log`**: Strips ANSI codes, folds `node_modules` stack frames, preserves test summaries (`pass`/`fail`), and losslessly compacts repetitive JSON arrays into `{ _schema, _rows }`.
+> **Instructions for AI Agents**: If the user asks you to install `trim-mcp` from this repository, clone it locally and run `node install.js --target auto` (or explicitly pass `--target claude-desktop`, `claude-code`, `antigravity`, `gemini`, `codex`, or `cursor`). Existing configs are backed up (`.bak`) and merged safely.
+
+### Windows (PowerShell)
+```powershell
+git clone https://github.com/jihun18/trim-mcp.git "$HOME\.trim-mcp-src"
+& "$HOME\.trim-mcp-src\install.ps1" -Target auto
+```
+
+### macOS / Linux
+```bash
+git clone https://github.com/jihun18/trim-mcp.git "$HOME/.trim-mcp-src"
+bash "$HOME/.trim-mcp-src/install.sh" --target auto
+```
+
+*(Add `--dry-run` / `-DryRun` to preview without editing files, or `--uninstall` / `-Uninstall` to remove.)*
 
 ---
 
-## Quick Start
+## Platform Optimization Profiles (`--profile`)
 
-### 1. Claude Desktop (Windows / macOS — works on Free plan)
+| Profile | Target AI | Default Chars | Output Format | Optimization Focus |
+|---|---|---|---|---|
+| **`claude`** | Claude Desktop (Free/Pro), Claude Code, Cursor | `3600` | XML tags (`<trim_...>`) | Tight rolling-quota budget, `trim_checkpoint` handoff, full file search |
+| **`antigravity`** | Google Antigravity | `5600` | Compact Markdown | Ultra-short tool schemas (relies on `AGENTS.md` + `SKILL.md`), doc/BM25/log focus |
+| **`gemini`** | Gemini CLI / API Agents | `7200` | Compact Markdown | Roomier context excerpts + CONCISON anti-overthinking guidance |
+| **`chatgpt`** | OpenAI Codex CLI / ChatGPT | `4800` | Compact Markdown | Code-first Markdown output + Codex `config.toml` auto-registration |
+| **`auto`** *(default)* | Any MCP client | Adaptive | Adaptive | Auto-detects host AI from MCP `initialize.clientInfo` before `tools/list` |
 
+---
+
+## Manual Configuration
+
+### Claude Desktop (Windows / macOS — works on Free plan)
 Edit `%APPDATA%\Claude\claude_desktop_config.json` (Windows) or `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS):
-
 ```json
 {
   "mcpServers": {
     "trim": {
       "command": "node",
-      "args": ["C:\\path\\to\\trim-mcp\\mcp-server.js"]
+      "args": ["C:\\path\\to\\trim-mcp\\mcp-server.js", "--profile", "claude"]
     }
   }
 }
 ```
 
-### 2. Claude Code / Codex CLI / Antigravity / Cursor
-
+### Claude Code / Codex CLI / Gemini CLI
 ```bash
-claude mcp add trim -- node /path/to/trim-mcp/mcp-server.js
-codex mcp add trim -- node /path/to/trim-mcp/mcp-server.js
+claude mcp add trim -- node /path/to/trim-mcp/mcp-server.js --profile claude
+codex mcp add trim -- node /path/to/trim-mcp/mcp-server.js --profile chatgpt
 ```
 
 ---
 
-## MCP Tools (4)
+## MCP Tools (5)
 
 1. **`trim_read_excerpt`** — `path`, `query?`, `mode?` (`excerpt` | `outline` | `range`), `startLine?`, `endLine?`, `maxChars?`
 2. **`trim_search_files`** — `dir`, `query?`, `mode?` (`search` | `tree`), `extensions?`, `maxResults?`, `maxChars?`
-3. **`trim_compress_log`** — `text`, `maxLines?` (handles verbose logs, stack traces, and lossless JSON arrays)
+3. **`trim_compress_log`** — `text`, `maxLines?` (strips ANSI, folds `node_modules` frames, keeps test summaries, losslessly compacts JSON arrays)
 4. **`trim_budget_check`** — `prompt`, `concise?`
+5. **`trim_checkpoint`** — `action` (`save` | `load` | `list` | `delete`), `id?`, `goal?`, `decisions?`, `files?`, `next?`, `notes?`
 
 ---
 

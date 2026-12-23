@@ -15,8 +15,11 @@ const {
   searchFiles,
   compressLogText,
   evaluateBudget,
+  manageCheckpoint,
   clearFileCache,
 } = require('./trim-core');
+const { getProfile, detectProfileFromClientInfo } = require('./profiles');
+const { runInstaller } = require('./install');
 
 /**
  * Helper: Build a minimal valid ZIP archive (stored method 0) in pure Node.js
@@ -74,6 +77,39 @@ function buildMiniPdf(text) {
   return Buffer.concat([
     Buffer.from('%PDF-1.4\n1 0 obj\n<< /Length ' + streamData.length + ' /Filter /FlateDecode >>\nstream\n', 'latin1'),
     streamData,
+    Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+  ]);
+}
+
+function buildKoreanCMapPdf() {
+  // Maps CIDs via both beginbfchar and beginbfrange to Korean "한글토큰절감" + "가나다"
+  const cmapBody = [
+    '/CIDInit /ProcSet findresource begin',
+    'begincmap',
+    '1 begincodespacerange',
+    '<0000> <FFFF>',
+    'endcodespacerange',
+    '4 beginbfchar',
+    '<0101> <D55C>', // 한
+    '<0102> <AE00>', // 글
+    '<0103> <D1A0>', // 토
+    '<0104> <D070>', // 큰
+    'endbfchar',
+    '2 beginbfrange',
+    '<0200> <0201> [<C808> <AC10>]', // 절, 감
+    '<0300> <0302> <AC00>', // 가(AC00), 각(AC01), 갂(AC02)
+    'endbfrange',
+    'endcmap',
+  ].join('\n');
+  const cmapStream = zlib.deflateSync(Buffer.from(cmapBody, 'latin1'));
+  const contentStream = zlib.deflateSync(
+    Buffer.from('BT /F1 12 Tf <0101010201030104> Tj 0 -16 Td [<0200> -20 <0201>] TJ T* <03000301> Tj ET', 'latin1')
+  );
+  return Buffer.concat([
+    Buffer.from('%PDF-1.5\n1 0 obj\n<< /Length ' + cmapStream.length + ' /Filter /FlateDecode >>\nstream\n', 'latin1'),
+    cmapStream,
+    Buffer.from('\nendstream\nendobj\n2 0 obj\n<< /Length ' + contentStream.length + ' /Filter /FlateDecode >>\nstream\n', 'latin1'),
+    contentStream,
     Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
   ]);
 }
@@ -276,14 +312,84 @@ test('evaluateBudget classifies tiers and includes quality guardrail + token est
   assert.ok(pro.guidance.includes('Plan-and-Budget'));
 });
 
-test('MCP stdio server handles all 4 tools via newline-delimited JSON-RPC and Content-Length UTF-8 framing', async () => {
+test('Korean CIDFont PDF ToUnicode CMap and Windows EUC-KR/CP949 text files decode cleanly', () => {
+  clearFileCache();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-ko-test-'));
+  try {
+    // 1. Korean PDF with ToUnicode CMap (beginbfchar + beginbfrange)
+    const koPdfPath = path.join(tmpDir, 'korean_cid.pdf');
+    fs.writeFileSync(koPdfPath, buildKoreanCMapPdf());
+    const pdfRes = readFileExcerpt(koPdfPath, '토큰 절감', 1200);
+    assert.equal(pdfRes.format, 'pdf');
+    assert.ok(pdfRes.text.includes('한글토큰'), `expected 한글토큰 in "${pdfRes.text}"`);
+    assert.ok(pdfRes.text.includes('절감'), `expected 절감 in "${pdfRes.text}"`);
+    assert.ok(pdfRes.text.includes('가각'), `expected 가각 from bfrange in "${pdfRes.text}"`);
+
+    // 2. EUC-KR / CP949 legacy Korean text file ("한글 로그 테스트")
+    // EUC-KR bytes: 한(C7 D1) 글(B1 DB) ' '(20) 로(B7 CE) 그(B1 D7) ' '(20) 테(C5 D7) 스(BD BA) 트(C6 AE)
+    const eucKrBuf = Buffer.from([
+      0xC7, 0xD1, 0xB1, 0xDB, 0x20,
+      0xB7, 0xCE, 0xB1, 0xD7, 0x20,
+      0xC5, 0xD7, 0xBD, 0xBA, 0xC6, 0xAE,
+    ]);
+    const eucPath = path.join(tmpDir, 'legacy_euckr.txt');
+    fs.writeFileSync(eucPath, eucKrBuf);
+    const eucRes = readFileExcerpt(eucPath, '로그', 1200);
+    assert.equal(eucRes.encoding, 'euc-kr');
+    assert.equal(eucRes.text, '한글 로그 테스트');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('manageCheckpoint saves, lists, loads, and deletes compact handoff state', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-cp-test-'));
+  const storePath = path.join(tmpDir, 'checkpoints.json');
+  try {
+    const saved = manageCheckpoint({
+      action: 'save',
+      id: 'claude-free',
+      goal: 'Upgrade trim-mcp without losing quality',
+      decisions: ['Use BM25 + CMap parser', 'Keep schema to 5 lean tools'],
+      files: ['doc-parser.js', 'trim-core.js'],
+      next: ['Connect Claude Desktop config'],
+      notes: 'Zero npm dependencies required',
+      storePath,
+    });
+    assert.equal(saved.action, 'save');
+    assert.ok(saved.estimatedTokens > 0 && saved.estimatedTokens < 250);
+
+    const listed = manageCheckpoint({ action: 'list', storePath });
+    assert.equal(listed.count, 1);
+    assert.ok(listed.text.includes('claude-free'));
+
+    const loaded = manageCheckpoint({ action: 'load', id: 'claude-free', storePath });
+    assert.equal(loaded.found, true);
+    assert.ok(loaded.text.includes('Goal: Upgrade trim-mcp without losing quality'));
+    assert.ok(loaded.text.includes('Use BM25 + CMap parser'));
+    assert.ok(loaded.text.includes('Connect Claude Desktop config'));
+
+    const deleted = manageCheckpoint({ action: 'delete', id: 'claude-free', storePath });
+    assert.equal(deleted.deleted, true);
+    const afterDelete = manageCheckpoint({ action: 'load', id: 'claude-free', storePath });
+    assert.equal(afterDelete.found, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('MCP stdio server handles all 5 tools via newline-delimited JSON-RPC and Content-Length UTF-8 framing', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-mcp-e2e-'));
   const tmpFile = path.join(tmpDir, 'sample.js');
+  const cpFile = path.join(tmpDir, 'cp.json');
   const filler = Array.from({ length: 40 }, (_, i) => `function filler${i}() { return ${i}; }\n`).join('\n');
   fs.writeFileSync(tmpFile, `${filler}\nfunction verifyKoreanToken() {\n  return '한글_검증_성공_ok';\n}\n`, 'utf8');
 
   const serverPath = path.join(__dirname, 'mcp-server.js');
-  const child = spawn(process.execPath, [serverPath], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [serverPath], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, TRIM_CHECKPOINT_FILE: cpFile },
+  });
 
   const responses = [];
   let buf = '';
@@ -322,13 +428,14 @@ test('MCP stdio server handles all 4 tools via newline-delimited JSON-RPC and Co
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.0.0');
+    assert.equal(initRes.result.serverInfo.version, '2.2.0');
 
     send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
     const listRes = await waitForId(2);
     const toolNames = listRes.result.tools.map((t) => t.name).sort();
     assert.deepEqual(toolNames, [
       'trim_budget_check',
+      'trim_checkpoint',
       'trim_compress_log',
       'trim_read_excerpt',
       'trim_search_files',
@@ -381,6 +488,27 @@ test('MCP stdio server handles all 4 tools via newline-delimited JSON-RPC and Co
     });
     const budgetRes = await waitForId(6);
     assert.ok(budgetRes.result.content[0].text.includes('"recommendedTier": "lite"'));
+
+    send({
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'tools/call',
+      params: {
+        name: 'trim_checkpoint',
+        arguments: { action: 'save', id: 'e2e', goal: '새 채팅 핸드오프 검증', next: ['다음 단계 실행'] },
+      },
+    });
+    const cpSaveRes = await waitForId(7);
+    assert.ok(cpSaveRes.result.content[0].text.includes('Saved checkpoint "e2e"'));
+
+    send({
+      jsonrpc: '2.0',
+      id: 8,
+      method: 'tools/call',
+      params: { name: 'trim_checkpoint', arguments: { action: 'load', id: 'e2e' } },
+    });
+    const cpLoadRes = await waitForId(8);
+    assert.ok(cpLoadRes.result.content[0].text.includes('새 채팅 핸드오프 검증'));
   } finally {
     child.kill();
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -420,5 +548,108 @@ test('MCP stdio server handles all 4 tools via newline-delimited JSON-RPC and Co
     assert.ok(framedReply.result.content[0].text.includes('"recommendedTier"'));
   } finally {
     child2.kill();
+  }
+});
+
+test('platform profiles auto-detect clientInfo and optimize schema & XML/Markdown framing', async () => {
+  assert.equal(detectProfileFromClientInfo({ name: 'claude-ai' }), 'claude');
+  assert.equal(detectProfileFromClientInfo({ name: 'antigravity-host' }), 'antigravity');
+  assert.equal(detectProfileFromClientInfo({ name: 'gemini-cli' }), 'gemini');
+  assert.equal(detectProfileFromClientInfo({ name: 'codex-cli' }), 'chatgpt');
+
+  // Verify antigravity profile has smaller schema descriptions than claude/chatgpt
+  const agyDescLen = Object.values(getProfile('antigravity').toolDescriptions).join('').length;
+  const claudeDescLen = Object.values(getProfile('claude').toolDescriptions).join('').length;
+  assert.ok(agyDescLen < claudeDescLen, 'antigravity profile should keep ultra-lean descriptions');
+
+  // Auto-detect claude-ai over stdio -> should switch to XML output and profile="claude"
+  const serverPath = path.join(__dirname, 'mcp-server.js');
+  const child = spawn(process.execPath, [serverPath, '--profile', 'auto'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const responses = [];
+  let buf = '';
+  child.stdout.on('data', (chunk) => {
+    buf += chunk.toString('utf8');
+    let nl;
+    while ((nl = buf.indexOf('\n')) !== -1) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (line) responses.push(JSON.parse(line));
+    }
+  });
+  const send = (m) => child.stdin.write(`${JSON.stringify(m)}\n`);
+  const wait = (id) =>
+    new Promise((resolve, reject) => {
+      const start = Date.now();
+      const t = setInterval(() => {
+        const hit = responses.find((r) => r.id === id);
+        if (hit) { clearInterval(t); resolve(hit); }
+        else if (Date.now() - start > 5000) { clearInterval(t); reject(new Error(`Timeout id=${id}`)); }
+      }, 20);
+    });
+
+  try {
+    send({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'claude-ai', version: '1.0' } },
+    });
+    const init = await wait(1);
+    assert.equal(init.result.serverInfo.profile, 'claude');
+
+    send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { text: 'INFO a\n'.repeat(40) + 'ERROR x\n' } } });
+    const logOut = await wait(2);
+    assert.ok(logOut.result.content[0].text.startsWith('<trim_log '), 'claude profile should wrap output in XML tags');
+  } finally {
+    child.kill();
+  }
+});
+
+test('install.js safely installs, auto-detects, preserves existing configs, and uninstalls', () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-install-home-'));
+  const fakeAppData = path.join(fakeHome, 'AppData', 'Roaming');
+  try {
+    // Seed existing Claude Desktop config with another MCP server
+    const claudeDir = path.join(fakeAppData, 'Claude');
+    fs.mkdirSync(claudeDir, { recursive: true });
+    const claudeCfg = path.join(claudeDir, 'claude_desktop_config.json');
+    fs.writeFileSync(claudeCfg, JSON.stringify({ mcpServers: { existing: { command: 'echo', args: ['hi'] } } }), 'utf8');
+
+    // Seed existing Codex config.toml
+    const codexDir = path.join(fakeHome, '.codex');
+    fs.mkdirSync(codexDir, { recursive: true });
+    const codexCfg = path.join(codexDir, 'config.toml');
+    fs.writeFileSync(codexCfg, 'model = "gpt-5"\n', 'utf8');
+
+    // 1. Install Claude Desktop + verify existing server preserved + backup created
+    const resClaude = runInstaller(['--target', 'claude-desktop', '--home', fakeHome, '--appdata', fakeAppData], {});
+    assert.equal(resClaude.ok, true);
+    const parsedClaude = JSON.parse(fs.readFileSync(claudeCfg, 'utf8'));
+    assert.ok(parsedClaude.mcpServers.existing, 'existing MCP server must be preserved');
+    assert.deepEqual(parsedClaude.mcpServers.trim.args.slice(-2), ['--profile', 'claude']);
+    assert.ok(fs.existsSync(`${claudeCfg}.bak`), 'backup file should be created');
+
+    // 2. Install Codex TOML
+    const resCodex = runInstaller(['--target', 'codex', '--home', fakeHome, '--appdata', fakeAppData], {});
+    assert.equal(resCodex.ok, true);
+    const tomlAfter = fs.readFileSync(codexCfg, 'utf8');
+    assert.ok(tomlAfter.includes('model = "gpt-5"'), 'existing TOML settings must be preserved');
+    assert.ok(tomlAfter.includes('[mcp_servers.trim]'));
+    assert.ok(tomlAfter.includes('"--profile", "chatgpt"'));
+
+    // 3. Auto-detect from active env var (CLAUDECODE=1)
+    const resAuto = runInstaller(['--target', 'auto', '--dry-run', '--home', fakeHome, '--appdata', fakeAppData], { CLAUDECODE: '1' });
+    assert.equal(resAuto.ok, true);
+    assert.equal(resAuto.results[0].target, 'claude-code');
+    assert.equal(resAuto.results[0].profile, 'claude');
+
+    // 4. Uninstall Claude Desktop cleanly
+    const resUn = runInstaller(['--target', 'claude-desktop', '--uninstall', '--home', fakeHome, '--appdata', fakeAppData], {});
+    assert.equal(resUn.ok, true);
+    const afterUn = JSON.parse(fs.readFileSync(claudeCfg, 'utf8'));
+    assert.equal(afterUn.mcpServers.trim, undefined);
+    assert.ok(afterUn.mcpServers.existing, 'existing server must still remain after uninstall');
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
   }
 });

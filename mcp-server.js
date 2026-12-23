@@ -2,9 +2,10 @@
 'use strict';
 
 /**
- * TRIM MCP Server v2.0 (Model Context Protocol — JSON-RPC 2.0 over stdio)
+ * TRIM MCP Server v2.2 (Model Context Protocol — JSON-RPC 2.0 over stdio)
  * Zero external npm dependencies (Node.js 22+ built-ins only).
- * Works with Claude Desktop (Free/Pro), Claude Code, Antigravity, OpenAI Codex CLI, and Cursor.
+ * Supports --profile auto|claude|antigravity|gemini|chatgpt (or env TRIM_PROFILE).
+ * When --profile auto (default), detects the host AI automatically from initialize.clientInfo.
  */
 
 const {
@@ -12,84 +13,128 @@ const {
   searchFiles,
   compressLogText,
   evaluateBudget,
+  manageCheckpoint,
 } = require('./trim-core');
+const {
+  normalizeProfileName,
+  detectProfileFromClientInfo,
+  getProfile,
+  formatToolOutput,
+} = require('./profiles');
+
+function parseCliProfile(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--profile' && argv[i + 1]) return normalizeProfileName(argv[i + 1]);
+    if (arg.startsWith('--profile=')) return normalizeProfileName(arg.slice('--profile='.length));
+  }
+  if (process.env.TRIM_PROFILE) return normalizeProfileName(process.env.TRIM_PROFILE);
+  return 'auto';
+}
+
+const explicitProfile = parseCliProfile(process.argv.slice(2));
+let activeProfile = getProfile(explicitProfile);
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.0.0',
+  version: '2.2.0',
 };
 
-// Keep tool schemas concise so MCP definitions themselves consume minimal tokens per turn.
-const TOOLS = [
-  {
-    name: 'trim_read_excerpt',
-    description:
-      'Read a local file (code, TXT, MD, PDF, DOCX, HWPX, HWP) without wasting tokens. Modes: "excerpt" (BM25 + Korean/code query excerpt with line numbers), "outline" (symbols/headings map, ~95% smaller), or "range" (lossless exact startLine-endLine slice).',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        path: { type: 'string', description: 'Local file path.' },
-        query: { type: 'string', description: 'Keywords or question (used in excerpt mode).' },
-        mode: {
-          type: 'string',
-          enum: ['excerpt', 'outline', 'range'],
-          description: 'Reading mode (default: excerpt).',
+function buildToolsForProfile(profile) {
+  const d = profile.toolDescriptions;
+  return [
+    {
+      name: 'trim_read_excerpt',
+      description: d.trim_read_excerpt,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Local file path.' },
+          query: { type: 'string', description: 'Keywords/question (excerpt mode).' },
+          mode: {
+            type: 'string',
+            enum: ['excerpt', 'outline', 'range'],
+            description: 'Mode (default: excerpt).',
+          },
+          startLine: { type: 'number', description: '1-based start line (range mode).' },
+          endLine: { type: 'number', description: '1-based end line (range mode).' },
+          maxChars: {
+            type: 'number',
+            description: `Max output chars (default ${profile.defaultMaxChars}).`,
+          },
         },
-        startLine: { type: 'number', description: 'Start line for range mode (1-based).' },
-        endLine: { type: 'number', description: 'End line for range mode (1-based).' },
-        maxChars: { type: 'number', description: 'Max output chars (default 4800, range 600-24000).' },
+        required: ['path'],
       },
-      required: ['path'],
     },
-  },
-  {
-    name: 'trim_search_files',
-    description:
-      'Search a local folder (code, docs, PDF/DOCX/HWPX/HWP; auto-skips node_modules/.git/dist) and return ranked file paths + matching line snippets, or a compact file tree (mode="tree").',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        dir: { type: 'string', description: 'Directory path to search.' },
-        query: { type: 'string', description: 'Search query (omit for tree mode).' },
-        mode: { type: 'string', enum: ['search', 'tree'], description: 'Default: search if query given, else tree.' },
-        extensions: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Optional extension filter, e.g. [".ts", ".md", ".pdf"].',
+    {
+      name: 'trim_search_files',
+      description: d.trim_search_files,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          dir: { type: 'string', description: 'Directory path.' },
+          query: { type: 'string', description: 'Search query (omit for tree).' },
+          mode: { type: 'string', enum: ['search', 'tree'], description: 'search or tree.' },
+          extensions: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional ext filter, e.g. [".ts", ".pdf"].',
+          },
+          maxResults: { type: 'number', description: 'Max matched files (default 15).' },
+          maxChars: {
+            type: 'number',
+            description: `Max output chars (default ${profile.defaultSearchChars}).`,
+          },
         },
-        maxResults: { type: 'number', description: 'Max matched files (default 15).' },
-        maxChars: { type: 'number', description: 'Max output chars (default 4500).' },
+        required: ['dir'],
       },
-      required: ['dir'],
     },
-  },
-  {
-    name: 'trim_compress_log',
-    description:
-      'Compress verbose logs/stack traces (strips ANSI, dedupes repeats, folds node_modules frames, keeps errors & test summaries) OR losslessly compacts repetitive JSON arrays into columnar schema+rows.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        text: { type: 'string', description: 'Raw log, terminal output, or JSON string.' },
-        maxLines: { type: 'number', description: 'Max lines for log mode (default 80, range 20-300).' },
+    {
+      name: 'trim_compress_log',
+      description: d.trim_compress_log,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          text: { type: 'string', description: 'Raw log, stack trace, or JSON string.' },
+          maxLines: {
+            type: 'number',
+            description: `Max lines for log mode (default ${profile.defaultLogLines}).`,
+          },
+        },
+        required: ['text'],
       },
-      required: ['text'],
     },
-  },
-  {
-    name: 'trim_budget_check',
-    description:
-      'Score task complexity (0-100) and return quality-preserving TALE / Plan-and-Budget / CONCISON token guidance.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        prompt: { type: 'string', description: 'Prompt or task description.' },
-        concise: { type: 'boolean', description: 'Strip filler while preserving full technical accuracy.' },
+    {
+      name: 'trim_budget_check',
+      description: d.trim_budget_check,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          prompt: { type: 'string', description: 'Prompt or task description.' },
+          concise: { type: 'boolean', description: 'Strip filler while keeping full accuracy.' },
+        },
+        required: ['prompt'],
       },
-      required: ['prompt'],
     },
-  },
-];
+    {
+      name: 'trim_checkpoint',
+      description: d.trim_checkpoint,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['save', 'load', 'list', 'delete'], description: 'Operation.' },
+          id: { type: 'string', description: 'Session key (default: "default").' },
+          goal: { type: 'string', description: '1-line goal (save).' },
+          decisions: { type: 'array', items: { type: 'string' }, description: 'Key decisions (save).' },
+          files: { type: 'array', items: { type: 'string' }, description: 'Key files (save).' },
+          next: { type: 'array', items: { type: 'string' }, description: 'Next actions (save).' },
+          notes: { type: 'string', description: 'Constraints/gotchas (save).' },
+        },
+        required: ['action'],
+      },
+    },
+  ];
+}
 
 let useContentLengthFraming = false;
 
@@ -112,13 +157,17 @@ function handleRequest(req) {
   }
 
   if (method === 'initialize') {
+    if (explicitProfile === 'auto') {
+      const detected = detectProfileFromClientInfo(params && params.clientInfo);
+      if (detected) activeProfile = getProfile(detected);
+    }
     writeMessage({
       jsonrpc: '2.0',
       id,
       result: {
         protocolVersion: (params && params.protocolVersion) || '2024-11-05',
         capabilities: { tools: {} },
-        serverInfo: SERVER_INFO,
+        serverInfo: { ...SERVER_INFO, profile: activeProfile.name },
       },
     });
     return;
@@ -130,7 +179,7 @@ function handleRequest(req) {
   }
 
   if (method === 'tools/list') {
-    writeMessage({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
+    writeMessage({ jsonrpc: '2.0', id, result: { tools: buildToolsForProfile(activeProfile) } });
     return;
   }
 
@@ -140,47 +189,55 @@ function handleRequest(req) {
     try {
       let textResult = '';
       if (toolName === 'trim_read_excerpt') {
-        const res = readFileExcerpt(args.path, args.query || '', args.maxChars, {
+        const maxChars = args.maxChars !== undefined ? args.maxChars : activeProfile.defaultMaxChars;
+        const res = readFileExcerpt(args.path, args.query || '', maxChars, {
           mode: args.mode || 'excerpt',
           startLine: args.startLine,
           endLine: args.endLine,
         });
         const cacheTag = res.cached ? ' · cached' : '';
+        const encTag = res.encoding && res.encoding !== 'utf-8' ? ` · ${res.encoding}` : '';
         if (res.mode === 'outline') {
-          textResult =
-            `[TRIM Outline: ${res.file} (${res.format.toUpperCase()}) · ${res.totalLines} lines · ${res.outlineItems} items · -${res.savedPct}%${cacheTag}]\n\n` +
-            res.text;
+          const meta = `TRIM Outline: ${res.file} (${res.format.toUpperCase()}${encTag}) · ${res.totalLines} lines · ${res.outlineItems} items · -${res.savedPct}%${cacheTag}`;
+          textResult = formatToolOutput(activeProfile, 'outline', meta, res.text);
         } else if (res.mode === 'range') {
-          textResult =
-            `[TRIM Range: ${res.file} (${res.format.toUpperCase()}) · L${res.startLine}-L${res.endLine}/${res.totalLines} · -${res.savedPct}%${cacheTag}]\n\n` +
-            res.text;
+          const meta = `TRIM Range: ${res.file} (${res.format.toUpperCase()}${encTag}) · L${res.startLine}-L${res.endLine}/${res.totalLines} · -${res.savedPct}%${cacheTag}`;
+          textResult = formatToolOutput(activeProfile, 'range', meta, res.text);
         } else {
-          textResult =
-            `[TRIM Excerpt: ${res.file} (${res.format.toUpperCase()}) · ${res.originalChars.toLocaleString()} -> ${res.outputChars.toLocaleString()} chars (-${res.savedPct}%)${cacheTag}]\n\n` +
-            res.text;
+          const meta = `TRIM Excerpt: ${res.file} (${res.format.toUpperCase()}${encTag}) · ${res.originalChars.toLocaleString()} -> ${res.outputChars.toLocaleString()} chars (-${res.savedPct}%)${cacheTag}`;
+          textResult = formatToolOutput(activeProfile, 'excerpt', meta, res.text);
         }
       } else if (toolName === 'trim_search_files') {
         const res = searchFiles(args.dir, args.query || '', {
           mode: args.mode,
           extensions: args.extensions,
           maxResults: args.maxResults,
-          maxChars: args.maxChars,
+          maxChars: args.maxChars !== undefined ? args.maxChars : activeProfile.defaultSearchChars,
         });
-        const header =
+        const meta =
           res.mode === 'tree'
-            ? `[TRIM Tree: ${res.root} · ${res.scannedFiles} files]`
-            : `[TRIM Search: ${res.root} · ${res.matchedFiles}/${res.scannedFiles} files matched]`;
-        textResult = `${header}\n\n${res.text}`;
+            ? `TRIM Tree: ${res.root} · ${res.scannedFiles} files`
+            : `TRIM Search: ${res.root} · ${res.matchedFiles}/${res.scannedFiles} files matched`;
+        textResult = formatToolOutput(activeProfile, 'search', meta, res.text);
       } else if (toolName === 'trim_compress_log') {
-        const res = compressLogText(args.text || '', args.maxLines || 80);
-        const label =
+        const maxLines = args.maxLines !== undefined ? args.maxLines : activeProfile.defaultLogLines;
+        const res = compressLogText(args.text || '', maxLines);
+        const meta =
           res.mode === 'lossless-json'
-            ? `[TRIM Lossless JSON: -${res.savedPct}% chars]`
-            : `[TRIM Compressed Log: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)]`;
-        textResult = `${label}\n\n${res.text}`;
+            ? `TRIM Lossless JSON: -${res.savedPct}% chars`
+            : `TRIM Compressed Log: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)`;
+        textResult = formatToolOutput(activeProfile, 'log', meta, res.text);
       } else if (toolName === 'trim_budget_check') {
         const res = evaluateBudget(args.prompt || '', Boolean(args.concise));
+        res.profile = activeProfile.name;
+        res.platformHint = activeProfile.budgetHint;
         textResult = JSON.stringify(res, null, 2);
+      } else if (toolName === 'trim_checkpoint') {
+        const res = manageCheckpoint(args);
+        textResult =
+          activeProfile.outputFormat === 'xml'
+            ? `<trim_checkpoint action="${res.action}">\n${res.text}\n</trim_checkpoint>`
+            : res.text;
       } else {
         writeMessage({
           jsonrpc: '2.0',
@@ -244,7 +301,6 @@ process.stdin.on('data', (chunk) => {
       buffer = buffer.subarray(bodyStart + len);
       try { handleRequest(JSON.parse(bodyStr)); } catch {}
     } else if (buffer.length < HEADER_PREFIX.length && HEADER_PREFIX.subarray(0, buffer.length).equals(buffer)) {
-      // Wait for more bytes in case a Content-Length header arrived split
       return;
     } else {
       const nl = buffer.indexOf(0x0a);
