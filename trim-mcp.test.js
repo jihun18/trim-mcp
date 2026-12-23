@@ -298,6 +298,34 @@ test('compressLogText strips ANSI, folds node_modules frames, keeps summaries, a
     Object.fromEntries(compacted._schema.map((k, idx) => [k, row[idx]]))
   );
   assert.deepEqual(reconstructed, records);
+
+  // 3. Git diff compression: collapses lockfiles & trims long context, keeps 100% of real code hunks
+  const lockfileNoise = Array.from({ length: 60 }, (_, i) => `+    "dep-${i}": "^1.0.${i}",`).join('\n');
+  const unchangedCtx = Array.from({ length: 15 }, (_, i) => ` const ctx${i} = ${i};`).join('\n');
+  const sampleDiff = [
+    'diff --git a/package-lock.json b/package-lock.json',
+    'index 1111111..2222222 100644',
+    '--- a/package-lock.json',
+    '+++ b/package-lock.json',
+    '@@ -1,3 +1,63 @@',
+    lockfileNoise,
+    'diff --git a/src/auth.js b/src/auth.js',
+    'index 3333333..4444444 100644',
+    '--- a/src/auth.js',
+    '+++ b/src/auth.js',
+    '@@ -10,18 +10,19 @@ function verifyToken(tok) {',
+    unchangedCtx,
+    '-  if (!tok) return false;',
+    '+  if (!tok || tok.length < 16) return false;',
+    unchangedCtx,
+  ].join('\n');
+  const diffRes = compressLogText(sampleDiff, 25);
+  assert.equal(diffRes.mode, 'git-diff');
+  assert.equal(diffRes.lockfilesCollapsed, 1);
+  assert.ok(diffRes.savedPct > 50, 'git diff compressor should save >50%');
+  assert.ok(diffRes.text.includes('lockfile/generated file collapsed'), 'lockfile should be collapsed to 1-line summary');
+  assert.ok(diffRes.text.includes('+  if (!tok || tok.length < 16) return false;'), 'real code change must be 100% preserved');
+  assert.ok(diffRes.text.includes('unchanged context lines omitted'), 'long unchanged context should be trimmed');
 });
 
 test('evaluateBudget classifies tiers and includes quality guardrail + token estimate', () => {
@@ -432,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.3.0');
+    assert.equal(initRes.result.serverInfo.version, '2.3.1');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');

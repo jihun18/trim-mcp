@@ -58,7 +58,7 @@ bash "$HOME/.trim-mcp-src/install.sh" --target auto
 **Model-visible Tools (6):**
 1. **`trim_read_excerpt`** — `path`, `query?`, `mode?` (`excerpt` | `outline` | `range`), `startLine?`, `endLine?`, `maxChars?`
 2. **`trim_search_files`** — `dir`, `query?`, `mode?` (`search` | `tree`), `extensions?`, `maxResults?`, `maxChars?`
-3. **`trim_compress_log`** — `text`, `maxLines?` (strips ANSI, folds `node_modules` frames, keeps test summaries, losslessly compacts JSON arrays)
+3. **`trim_compress_log`** — `text`, `maxLines?` (strips ANSI, folds `node_modules` frames, keeps test summaries, collapses noisy lockfiles/context in `git diff` while keeping all code hunks, and losslessly compacts JSON arrays)
 4. **`trim_budget_check`** — `prompt`, `concise?` (includes 5-min prompt cache advice)
 5. **`trim_checkpoint`** — `action` (`save` | `load` | `list` | `delete`), `id?`, `goal?`, `decisions?`, `files?`, `next?`, `notes?`
 6. **`trim_dashboard`** — opens the live MCP App UI (`ui://trim/dashboard.html`)

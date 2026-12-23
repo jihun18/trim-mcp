@@ -871,10 +871,109 @@ function tryCompactJson(rawText) {
   };
 }
 
+const LOCKFILE_OR_GENERATED_RE = /(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|poetry\.lock|Pipfile\.lock|composer\.lock|Gemfile\.lock|go\.sum|flake\.lock|[^/]+\.min\.(?:js|css)|[^/]+\.(?:map|snap))$/i;
+
+/**
+ * Lossless-for-code git diff compressor:
+ * - Summarizes noisy lockfiles / minified bundles / binary diffs into 1-line stats
+ * - Keeps 100% of real code changes (+ / - / @@ hunks / file headers)
+ * - Trims excessive unchanged context lines when over maxLines
+ */
+function tryCompressGitDiff(rawText, maxLines = 80) {
+  const normalized = String(rawText || '').replace(ANSI_RE, '').replace(/\r\n/g, '\n');
+  if (!/^diff --git\s+a\//m.test(normalized)) return null;
+
+  const origLines = normalized.split('\n');
+  const limit = Math.max(20, Math.min(300, Number(maxLines) || 80));
+
+  // Split into per-file sections
+  const sections = normalized.split(/(?=^diff --git\s+a\/)/m).filter((s) => s.trim().length > 0);
+  const outSections = [];
+  let lockfilesCollapsed = 0;
+
+  for (const sec of sections) {
+    const lines = sec.split('\n');
+    const header = lines[0] || '';
+    const fileMatch = header.match(/^diff --git\s+a\/(.+?)\s+b\/(.+)$/);
+    const filePath = fileMatch ? fileMatch[2] : '';
+
+    let added = 0;
+    let removed = 0;
+    for (const l of lines) {
+      if (l.startsWith('+') && !l.startsWith('+++')) added += 1;
+      else if (l.startsWith('-') && !l.startsWith('---')) removed += 1;
+    }
+
+    const isBinary = lines.some((l) => /^Binary files\s+.*differ$/i.test(l) || /^GIT binary patch$/i.test(l));
+    if (isBinary) {
+      outSections.push(`${header}\n  [binary file changed]`);
+      continue;
+    }
+
+    if (filePath && LOCKFILE_OR_GENERATED_RE.test(filePath)) {
+      lockfilesCollapsed += 1;
+      outSections.push(`${header}\n  [lockfile/generated file collapsed: +${added} / -${removed} lines]`);
+      continue;
+    }
+
+    // Keep essential headers + hunks, drop noisy index/mode lines if long
+    const kept = [];
+    for (const l of lines) {
+      if (l.startsWith('index ') && origLines.length > limit) continue;
+      kept.push(l);
+    }
+    outSections.push(kept.join('\n'));
+  }
+
+  let combined = outSections.join('\n');
+  let combinedLines = combined.split('\n');
+
+  // If still over maxLines, trim long runs of unchanged context lines (leading space) while preserving all +/-/@@/headers
+  if (combinedLines.length > limit) {
+    const trimmed = [];
+    let ctxBuf = [];
+    const flushCtx = () => {
+      if (ctxBuf.length <= 2) {
+        trimmed.push(...ctxBuf);
+      } else {
+        trimmed.push(ctxBuf[0]);
+        trimmed.push(`  ... [${ctxBuf.length - 2} unchanged context lines omitted] ...`);
+        trimmed.push(ctxBuf[ctxBuf.length - 1]);
+      }
+      ctxBuf = [];
+    };
+
+    for (const l of combinedLines) {
+      if (l.startsWith(' ') && !l.startsWith('  [lockfile') && !l.startsWith('  [binary')) {
+        ctxBuf.push(l);
+      } else {
+        flushCtx();
+        trimmed.push(l);
+      }
+    }
+    flushCtx();
+    combinedLines = trimmed;
+    combined = combinedLines.join('\n');
+  }
+
+  const savedPct = normalized.length > 0 ? Math.max(0, Math.round((1 - combined.length / normalized.length) * 100)) : 0;
+  return {
+    text: combined,
+    originalLines: origLines.length,
+    outputLines: combinedLines.length,
+    lockfilesCollapsed,
+    savedPct,
+    mode: 'git-diff',
+  };
+}
+
 function compressLogText(logText, maxLines = 80) {
   const rawInput = String(logText || '');
   const jsonCompact = tryCompactJson(rawInput);
   if (jsonCompact) return jsonCompact;
+
+  const diffCompact = tryCompressGitDiff(rawInput, maxLines);
+  if (diffCompact) return diffCompact;
 
   const raw = rawInput.replace(ANSI_RE, '').replace(/\r\n/g, '\n');
   const lines = raw.split('\n');

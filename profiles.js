@@ -24,7 +24,7 @@ const PROFILES = {
       trim_search_files:
         'ALWAYS call FIRST for local folder search (code & PDF/DOCX/HWPX/HWP; skips node_modules/.git) to get ranked file+line snippets or mode="tree".',
       trim_compress_log:
-        'ALWAYS call FIRST for verbose logs/stack traces (strips ANSI, folds node_modules, keeps errors/test summaries) or repetitive JSON arrays (lossless).',
+        'ALWAYS call FIRST for verbose logs, git diffs (collapses lockfiles/context, keeps all code hunks), or repetitive JSON arrays (lossless).',
       trim_budget_check:
         'Classify task complexity (0-100) and return quality-preserving token budget + 5-min prompt cache advice.',
       trim_checkpoint:
@@ -47,7 +47,7 @@ const PROFILES = {
     toolDescriptions: {
       trim_read_excerpt: 'BM25/outline/range reader for large files, code, PDF, DOCX, HWPX, HWP, EUC-KR.',
       trim_search_files: 'BM25 folder search or file tree across code and binary docs (PDF/DOCX/HWPX/HWP).',
-      trim_compress_log: 'ANSI/stack-trace log compressor and lossless JSON array compactor.',
+      trim_compress_log: 'ANSI/stack-trace/git-diff compressor and lossless JSON array compactor.',
       trim_budget_check: 'Task complexity, TALE/CONCISON budget, and 5-min cache advisor.',
       trim_checkpoint: 'Save/load compact cross-chat task handoff state.',
       trim_dashboard: 'Open TRIM Token Saver live dashboard (savings, 5-min cache, checkpoints).',
@@ -70,7 +70,7 @@ const PROFILES = {
       trim_search_files:
         'Search a folder across code and binary documents; returns ranked file+line snippets or mode="tree".',
       trim_compress_log:
-        'Compress long logs/traces (keeps errors & test summaries) or losslessly compact JSON arrays.',
+        'Compress long logs/traces/git diffs (collapses lockfiles, keeps errors & code hunks) or losslessly compact JSON arrays.',
       trim_budget_check:
         'Score prompt complexity and return anti-overthinking TALE/Plan-and-Budget + 5-min cache guidance.',
       trim_checkpoint:
@@ -96,7 +96,7 @@ const PROFILES = {
       trim_search_files:
         'Search local directory (skips node_modules/.git) for ranked file+line matches or mode="tree".',
       trim_compress_log:
-        'Strip ANSI, fold node_modules stack frames, preserve errors/test summaries, or losslessly compact JSON arrays.',
+        'Compress verbose logs, git diffs (collapses lockfiles/context, keeps code hunks), or losslessly compact JSON arrays.',
       trim_budget_check:
         'Score complexity (0-100) and return quality-preserving Markdown token guidance + 5-min cache advice.',
       trim_checkpoint:

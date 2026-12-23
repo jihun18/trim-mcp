@@ -46,7 +46,7 @@ let activeProfile = getProfile(explicitProfile);
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.3.0',
+  version: '2.3.1',
 };
 
 const DASHBOARD_URI = 'ui://trim/dashboard.html';
@@ -421,7 +421,7 @@ function handleRequest(req) {
         recordTrimStat({
           tool: toolName,
           profile: activeProfile.name,
-          target: res.mode === 'lossless-json' ? 'json-array' : `${res.originalLines} lines`,
+          target: res.mode === 'lossless-json' ? 'json-array' : res.mode === 'git-diff' ? `git-diff (${res.originalLines}L)` : `${res.originalLines} lines`,
           originalChars: rawText.length,
           outputChars: res.text.length,
           savedTokens: Math.max(0, estimateTokens(rawText) - estimateTokens(res.text)),
@@ -430,7 +430,9 @@ function handleRequest(req) {
         const meta =
           res.mode === 'lossless-json'
             ? `TRIM Lossless JSON: -${res.savedPct}% chars`
-            : `TRIM Compressed Log: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)`;
+            : res.mode === 'git-diff'
+              ? `TRIM Git Diff: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%${res.lockfilesCollapsed ? `, ${res.lockfilesCollapsed} lockfile collapsed` : ''})`
+              : `TRIM Compressed Log: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)`;
         textResult = formatToolOutput(activeProfile, 'log', meta, res.text);
       } else if (toolName === 'trim_budget_check') {
         const res = evaluateBudget(args.prompt || '', Boolean(args.concise));
