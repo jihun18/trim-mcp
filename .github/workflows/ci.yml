@@ -47,6 +47,9 @@ jobs:
           TRIM_PDF_ENGINE: builtin
         run: npm test
 
+      - name: Run benchmark smoke check
+        run: npm run bench -- --profile claude
+
       - name: Verify npm package dry-run
         run: npm pack --dry-run
 
@@ -79,6 +82,9 @@ jobs:
         env:
           TRIM_PDF_ENGINE: builtin
         run: npm test
+
+      - name: Run benchmark smoke check
+        run: npm run bench -- --profile claude
 
       - name: Verify npm package dry-run
         run: npm pack --dry-run

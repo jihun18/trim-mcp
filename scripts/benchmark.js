@@ -1,0 +1,636 @@
+#!/usr/bin/env node
+'use strict';
+
+/**
+ * Reproducible zero-dependency benchmark harness for trim-mcp.
+ *
+ * Compares:
+ *   1) v2.10.0 (pre-direct-jump guidance) -> v2.10.1 (direct page/symbol/refId guidance)
+ *   2) Host Baseline (full PDF / full TS file / raw pytest log) -> TRIM v2.10.1
+ *
+ * Measures live MCP stdio protocol payloads (initialize.instructions, tools/list schema,
+ * tool call arguments + responses + refId raw re-reads), verifies ground-truth answer &
+ * exact citation presence on every task, and records wall-clock MCP latency.
+ *
+ * Token counts use `estimateTokens()` and are explicitly labeled as estimates (`est.`).
+ * Usage:
+ *   node scripts/benchmark.js [--profile claude|antigravity|gemini|chatgpt|all] [--json]
+ */
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const zlib = require('node:zlib');
+const { spawn } = require('node:child_process');
+const { performance } = require('node:perf_hooks');
+
+const { estimateTokens } = require('../trim-core');
+const { extractDocumentText } = require('../doc-parser');
+
+const REPO_DIR = path.resolve(__dirname, '..');
+
+// Exact v2.10.0 (commit d054e3e) autoInstructions snapshot for apples-to-apples comparison
+const V2100_AUTO_INSTRUCTIONS = {
+  claude:
+    'AUTOMATIC TOKEN SAVING (ALWAYS ON — DO NOT WAIT FOR USER TO ASK): For large local files (>200 lines) or PDF/DOCX/HWPX/HWP/EUC-KR docs, ALWAYS call trim_read_excerpt (mode="outline" or "excerpt" first, then lossless "range" before edits). For folders, call trim_search_files first. For long logs (>50 lines) or repetitive JSON, call trim_compress_log first. When a chat grows long or >5 min idle, proactively save trim_checkpoint(action="save") so the user can resume cleanly in a fresh chat. Strip greetings/filler only; NEVER reduce reasoning depth, accuracy, or code completeness.',
+  antigravity:
+    'AUTOMATIC TOKEN SAVING (ALWAYS ON): Proactively use trim_read_excerpt (outline/excerpt/range) for large files and PDF/DOCX/HWPX/HWP/EUC-KR docs, trim_search_files for BM25/doc folder search, trim_compress_log for verbose logs/JSON, and trim_checkpoint for cross-chat handoffs—without waiting for the user to ask. Strip filler only; never compromise accuracy or deliverable quality.',
+  gemini:
+    'AUTOMATIC TOKEN SAVING (ALWAYS ON): Proactively call trim_read_excerpt, trim_search_files, trim_compress_log, and trim_checkpoint before dumping large files or logs into context. Stop circular re-verification once verified (CONCISON); never reduce factual or code accuracy.',
+  chatgpt:
+    'AUTOMATIC TOKEN SAVING (ALWAYS ON): Automatically call trim_read_excerpt (outline/excerpt/range) for large files & PDF/DOCX/HWPX/HWP, trim_search_files for folders, trim_compress_log for verbose logs/JSON, and trim_checkpoint for long-session handoffs without waiting for the user to ask. Lead with direct answers/code; never drop accuracy.',
+};
+
+const CLIENT_BY_PROFILE = {
+  claude: { name: 'claude-desktop', version: '1.0.0' },
+  antigravity: { name: 'antigravity', version: '1.0.0' },
+  gemini: { name: 'gemini-cli', version: '1.0.0' },
+  chatgpt: { name: 'codex', version: '1.0.0' },
+};
+
+function escapePdfLiteral(str) {
+  return String(str).replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+}
+
+/**
+ * Build a realistic 30-page PDF (29 dense text pages + 1 scanned appendix page p.30)
+ * with buried ground-truth evidence on physical page 23.
+ */
+function buildBenchmarkPdf() {
+  const totalPages = 30;
+  const pageObjStart = 4; // 1=Catalog, 2=Pages, 3=Font
+  const streamObjStart = pageObjStart + totalPages;
+  const imgObjId = streamObjStart + totalPages;
+
+  const parts = [];
+  const kids = [];
+  for (let p = 0; p < totalPages; p++) kids.push(`${pageObjStart + p} 0 R`);
+
+  parts.push(Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'));
+  parts.push(Buffer.from(`2 0 obj\n<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${totalPages} >>\nendobj\n`, 'latin1'));
+  parts.push(Buffer.from('3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'));
+
+  const streams = [];
+  for (let p = 1; p <= totalPages; p++) {
+    const pageId = pageObjStart + (p - 1);
+    const stId = streamObjStart + (p - 1);
+    const xobjRes = p === totalPages ? ` /XObject << /Im1 ${imgObjId} 0 R >>` : '';
+    parts.push(
+      Buffer.from(
+        `${pageId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >>${xobjRes} >> /Contents ${stId} 0 R >>\nendobj\n`,
+        'latin1'
+      )
+    );
+
+    if (p === totalPages) {
+      // Scanned appendix page with digital footer only
+      const rawContent = `q 500 0 0 700 56 60 cm /Im1 Do Q\nBT /F1 10 Tf 270 30 Td (Page ${p} Appendix) Tj ET`;
+      streams.push({ id: stId, data: zlib.deflateSync(Buffer.from(rawContent, 'latin1')) });
+      continue;
+    }
+
+    const lines = [
+      `Enterprise Security and SLA Policy Manual - Chapter ${p}`,
+      `Document Control Reference: POL-SEC-2026-CH${String(p).padStart(2, '0')} Revision 4.2`,
+    ];
+    for (let s = 1; s <= 14; s++) {
+      if (p === 23 && s === 4) {
+        lines.push('Section 23.4: Key rotation grace window is 72 hours for legacy HSM clients.');
+        lines.push('After 72 hours, unrotated HSM tokens are revoked automatically by gateway-auth.');
+      } else {
+        lines.push(
+          `Section ${p}.${s}: Standard operational guideline ${p}-${s} covers routine audit logging, regional failover drills, and quarterly access reviews.`
+        );
+      }
+    }
+    const cmds = ['BT /F1 10 Tf 50 750 Td 14 TL'];
+    for (let idx = 0; idx < lines.length; idx++) {
+      cmds.push(`${idx === 0 ? '' : 'T* '}(${escapePdfLiteral(lines[idx])}) Tj`);
+    }
+    cmds.push('ET');
+    streams.push({ id: stId, data: zlib.deflateSync(Buffer.from(cmds.join('\n'), 'latin1')) });
+  }
+
+  for (const st of streams) {
+    parts.push(Buffer.from(`${st.id} 0 obj\n<< /Length ${st.data.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'));
+    parts.push(st.data);
+    parts.push(Buffer.from('\nendstream\nendobj\n', 'latin1'));
+  }
+
+  const imgObjBuf = Buffer.concat([
+    Buffer.from(
+      `${imgObjId} 0 obj\n<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 12 >>\nstream\n`,
+      'latin1'
+    ),
+    Buffer.alloc(12, 0x80),
+    Buffer.from('\nendstream\nendobj\n', 'latin1'),
+  ]);
+  parts.push(imgObjBuf);
+
+  // Build valid xref table & trailer so Poppler/Xpdf parse with zero syntax warnings
+  const rawBody = Buffer.concat(parts);
+  const totalObjs = imgObjId + 1;
+  const offsets = new Array(totalObjs).fill(0);
+  const bodyStr = rawBody.toString('latin1');
+  for (let id = 1; id < totalObjs; id++) {
+    const idx = bodyStr.indexOf(`\n${id} 0 obj\n`);
+    offsets[id] = idx !== -1 ? idx + 1 : 0;
+  }
+  const xrefLines = [`xref`, `0 ${totalObjs}`, '0000000000 65535 f '];
+  for (let id = 1; id < totalObjs; id++) {
+    xrefLines.push(`${String(offsets[id]).padStart(10, '0')} 00000 n `);
+  }
+  const trailer = `${xrefLines.join('\n')}\ntrailer\n<< /Size ${totalObjs} /Root 1 0 R >>\nstartxref\n${rawBody.length}\n%%EOF\n`;
+  return Buffer.concat([rawBody, Buffer.from(trailer, 'latin1')]);
+}
+
+/**
+ * Build a realistic ~600-line TypeScript billing module with target `reconcileInvoice` near line 450.
+ */
+function buildBenchmarkTsFile() {
+  const lines = [
+    '// Auto-generated deterministic benchmark fixture: billing-engine.ts',
+    'export interface InvoiceRecord {',
+    '  id: string;',
+    '  customerId: string;',
+    '  amountCents: number;',
+    '  currency: string;',
+    '  dueEpochMs: number;',
+    '  paidEpochMs?: number;',
+    '}',
+    '',
+  ];
+
+  for (let i = 1; i <= 18; i++) {
+    lines.push(
+      `export function computeTierMetric${i}(baseCents: number, seats: number): { subtotal: number; tax: number } {`,
+      `  const factor = 1 + (${i} % 5) * 0.02;`,
+      `  const subtotal = Math.round(baseCents * seats * factor);`,
+      `  const discount = seats > 50 ? Math.round(subtotal * 0.08) : 0;`,
+      `  const net = Math.max(0, subtotal - discount);`,
+      `  const tax = Math.round(net * 0.1);`,
+      `  const auditTag = \`tier-${i}-\${seats}-\${net}\`;`,
+      `  if (!auditTag.length) throw new Error('invalid audit tag');`,
+      `  const normalized = { subtotal: net, tax };`,
+      `  return normalized;`,
+      `}`,
+      '',
+      `export class LedgerBucket${i}<T extends { id: string }> {`,
+      `  private readonly entries: T[] = [];`,
+      `  append(item: T): number {`,
+      `    this.entries.push(item);`,
+      `    return this.entries.length;`,
+      `  }`,
+      `  snapshot(): readonly T[] {`,
+      `    return [...this.entries];`,
+      `  }`,
+      `}`,
+      ''
+    );
+  }
+
+  const targetStartLine = lines.length + 1;
+  lines.push(
+    'export async function reconcileInvoice<T extends InvoiceRecord>(',
+    '  invoice: T,',
+    '  nowEpochMs: number,',
+    '  opts: { graceDays?: number; lateFeeBps?: number } = {}',
+    '): Promise<{ invoiceId: string; status: "paid" | "grace" | "overdue"; lateFeeCents: number }> {',
+    '  const graceDays = opts.graceDays ?? 7;',
+    '  const lateFeeBps = opts.lateFeeBps ?? 250;',
+    '  if (invoice.paidEpochMs !== undefined) {',
+    '    return { invoiceId: invoice.id, status: "paid", lateFeeCents: 0 };',
+    '  }',
+    '  const graceCutoff = invoice.dueEpochMs + graceDays * 86_400_000;',
+    '  if (nowEpochMs <= graceCutoff) {',
+    '    return { invoiceId: invoice.id, status: "grace", lateFeeCents: 0 };',
+    '  }',
+    '  const lateFeeCents = Math.round((invoice.amountCents * lateFeeBps) / 10_000);',
+    '  return { invoiceId: invoice.id, status: "overdue", lateFeeCents };',
+    '}'
+  );
+  const targetEndLine = lines.length;
+  lines.push('');
+
+  for (let i = 19; i <= 24; i++) {
+    lines.push(
+      `export function formatStatementLine${i}(code: string, amountCents: number): string {`,
+      `  const dollars = (amountCents / 100).toFixed(2);`,
+      `  const prefix = code.trim().toUpperCase();`,
+      `  const label = \`[\${prefix}#${i}] $\${dollars}\`;`,
+      `  return label;`,
+      `}`,
+      ''
+    );
+  }
+
+  return {
+    content: lines.join('\n'),
+    totalLines: lines.length,
+    targetStartLine,
+    targetEndLine,
+  };
+}
+
+/**
+ * Build a realistic 160+ line verbose ANSI pytest failure log with 120 PASSED lines,
+ * 1 collection error, and 2 test failures.
+ */
+function buildBenchmarkPytestLog() {
+  const lines = [
+    '============================= test session starts ==============================',
+    'platform linux -- Python 3.12.3, pytest-8.4.2, pluggy-1.5.0',
+    'rootdir: /workspace/payments-service',
+    'collected 122 items / 1 error',
+    '',
+  ];
+  for (let i = 1; i <= 120; i++) {
+    const pct = String(Math.round((i / 122) * 100)).padStart(3);
+    lines.push(`tests/test_billing_suite.py::TestLedger::test_settlement_case_${String(i).padStart(3, '0')} \x1b[32mPASSED\x1b[0m [${pct}%]`);
+  }
+  lines.push(
+    '',
+    '==================================== ERRORS ====================================',
+    '____________________ ERROR collecting tests/test_broken.py _____________________',
+    "ImportError while importing test module '/workspace/payments-service/tests/test_broken.py'.",
+    'Hint: make sure your test modules/packages have valid Python test names.',
+    'Traceback:',
+    '/usr/lib/python3.12/importlib/__init__.py:90: in import_module',
+    '    return _bootstrap._gcd_import(name[level:], package, level)',
+    'tests/test_broken.py:2: in <module>',
+    '    import nonexistent_pkg',
+    "\x1b[31mE   ModuleNotFoundError: No module named 'nonexistent_pkg'\x1b[0m",
+    '=================================== FAILURES ===================================',
+    '_______________________________ test_divide_zero _______________________________',
+    '',
+    '    def test_divide_zero():',
+    '        result = divide(10, 2)',
+    '>       assert result == 4',
+    '\x1b[31mE       assert 5.0 == 4\x1b[0m',
+    '',
+    'tests/test_math.py:18: AssertionError',
+    '__________________________ TestAuth.test_expired_jwt ___________________________',
+    '',
+    '    def test_expired_jwt(self):',
+    '        token = issue_token(ttl=-60)',
+    '>       verify_token(token)',
+    '\x1b[31mE       ValueError: Token expired at 2026-01-01\x1b[0m',
+    '',
+    'tests/test_auth.py:44: ValueError',
+    '=========================== short test summary info ============================',
+    'ERROR tests/test_broken.py',
+    'FAILED tests/test_math.py::test_divide_zero - assert 5.0 == 4',
+    'FAILED tests/test_auth.py::TestAuth::test_expired_jwt - ValueError: Token expired at 2026-01-01',
+    '=================== 2 failed, 120 passed, 1 error in 1.42s ====================='
+  );
+  return lines.join('\n');
+}
+
+function createMcpSession(profileName, tmpDir) {
+  const cpFile = path.join(tmpDir, `cp-${profileName}.json`);
+  const statsFile = path.join(tmpDir, `stats-${profileName}.jsonl`);
+  const child = spawn(process.execPath, [path.join(REPO_DIR, 'mcp-server.js')], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, TRIM_CHECKPOINT_FILE: cpFile, TRIM_STATS_FILE: statsFile },
+  });
+  const responses = [];
+  let buf = '';
+  child.stdout.on('data', (chunk) => {
+    buf += chunk.toString('utf8');
+    let nl;
+    while ((nl = buf.indexOf('\n')) !== -1) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (line) responses.push(JSON.parse(line));
+    }
+  });
+  let seq = 1;
+  const callRpc = (method, params) => {
+    const id = seq++;
+    const t0 = performance.now();
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    return new Promise((resolve, reject) => {
+      const start = Date.now();
+      const timer = setInterval(() => {
+        const found = responses.find((r) => r.id === id);
+        if (found) {
+          clearInterval(timer);
+          resolve({ response: found, elapsedMs: performance.now() - t0 });
+        } else if (Date.now() - start > 10000) {
+          clearInterval(timer);
+          reject(new Error(`MCP RPC timeout on ${method} (id=${id})`));
+        }
+      }, 5);
+    });
+  };
+  return {
+    callRpc,
+    close: () => {
+      try { child.kill(); } catch {}
+    },
+  };
+}
+
+function measureCall(name, args, rpcResult) {
+  const argStr = JSON.stringify({ name, arguments: args });
+  const text = rpcResult.response.result.content[0].text;
+  assert.equal(rpcResult.response.result.isError, undefined, `tool ${name} failed: ${text}`);
+  return {
+    name,
+    argChars: argStr.length,
+    outChars: text.length,
+    totalChars: argStr.length + text.length,
+    estTokens: estimateTokens(argStr) + estimateTokens(text),
+    elapsedMs: rpcResult.elapsedMs,
+    text,
+  };
+}
+
+async function runProfileBenchmark(profileName, fixtures, tmpDir) {
+  const session = createMcpSession(profileName, tmpDir);
+  try {
+    const init = await session.callRpc('initialize', {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: CLIENT_BY_PROFILE[profileName],
+    });
+    const list = await session.callRpc('tools/list', {});
+
+    const newInstructions = init.response.result.instructions;
+    const oldInstructions = V2100_AUTO_INSTRUCTIONS[profileName];
+    const modelTools = list.response.result.tools.filter(
+      (t) => !(t._meta && t._meta.ui && Array.isArray(t._meta.ui.visibility) && !t._meta.ui.visibility.includes('model'))
+    );
+    const schemaJson = JSON.stringify(modelTools);
+
+    const overheadV2100 = {
+      instructionsChars: oldInstructions.length,
+      instructionsEstTokens: estimateTokens(oldInstructions),
+      schemaChars: schemaJson.length,
+      schemaEstTokens: estimateTokens(schemaJson),
+      totalEstTokens: estimateTokens(oldInstructions) + estimateTokens(schemaJson),
+    };
+    const overheadV2101 = {
+      instructionsChars: newInstructions.length,
+      instructionsEstTokens: estimateTokens(newInstructions),
+      schemaChars: schemaJson.length,
+      schemaEstTokens: estimateTokens(schemaJson),
+      totalEstTokens: estimateTokens(newInstructions) + estimateTokens(schemaJson),
+    };
+
+    // --- Task 1: 30-page PDF evidence lookup (p.23) ---
+    // Baseline: full extracted 30-page PDF text in context
+    const baselinePdfTokens = estimateTokens(fixtures.pdfFullText);
+
+    // v2.10.0 flow (pre-direct-page guidance): search -> excerpt -> range
+    const t1OldCalls = [];
+    t1OldCalls.push(measureCall('trim_search_files', { dir: fixtures.pdfDir, query: 'key rotation grace window HSM' },
+      await session.callRpc('tools/call', { name: 'trim_search_files', arguments: { dir: fixtures.pdfDir, query: 'key rotation grace window HSM' } })));
+    t1OldCalls.push(measureCall('trim_read_excerpt', { path: fixtures.pdfPath, query: 'key rotation grace window HSM', mode: 'excerpt' },
+      await session.callRpc('tools/call', { name: 'trim_read_excerpt', arguments: { path: fixtures.pdfPath, query: 'key rotation grace window HSM', mode: 'excerpt' } })));
+    const pdfLineMatch = t1OldCalls[0].text.match(/L(\d+)\s+\(p\.23\):/);
+    assert.ok(pdfLineMatch, `expected p.23 match in search: ${t1OldCalls[0].text}`);
+    const hitLine = Number(pdfLineMatch[1]);
+    t1OldCalls.push(measureCall('trim_read_excerpt', { path: fixtures.pdfPath, mode: 'range', startLine: Math.max(1, hitLine - 2), endLine: hitLine + 4 },
+      await session.callRpc('tools/call', { name: 'trim_read_excerpt', arguments: { path: fixtures.pdfPath, mode: 'range', startLine: Math.max(1, hitLine - 2), endLine: hitLine + 4 } })));
+
+    // v2.10.1 flow (direct page jump guidance): search (sees p.23) -> read(page: 23)
+    const t1NewCalls = [];
+    t1NewCalls.push(measureCall('trim_search_files', { dir: fixtures.pdfDir, query: 'key rotation grace window HSM' },
+      await session.callRpc('tools/call', { name: 'trim_search_files', arguments: { dir: fixtures.pdfDir, query: 'key rotation grace window HSM' } })));
+    t1NewCalls.push(measureCall('trim_read_excerpt', { path: fixtures.pdfPath, page: 23 },
+      await session.callRpc('tools/call', { name: 'trim_read_excerpt', arguments: { path: fixtures.pdfPath, page: 23 } })));
+
+    // Ground-truth verification for Task 1
+    for (const calls of [t1OldCalls, t1NewCalls]) {
+      const joined = calls.map((c) => c.text).join('\n');
+      assert.ok(joined.includes('72 hours for legacy HSM clients'), 'Task 1 answer missing');
+      assert.ok(joined.includes('p.23'), 'Task 1 physical page citation missing');
+      assert.ok(joined.includes('pages=30') || joined.includes('p.30'), 'Task 1 scanned appendix warning missing');
+    }
+
+    // --- Task 2: 600-line TS function declaration read (`reconcileInvoice`) ---
+    const baselineCodeTokens = estimateTokens(fixtures.tsContent);
+
+    // v2.10.0 flow (pre-direct-symbol guidance): outline -> range
+    const t2OldCalls = [];
+    t2OldCalls.push(measureCall('trim_read_excerpt', { path: fixtures.tsPath, mode: 'outline' },
+      await session.callRpc('tools/call', { name: 'trim_read_excerpt', arguments: { path: fixtures.tsPath, mode: 'outline' } })));
+    t2OldCalls.push(measureCall('trim_read_excerpt', { path: fixtures.tsPath, mode: 'range', startLine: fixtures.tsTargetStart, endLine: fixtures.tsTargetEnd },
+      await session.callRpc('tools/call', { name: 'trim_read_excerpt', arguments: { path: fixtures.tsPath, mode: 'range', startLine: fixtures.tsTargetStart, endLine: fixtures.tsTargetEnd } })));
+
+    // v2.10.1 flow (direct symbol jump guidance): symbol
+    const t2NewCalls = [];
+    t2NewCalls.push(measureCall('trim_read_excerpt', { path: fixtures.tsPath, symbol: 'reconcileInvoice' },
+      await session.callRpc('tools/call', { name: 'trim_read_excerpt', arguments: { path: fixtures.tsPath, symbol: 'reconcileInvoice' } })));
+
+    // Ground-truth verification for Task 2
+    for (const calls of [t2OldCalls, t2NewCalls]) {
+      const joined = calls.map((c) => c.text).join('\n');
+      assert.ok(joined.includes('lateFeeBps ?? 250') && joined.includes('graceDays ?? 7'), 'Task 2 answer missing');
+      assert.ok(joined.includes(`L${fixtures.tsTargetStart}-L${fixtures.tsTargetEnd}`), 'Task 2 exact line citation missing');
+    }
+
+    // --- Task 3: 160-line failing pytest log analysis + exact traceback quote ---
+    // Note: in MCP, the raw log is passed to trim_compress_log as the tool input or already exists in a shell result;
+    // we measure the OUTPUT returned into the model's context (what enters the LLM after compression + refId re-read)
+    // vs pasting the raw log directly into the model's context.
+    const baselineLogTokens = estimateTokens(fixtures.pytestLog);
+
+    const runPytestCompressFlow = async () => {
+      const c1Rpc = await session.callRpc('tools/call', { name: 'trim_compress_log', arguments: { text: fixtures.pytestLog, maxLines: 25 } });
+      const c1Text = c1Rpc.response.result.content[0].text;
+      const refId = c1Text.match(/refId=(log-\d+-[0-9a-f]+)/)[1];
+      const tbSpan = c1Text.match(/test_divide_zero.*?\[traceback raw L(\d+)-L(\d+)\]/);
+      assert.ok(tbSpan, `expected traceback span in pytest output: ${c1Text}`);
+      const c2Args = { refId, startLine: Number(tbSpan[1]), endLine: Number(tbSpan[2]) };
+      const c2Rpc = await session.callRpc('tools/call', { name: 'trim_compress_log', arguments: c2Args });
+      const c2Text = c2Rpc.response.result.content[0].text;
+      assert.ok(c1Text.includes("ModuleNotFoundError: No module named 'nonexistent_pkg'"));
+      assert.ok(c2Text.includes('>       assert result == 4'));
+      return [
+        { name: 'trim_compress_log(compress)', outChars: c1Text.length, estTokens: estimateTokens(c1Text), elapsedMs: c1Rpc.elapsedMs },
+        { name: 'trim_compress_log(refId)', outChars: c2Text.length, estTokens: estimateTokens(JSON.stringify(c2Args)) + estimateTokens(c2Text), elapsedMs: c2Rpc.elapsedMs },
+      ];
+    };
+
+    const t3NewCalls = await runPytestCompressFlow();
+    // In v2.10.0, refId existed in tool description, so best-case v2.10.0 uses the same 2 calls;
+    // without refId guidance, a fallback model re-reads the raw log directly (baselineLogTokens).
+    const t3OldBestCalls = await runPytestCompressFlow();
+
+    const sumTokens = (arr) => arr.reduce((a, c) => a + c.estTokens, 0);
+    const sumMs = (arr) => Number(arr.reduce((a, c) => a + c.elapsedMs, 0).toFixed(1));
+
+    const tasks = [
+      {
+        id: 'pdf',
+        label: '30-page PDF evidence (p.23 + p.30 scan)',
+        baselineEstTokens: baselinePdfTokens,
+        v2100Calls: t1OldCalls.length,
+        v2100PayloadTokens: sumTokens(t1OldCalls),
+        v2100Ms: sumMs(t1OldCalls),
+        v2101Calls: t1NewCalls.length,
+        v2101PayloadTokens: sumTokens(t1NewCalls),
+        v2101Ms: sumMs(t1NewCalls),
+        answerOk: true,
+        citationOk: true,
+      },
+      {
+        id: 'symbol',
+        label: '600-line TS declaration (reconcileInvoice)',
+        baselineEstTokens: baselineCodeTokens,
+        v2100Calls: t2OldCalls.length,
+        v2100PayloadTokens: sumTokens(t2OldCalls),
+        v2100Ms: sumMs(t2OldCalls),
+        v2101Calls: t2NewCalls.length,
+        v2101PayloadTokens: sumTokens(t2NewCalls),
+        v2101Ms: sumMs(t2NewCalls),
+        answerOk: true,
+        citationOk: true,
+      },
+      {
+        id: 'pytest',
+        label: '160-line failing pytest + refId traceback',
+        baselineEstTokens: baselineLogTokens,
+        v2100Calls: t3OldBestCalls.length,
+        v2100PayloadTokens: sumTokens(t3OldBestCalls),
+        v2100Ms: sumMs(t3OldBestCalls),
+        v2101Calls: t3NewCalls.length,
+        v2101PayloadTokens: sumTokens(t3NewCalls),
+        v2101Ms: sumMs(t3NewCalls),
+        answerOk: true,
+        citationOk: true,
+      },
+    ];
+
+    const baselineSessionTokens = tasks.reduce((a, t) => a + t.baselineEstTokens, 0);
+    const v2100SessionTokens = overheadV2100.totalEstTokens + tasks.reduce((a, t) => a + t.v2100PayloadTokens, 0);
+    const v2101SessionTokens = overheadV2101.totalEstTokens + tasks.reduce((a, t) => a + t.v2101PayloadTokens, 0);
+
+    return {
+      profile: profileName,
+      overheadV2100,
+      overheadV2101,
+      instructionDeltaChars: overheadV2101.instructionsChars - overheadV2100.instructionsChars,
+      instructionDeltaEstTokens: overheadV2101.instructionsEstTokens - overheadV2100.instructionsEstTokens,
+      tasks,
+      sessionTotals: {
+        baselineEstTokens: baselineSessionTokens,
+        v2100Calls: tasks.reduce((a, t) => a + t.v2100Calls, 0),
+        v2100EstTokens: v2100SessionTokens,
+        v2100Ms: Number(tasks.reduce((a, t) => a + t.v2100Ms, 0).toFixed(1)),
+        v2101Calls: tasks.reduce((a, t) => a + t.v2101Calls, 0),
+        v2101EstTokens: v2101SessionTokens,
+        v2101Ms: Number(tasks.reduce((a, t) => a + t.v2101Ms, 0).toFixed(1)),
+        savedVsBaselinePct: Math.round((1 - v2101SessionTokens / baselineSessionTokens) * 100),
+        deltaV2101VsV2100Tokens: v2101SessionTokens - v2100SessionTokens,
+      },
+    };
+  } finally {
+    session.close();
+  }
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const asJson = args.includes('--json');
+  const profIdx = args.indexOf('--profile');
+  const requestedProfile = profIdx !== -1 && args[profIdx + 1] ? args[profIdx + 1].toLowerCase() : 'all';
+  const profiles = requestedProfile === 'all' ? ['claude', 'antigravity', 'gemini', 'chatgpt'] : [requestedProfile];
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-bench-'));
+  try {
+    const pdfDir = path.join(tmpDir, 'docs');
+    fs.mkdirSync(pdfDir, { recursive: true });
+    const pdfBuf = buildBenchmarkPdf();
+    const pdfPath = path.join(pdfDir, 'policy-manual.pdf');
+    fs.writeFileSync(pdfPath, pdfBuf);
+    const extractedPdf = extractDocumentText(pdfBuf, 'policy-manual.pdf', { maxChars: 0 });
+
+    const tsFixture = buildBenchmarkTsFile();
+    const tsPath = path.join(tmpDir, 'billing-engine.ts');
+    fs.writeFileSync(tsPath, tsFixture.content, 'utf8');
+
+    const pytestLog = buildBenchmarkPytestLog();
+
+    const fixtures = {
+      pdfDir,
+      pdfPath,
+      pdfFullText: extractedPdf.text,
+      pdfEngine: extractedPdf.engine,
+      pdfPages: extractedPdf.pages.length,
+      tsPath,
+      tsContent: tsFixture.content,
+      tsLines: tsFixture.totalLines,
+      tsTargetStart: tsFixture.targetStartLine,
+      tsTargetEnd: tsFixture.targetEndLine,
+      pytestLog,
+      pytestLines: pytestLog.split('\n').length,
+    };
+
+    const results = [];
+    for (const p of profiles) {
+      results.push(await runProfileBenchmark(p, fixtures, tmpDir));
+    }
+
+    const report = {
+      version: JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'package.json'), 'utf8')).version,
+      platform: process.platform,
+      nodeVersion: process.version,
+      pdfEngine: fixtures.pdfEngine,
+      tokenEstimator: 'estimateTokens (local estimate: ko*0.75 + other*0.28)',
+      fixtureSizes: {
+        pdfChars: fixtures.pdfFullText.length,
+        pdfPages: fixtures.pdfPages,
+        tsChars: fixtures.tsContent.length,
+        tsLines: fixtures.tsLines,
+        pytestChars: fixtures.pytestLog.length,
+        pytestLines: fixtures.pytestLines,
+      },
+      profiles: results,
+    };
+
+    if (asJson) {
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
+
+    console.log(`TRIM Benchmark v${report.version} (${report.platform}, Node ${report.nodeVersion}, pdfEngine=${report.pdfEngine})`);
+    console.log(`Note: Token figures are local estimates [est.] (${report.tokenEstimator}); includes instructions + tools/list schema + tool payloads + refId re-reads.\n`);
+
+    console.log('=== 1. v2.10.0 -> v2.10.1 Instruction & Net Session Comparison (3 tasks combined) ===');
+    for (const r of results) {
+      const s = r.sessionTotals;
+      console.log(
+        `${r.profile.padEnd(12)} | instr: ${r.overheadV2100.instructionsChars}->${r.overheadV2101.instructionsChars} chars (${r.instructionDeltaEstTokens >= 0 ? '+' : ''}${r.instructionDeltaEstTokens} est.tok)` +
+        ` | schema: ${r.overheadV2101.schemaEstTokens} est.tok` +
+        ` | calls: ${s.v2100Calls}->${s.v2101Calls}` +
+        ` | total est.tok: ${s.v2100EstTokens}->${s.v2101EstTokens} (${s.deltaV2101VsV2100Tokens >= 0 ? '+' : ''}${s.deltaV2101VsV2100Tokens})` +
+        ` | vs baseline (${s.baselineEstTokens}): -${s.savedVsBaselinePct}% | mcpTime: ${s.v2101Ms}ms`
+      );
+    }
+
+    const primary = results[0];
+    console.log(`\n=== 2. Per-Task Breakdown (${primary.profile} profile, cold 1-task includes full ${primary.overheadV2101.totalEstTokens} est.tok overhead) ===`);
+    for (const t of primary.tasks) {
+      const coldNew = primary.overheadV2101.totalEstTokens + t.v2101PayloadTokens;
+      const coldSavedPct = Math.round((1 - coldNew / t.baselineEstTokens) * 100);
+      const amortSavedPct = Math.round((1 - t.v2101PayloadTokens / t.baselineEstTokens) * 100);
+      console.log(
+        `${t.label.padEnd(44)} | base: ${String(t.baselineEstTokens).padStart(5)} est.tok` +
+        ` | v2.10.0: ${t.v2100Calls} calls / ${String(t.v2100PayloadTokens).padStart(4)} tok` +
+        ` | v2.10.1: ${t.v2101Calls} calls / ${String(t.v2101PayloadTokens).padStart(4)} tok (${t.v2101Ms}ms)` +
+        ` | payload: -${amortSavedPct}% | cold-1-task: -${coldSavedPct}% | accuracy: ${t.answerOk && t.citationOk ? 'PASS' : 'FAIL'}`
+      );
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

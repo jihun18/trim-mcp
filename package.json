@@ -9,7 +9,8 @@
   },
   "scripts": {
     "start": "node mcp-server.js",
-    "test": "node --test trim-mcp.test.js"
+    "test": "node --test trim-mcp.test.js",
+    "bench": "node scripts/benchmark.js"
   },
   "engines": {
     "node": ">=22.0.0"

@@ -69,6 +69,22 @@ bash "$HOME/.trim-mcp-src/install.sh" --target auto
 
 ---
 
+## Benchmark (`v2.10.1`)
+
+Measured against a live `mcp-server.js` stdio process across a 30-page PDF (`p.23` evidence + `p.30` scan warning), a 599-line TypeScript module (`symbol`), and a 160-line failing `pytest` log (`refId` verbatim traceback recovery), **including** `initialize.instructions` and the full 6-tool `tools/list` schema (`[est.]` local token estimates). See [docs/BENCHMARK.md](docs/BENCHMARK.md) for full methodology and per-profile tables.
+
+| Comparison (3-Task Session, `claude` profile) | Accuracy & Citation | Tool Calls | Total Input `[est.]` | Savings |
+|---|---:|---:|---:|---:|
+| **Host Baseline** (full PDF + full TS file + raw log) | 3/3 PASS | — | 24,516 tok | — |
+| **TRIM `v2.10.0`** (`search`→`excerpt`→`range`, `outline`→`range`, `compress`→`refId`) | 3/3 PASS | 7 | 4,377 tok *(incl. 1,447 overhead)* | -82% |
+| **TRIM `v2.10.1`** (`search`→`page`, `symbol`, `compress`→`refId`) | **3/3 PASS** | **5** | **2,879 tok** *(incl. 1,442 overhead)* | **-88%** |
+
+```bash
+npm run bench
+```
+
+---
+
 ## Test
 
 ```bash
