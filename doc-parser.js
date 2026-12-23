@@ -2912,6 +2912,7 @@ function inspectPdfPagesDrawnImages(buf, expectedPageCount) {
     return { ids: out, resolveError };
   };
 
+  const POPPLER_NATIVE_FILTER_RE = /^pdf-unsupported-filter:(?:LZWDecode|LZW|DCTDecode|DCT|JPXDecode|JBIG2Decode|CCITTFaxDecode|CCF|Crypt|Predictor-\d+)$/;
   const results = [];
   for (let i = 0; i < Math.max(expectedPageCount, pages.length); i++) {
     const page = pages[i];
@@ -2927,14 +2928,15 @@ function inspectPdfPagesDrawnImages(buf, expectedPageCount) {
     }
     const { ids: sids, resolveError } = resolvePageStreamIds(page.body);
     let pageStreamError = resolveError || null;
-    let builtinOnlyFilterSkip = false;
+    let builtinOnlyFilterReason = null;
     const decodedParts = [];
     for (const id of sids) {
       const dec = decodeObjStreamDetailed(id);
       if (dec.failed) {
-        // Unsupported-by-builtin filters (e.g. LZWDecode) are natively supported by Poppler; do not flag them as corrupt here
-        if (dec.reason && dec.reason.startsWith('pdf-unsupported-filter:')) {
-          builtinOnlyFilterSkip = true;
+        // Only standard PDF filters natively supported by Poppler (e.g. LZWDecode) are deferred to Poppler diagnostics;
+        // truly unknown/invalid filters (e.g. /FooDecode) are flagged immediately as page stream errors.
+        if (dec.reason && POPPLER_NATIVE_FILTER_RE.test(dec.reason)) {
+          if (!builtinOnlyFilterReason) builtinOnlyFilterReason = dec.reason;
         } else if (!pageStreamError) {
           pageStreamError = dec.reason || 'pdf-stream-decode-error';
         }
@@ -2955,9 +2957,10 @@ function inspectPdfPagesDrawnImages(buf, expectedPageCount) {
           page.pageBox
         )
       : { drawnCount: 0, maxCoverage: null, unionCoverage: null };
+    if (builtinOnlyFilterReason) info.builtinOnlyFilterReason = builtinOnlyFilterReason;
     if (pageStreamError) {
       info.pageStreamError = pageStreamError;
-    } else if ((objMeta.objStmFailed || (builtinOnlyFilterSkip && imageObjIds.size > 0)) && info.drawnCount === 0) {
+    } else if ((objMeta.objStmFailed || (builtinOnlyFilterReason && imageObjIds.size > 0)) && info.drawnCount === 0) {
       info.uninspectable = true;
       info.uninspectableReason = objMeta.objStmError || 'pdf-compressed-objstm';
     }
@@ -2966,18 +2969,29 @@ function inspectPdfPagesDrawnImages(buf, expectedPageCount) {
   return results;
 }
 
-function isPdftotextAvailable(customBin = null) {
+const POPPLER_STREAM_ERR_RE = /(?:Unknown filter|Unimplemented filter|Bad LZW|LZW[^\n]*error|Bad Flate|Error in Flate|Bad ASCII85|Bad ASCIIHex|Bad RunLength|Invalid filter|Unknown compression|Couldn't read stream|Corrupt[^\n]*stream|Damaged[^\n]*stream)/i;
+
+function resolvePdftotextCommand(customBin = null) {
+  if (Array.isArray(customBin) && customBin.length > 0) {
+    return { cmd: customBin[0], prefixArgs: customBin.slice(1), cacheKey: null };
+  }
   const bin = customBin || process.env.TRIM_PDFTOTEXT_BIN || 'pdftotext';
-  if (!customBin && cachedPdftotextByBin.has(bin)) return cachedPdftotextByBin.get(bin);
-  const probe = spawnSync(bin, ['-v'], { stdio: 'ignore', timeout: 3000, windowsHide: true });
+  return { cmd: bin, prefixArgs: [], cacheKey: customBin ? null : bin };
+}
+
+function isPdftotextAvailable(customBin = null) {
+  const { cmd, prefixArgs, cacheKey } = resolvePdftotextCommand(customBin);
+  if (cacheKey && cachedPdftotextByBin.has(cacheKey)) return cachedPdftotextByBin.get(cacheKey);
+  const probe = spawnSync(cmd, [...prefixArgs, '-v'], { stdio: 'ignore', timeout: 3000, windowsHide: true });
   const ok = !probe.error;
-  if (!customBin) cachedPdftotextByBin.set(bin, ok);
+  if (cacheKey) cachedPdftotextByBin.set(cacheKey, ok);
   return ok;
 }
 
 /**
  * Precision PDF extraction via Poppler `pdftotext` when installed (zero npm deps).
  * Keeps form-feed (\f) page boundaries internally to produce per-page text + status records, then strips \f cleanly.
+ * Surfaces Poppler stderr stream/filter errors as partial/failed page statuses even when Poppler exits 0.
  * Returns extracted text string, or `null` to signal fallback to the builtin JS parser.
  */
 function extractPdfWithPdftotext(buf, state = null) {
@@ -2987,11 +3001,11 @@ function extractPdfWithPdftotext(buf, state = null) {
   const customBin = (state && state.pdftotextBin) || null;
   if (!isPdftotextAvailable(customBin)) return null;
 
-  const bin = customBin || process.env.TRIM_PDFTOTEXT_BIN || 'pdftotext';
+  const { cmd, prefixArgs } = resolvePdftotextCommand(customBin);
   const maxBuf = (state && Number.isFinite(state.maxPageBytes) && state.maxPageBytes > 0)
     ? state.maxPageBytes
     : MAX_TOTAL_ZIP_BYTES;
-  const res = spawnSync(bin, ['-enc', 'UTF-8', '-', '-'], {
+  const res = spawnSync(cmd, [...prefixArgs, '-enc', 'UTF-8', '-', '-'], {
     input: buf,
     maxBuffer: maxBuf,
     timeout: 15000,
@@ -3036,8 +3050,13 @@ function extractPdfWithPdftotext(buf, state = null) {
   const cleanedPages = pageTexts.map((p) => p.replace(/[ \t]+\n/g, '\n').trim());
   const outText = cleanedPages.filter(Boolean).join('\n').trim();
 
+  const popplerErrMatch = stderrStr.match(POPPLER_STREAM_ERR_RE);
+  const popplerStreamError = popplerErrMatch
+    ? `pdf-pdftotext-stream-error:${popplerErrMatch[0].trim().replace(/[^A-Za-z0-9]+/g, '-').toLowerCase()}`
+    : null;
+
   // Synthetic minimal PDFs without MediaBox may cause Poppler to emit empty output + Syntax Error -> fall back to builtin
-  if (!outText && /Syntax Error|Missing or invalid MediaBox/i.test(stderrStr)) {
+  if (!outText && !popplerStreamError && /Syntax Error|Missing or invalid MediaBox/i.test(stderrStr)) {
     return null;
   }
 
@@ -3045,17 +3064,47 @@ function extractPdfWithPdftotext(buf, state = null) {
     state.engine = 'pdftotext';
     const imgInfos = inspectPdfPagesDrawnImages(buf, cleanedPages.length);
     const pageRecords = [];
+    let anyPageFlaggedForStreamErr = false;
     for (let i = 0; i < cleanedPages.length; i++) {
       const pageInfo = imgInfos[i] || { drawnCount: 0, maxCoverage: null, unionCoverage: null };
+      let pageErr = pageInfo.pageStreamError || null;
+      if (!pageErr && popplerStreamError && pageInfo.builtinOnlyFilterReason) {
+        pageErr = popplerStreamError;
+      }
+      if (pageErr) anyPageFlaggedForStreamErr = true;
       const classified = classifyPdfPage({
         text: cleanedPages[i],
         imgInfo: pageInfo,
-        pageHadError: Boolean(pageInfo.pageStreamError),
-        pageErrorReason: pageInfo.pageStreamError || null,
+        pageHadError: Boolean(pageErr),
+        pageErrorReason: pageErr,
       });
       const rec = { page: i + 1, text: classified.text, status: classified.status };
       if (classified.reason) rec.reason = classified.reason;
       pageRecords.push(rec);
+    }
+
+    // If Poppler reported a real stream/filter decode error on stderr that did not map to a single flagged page,
+    // never leave empty or text-bearing pages silently marked 'empty'/'ok'
+    if (popplerStreamError && !anyPageFlaggedForStreamErr) {
+      let upgradedAny = false;
+      for (const rec of pageRecords) {
+        if (rec.status === 'empty') {
+          rec.status = 'failed';
+          rec.reason = popplerStreamError;
+          upgradedAny = true;
+        }
+      }
+      if (!upgradedAny) {
+        for (const rec of pageRecords) {
+          if (rec.status === 'ok') {
+            rec.status = 'partial';
+            rec.reason = popplerStreamError;
+          }
+        }
+      }
+    }
+    if (popplerStreamError && Array.isArray(state.warnings) && !state.warnings.includes(popplerStreamError)) {
+      state.warnings.push(popplerStreamError);
     }
     applyPageStatusSummaryToState(state, pageRecords);
   }

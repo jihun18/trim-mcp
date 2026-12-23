@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.6.3');
+    assert.equal(initRes.result.serverInfo.version, '2.6.4');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -2837,5 +2837,70 @@ test('v2.6.3 audit round-26 regressions: valid 0-length & empty-array pages stay
     assert.equal(doc.pages[0].text, 'Valid text line', `engine=${eng} must preserve readable text`);
     assert.deepEqual(doc.partialPages, [1], `engine=${eng}`);
     assert.deepEqual(doc.unverifiedPages, [1], `engine=${eng}`);
+  }
+});
+
+test('v2.6.4 audit round-27 regressions: Poppler Unknown filter (failed) & Bad LZW stream (partial) surfaced even on exit code 0, while clean LZW stays ok', () => {
+  const { extractDocumentText } = require('./doc-parser');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v264-test-'));
+  const stGood = zlib.deflateSync(Buffer.from('BT /F1 12 Tf 72 720 Td (Readable text) Tj ET', 'latin1'));
+  const makeMockPoppler = (name, stdoutStr, stderrStr) => {
+    const p = path.join(tmpDir, `${name}.js`);
+    fs.writeFileSync(
+      p,
+      `if (process.argv.includes('-v')) { process.stderr.write('pdftotext version 24.02.0\\n'); process.exit(0); }\n` +
+      `process.stderr.write(${JSON.stringify(stderrStr)});\n` +
+      `process.stdout.write(${JSON.stringify(stdoutStr)});\n` +
+      `process.exit(0);\n`,
+      'utf8'
+    );
+    return [process.execPath, p];
+  };
+  try {
+    // 1. 2-page PDF: p.1 valid text, p.2 /Filter /FooDecode (unknown filter) -> Poppler exits 0 with stderr "Unknown filter"
+    const unknownFilterPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 7 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+      Buffer.from(`6 0 obj\n<< /Length ${stGood.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), stGood, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from('7 0 obj\n<< /Length 10 /Filter /FooDecode >>\nstream\n0123456789\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const mockUnknown = makeMockPoppler('mock-unknown', 'Readable text\n\f\f', "Syntax Error: Unknown filter 'FooDecode'\n");
+    const rUnkPoppler = extractDocumentText(unknownFilterPdf, 'unknown-filter.pdf', { maxChars: 0, pdfEngine: 'pdftotext', pdftotextBin: mockUnknown });
+    assert.equal(rUnkPoppler.engine, 'pdftotext');
+    assert.equal(rUnkPoppler.pages[0].status, 'ok');
+    assert.equal(rUnkPoppler.pages[1].status, 'failed', 'Unknown filter page must be failed (not empty)');
+    assert.deepEqual(rUnkPoppler.failedPages, [2]);
+    assert.deepEqual(rUnkPoppler.unverifiedPages, [2]);
+    assert.ok(rUnkPoppler.warning && rUnkPoppler.warning.includes('pages=2'));
+
+    // 2. 1-page PDF: valid text stream + corrupted LZWDecode stream -> Poppler exits 0 with stderr "Bad LZW stream"
+    const badLzwPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents [5 0 R 6 0 R] >>\nendobj\n', 'latin1'),
+      Buffer.from('4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+      Buffer.from(`5 0 obj\n<< /Length ${stGood.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), stGood, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from('6 0 obj\n<< /Length 12 /Filter /LZWDecode >>\nstream\nbadlzwstream\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const mockBadLzw = makeMockPoppler('mock-bad-lzw', 'Readable text\n\f', 'Syntax Error (42): Bad LZW stream\n');
+    const rBadLzw = extractDocumentText(badLzwPdf, 'bad-lzw.pdf', { maxChars: 0, pdfEngine: 'pdftotext', pdftotextBin: mockBadLzw });
+    assert.equal(rBadLzw.engine, 'pdftotext');
+    assert.equal(rBadLzw.pages[0].status, 'partial', 'Page with valid text + Bad LZW stream must be partial (not ok)');
+    assert.equal(rBadLzw.pages[0].text, 'Readable text');
+    assert.deepEqual(rBadLzw.partialPages, [1]);
+    assert.deepEqual(rBadLzw.unverifiedPages, [1]);
+    assert.ok(rBadLzw.warning && rBadLzw.warning.includes('bad-lzw'));
+
+    // 3. Clean LZWDecode PDF where Poppler succeeds with NO stderr error -> remains ok with zero false warnings
+    const mockCleanLzw = makeMockPoppler('mock-clean-lzw', 'Readable text\nClean LZW text\n\f', '');
+    const rCleanLzw = extractDocumentText(badLzwPdf, 'clean-lzw.pdf', { maxChars: 0, pdfEngine: 'pdftotext', pdftotextBin: mockCleanLzw });
+    assert.equal(rCleanLzw.engine, 'pdftotext');
+    assert.equal(rCleanLzw.pages[0].status, 'ok');
+    assert.equal(rCleanLzw.warning, undefined);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
