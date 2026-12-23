@@ -455,25 +455,95 @@ function parseEncodingDifferences(dictText) {
   return map.size > 0 ? map : null;
 }
 
-function decodeUnmappedGlyphHex(keyHex, encodingDiffs = null) {
+// PDF WinAnsiEncoding (Windows-1252) 0x80..0x9F mappings
+const WINANSI_80_9F = {
+  0x80: '\u20AC', 0x82: '\u201A', 0x83: '\u0192', 0x84: '\u201E', 0x85: '\u2026',
+  0x86: '\u2020', 0x87: '\u2021', 0x88: '\u02C6', 0x89: '\u2030', 0x8A: '\u0160',
+  0x8B: '\u2039', 0x8C: '\u0152', 0x8E: '\u017D', 0x91: '\u2018', 0x92: '\u2019',
+  0x93: '\u201C', 0x94: '\u201D', 0x95: '\u2022', 0x96: '\u2013', 0x97: '\u2014',
+  0x98: '\u02DC', 0x99: '\u2122', 0x9A: '\u0161', 0x9B: '\u203A', 0x9C: '\u0153',
+  0x9E: '\u017E', 0x9F: '\u0178',
+};
+
+// PDF MacRomanEncoding 0x80..0xFF mappings (subset of codes differing from Latin-1)
+const MACROMAN_80_FF = {
+  0x80: '\u00C4', 0x81: '\u00C5', 0x82: '\u00C7', 0x83: '\u00C9', 0x84: '\u00D1', 0x85: '\u00D6', 0x86: '\u00DC', 0x87: '\u00E1',
+  0x88: '\u00E0', 0x89: '\u00E2', 0x8A: '\u00E4', 0x8B: '\u00E3', 0x8C: '\u00E5', 0x8D: '\u00E7', 0x8E: '\u00E9', 0x8F: '\u00E8',
+  0x90: '\u00EA', 0x91: '\u00EB', 0x92: '\u00ED', 0x93: '\u00EC', 0x94: '\u00EE', 0x95: '\u00EF', 0x96: '\u00F1', 0x97: '\u00F3',
+  0x98: '\u00F2', 0x99: '\u00F4', 0x9A: '\u00F6', 0x9B: '\u00F5', 0x9C: '\u00FA', 0x9D: '\u00F9', 0x9E: '\u00FB', 0x9F: '\u00FC',
+  0xA0: '\u2020', 0xA1: '\u00B0', 0xA2: '\u00A2', 0xA3: '\u00A3', 0xA4: '\u00A7', 0xA5: '\u2022', 0xA6: '\u00B6', 0xA7: '\u00DF',
+  0xA8: '\u00AE', 0xA9: '\u00A9', 0xAA: '\u2122', 0xAB: '\u00B4', 0xAC: '\u00A8', 0xAE: '\u00C6', 0xAF: '\u00D8',
+  0xB1: '\u00B1', 0xB4: '\u00A5', 0xB5: '\u00B5', 0xBA: '\u00AA', 0xBB: '\u00BA', 0xBE: '\u00E6', 0xBF: '\u00F8',
+  0xC0: '\u00BF', 0xC1: '\u00A1', 0xC2: '\u00AC', 0xC4: '\u0192', 0xC7: '\u00AB', 0xC8: '\u00BB', 0xC9: '\u2026', 0xCA: ' ',
+  0xCB: '\u00C0', 0xCC: '\u00C3', 0xCD: '\u00D5', 0xCE: '\u0152', 0xCF: '\u0153', 0xD0: '\u2013', 0xD1: '\u2014', 0xD2: '\u201C',
+  0xD3: '\u201D', 0xD4: '\u2018', 0xD5: '\u2019', 0xD6: '\u00F7', 0xD8: '\u00FF', 0xD9: '\u0178', 0xDB: '\u20AC', 0xDC: '\u2039',
+  0xDD: '\u203A', 0xDE: 'fi', 0xDF: 'fl', 0xE0: '\u2021', 0xE1: '\u00B7', 0xE2: '\u201A', 0xE3: '\u201E', 0xE4: '\u2030',
+  0xE5: '\u00C2', 0xE6: '\u00CA', 0xE7: '\u00C1', 0xE8: '\u00CB', 0xE9: '\u00C8', 0xEA: '\u00CD', 0xEB: '\u00CE', 0xEC: '\u00CF',
+  0xED: '\u00CC', 0xEE: '\u00D3', 0xEF: '\u00D4', 0xF1: '\u00D2', 0xF2: '\u00DA', 0xF3: '\u00DB', 0xF4: '\u00D9',
+};
+
+// PDF Symbol font encoding (PDF 1.7 Annex D.5)
+const SYMBOL_ENCODING = (() => {
+  const m = new Map();
+  const upper = 'ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ';
+  const lower = 'αβχδεφγηιϕκλμνοπθρστυϖωξψζ';
+  for (let i = 0; i < 26; i++) {
+    m.set(0x41 + i, upper[i]);
+    m.set(0x61 + i, lower[i]);
+  }
+  const extras = {
+    0x22: '\u2200', 0x24: '\u2203', 0x27: '\u220B', 0x2A: '\u2217', 0x2D: '\u2212', 0x40: '\u2245',
+    0x5C: '\u2234', 0x5E: '\u22A5', 0x60: '\u203E', 0x7E: '\u223C', 0xA0: '\u20AC', 0xA3: '\u2264',
+    0xA5: '\u221E', 0xA6: '\u0192', 0xAB: '\u2194', 0xAC: '\u2190', 0xAD: '\u2191', 0xAE: '\u2192',
+    0xAF: '\u2193', 0xB0: '\u00B0', 0xB1: '\u00B1', 0xB3: '\u2265', 0xB4: '\u00D7', 0xB5: '\u221D',
+    0xB6: '\u2202', 0xB7: '\u2022', 0xB8: '\u00F7', 0xB9: '\u2260', 0xBA: '\u2261', 0xBB: '\u2248',
+    0xBC: '\u2026', 0xC5: '\u2297', 0xC6: '\u2295', 0xC7: '\u2205', 0xC8: '\u2229', 0xC9: '\u222A',
+    0xCC: '\u2282', 0xCD: '\u2286', 0xCE: '\u2208', 0xCF: '\u2209', 0xD1: '\u2207', 0xD5: '\u220F',
+    0xD6: '\u221A', 0xD7: '\u22C5', 0xD8: '\u00AC', 0xD9: '\u2227', 0xDA: '\u2228', 0xDB: '\u21D4',
+    0xDC: '\u21D0', 0xDE: '\u21D2', 0xE5: '\u2211', 0xF2: '\u222B',
+  };
+  for (const [k, v] of Object.entries(extras)) m.set(Number(k), v);
+  return m;
+})();
+
+function decodeSingleByteByEncoding(code, baseEncoding) {
+  if (baseEncoding === 'symbol') {
+    if (SYMBOL_ENCODING.has(code)) return SYMBOL_ENCODING.get(code);
+    if (code >= 0x20 && code <= 0x7E) return String.fromCharCode(code);
+    return '';
+  }
+  if (baseEncoding === 'macroman') {
+    if (Object.prototype.hasOwnProperty.call(MACROMAN_80_FF, code)) return MACROMAN_80_FF[code];
+    return String.fromCharCode(code);
+  }
+  // Default / WinAnsiEncoding (Windows-1252)
+  if (Object.prototype.hasOwnProperty.call(WINANSI_80_9F, code)) return WINANSI_80_9F[code];
+  return String.fromCharCode(code);
+}
+
+function decodeUnmappedGlyphHex(keyHex, encodingDiffs = null, baseEncoding = 'winansi') {
   const code = parseInt(keyHex, 16);
   if (!Number.isFinite(code) || code === 0) return '';
   if (encodingDiffs && encodingDiffs.has(code)) {
     return encodingDiffs.get(code);
   }
-  // Printable ASCII / Latin-1 fallback (handles partial ToUnicode CMaps like 가B가B)
+  if (code <= 0xFF) {
+    const ch = decodeSingleByteByEncoding(code, baseEncoding);
+    if (ch) return ch;
+  }
+  // Printable ASCII / Latin-1 fallback
   if ((code >= 0x20 && code <= 0x7E) || code === 0x09 || code === 0x0A) {
     return String.fromCharCode(code);
   }
-  // Visible placeholder so unmappable non-ASCII glyphs are never silently dropped
   return '\u25A1';
 }
 
-function decodeHexWithCMap(cleanHex, cmap, cmapKeyLens, encodingDiffs = null) {
+function decodeHexWithCMap(cleanHex, cmap, cmapKeyLens, encodingDiffs = null, baseEncoding = 'winansi') {
   if (!cleanHex) return null;
   const hasCmap = Boolean(cmap && cmap.size > 0);
   const hasDiffs = Boolean(encodingDiffs && encodingDiffs.size > 0);
-  if (!hasCmap && !hasDiffs) return null;
+  const hasSpecialBase = baseEncoding === 'symbol' || baseEncoding === 'macroman' || baseEncoding === 'winansi';
+  if (!hasCmap && !hasDiffs && !hasSpecialBase) return null;
 
   const lens = hasCmap
     ? (cmapKeyLens && cmapKeyLens.length > 0 ? cmapKeyLens : [4, 2])
@@ -492,7 +562,8 @@ function decodeHexWithCMap(cleanHex, cmap, cmapKeyLens, encodingDiffs = null) {
       } else {
         const code = parseInt(key, 16);
         if (hasDiffs && encodingDiffs.has(code)) hits += 1;
-        decoded.push(decodeUnmappedGlyphHex(key, encodingDiffs));
+        else if (!hasCmap && step === 2) hits += 1;
+        decoded.push(decodeUnmappedGlyphHex(key, encodingDiffs, baseEncoding));
       }
     }
     if (hits > 0) {
@@ -502,11 +573,11 @@ function decodeHexWithCMap(cleanHex, cmap, cmapKeyLens, encodingDiffs = null) {
   return null;
 }
 
-function decodePdfLiteral(str, cmap = null, cmapKeyLens = null, encodingDiffs = null) {
+function decodePdfLiteral(str, cmap = null, cmapKeyLens = null, encodingDiffs = null, baseEncoding = 'winansi') {
   const rawBytes = decodePdfLiteralBytes(str);
-  if (rawBytes.length > 0 && ((cmap && cmap.size > 0) || (encodingDiffs && encodingDiffs.size > 0))) {
+  if (rawBytes.length > 0) {
     const hex = rawBytes.toString('hex').toUpperCase();
-    const mapped = decodeHexWithCMap(hex, cmap, cmapKeyLens, encodingDiffs);
+    const mapped = decodeHexWithCMap(hex, cmap, cmapKeyLens, encodingDiffs, baseEncoding);
     if (mapped !== null) return mapped;
   }
   return rawBytes.toString('latin1');
@@ -623,23 +694,25 @@ function parseToUnicodeCMap(cmapText, targetMap, keyLens) {
   }
 }
 
-function decodePdfHex(hex, cmap = null, cmapKeyLens = null, encodingDiffs = null) {
+function decodePdfHex(hex, cmap = null, cmapKeyLens = null, encodingDiffs = null, baseEncoding = 'winansi') {
   const clean = String(hex || '').replace(/\s+/g, '').toUpperCase();
   if (!clean) return '';
 
-  // Try ToUnicode CMap + font /Encoding /Differences decoding first
-  const mapped = decodeHexWithCMap(clean, cmap, cmapKeyLens, encodingDiffs);
-  if (mapped !== null) return mapped;
-
-  const bytes = Buffer.from(clean.length % 2 === 1 ? clean + '0' : clean, 'hex');
-  if (bytes.length >= 2 && bytes[0] === 0xFE && bytes[1] === 0xFF) {
-    // UTF-16BE
+  // UTF-16BE BOM takes priority when no CMap is active
+  if ((!cmap || cmap.size === 0) && clean.startsWith('FEFF') && clean.length >= 4) {
+    const bytes = Buffer.from(clean.length % 2 === 1 ? clean + '0' : clean, 'hex');
     const chars = [];
     for (let i = 2; i + 1 < bytes.length; i += 2) {
       chars.push(String.fromCharCode((bytes[i] << 8) | bytes[i + 1]));
     }
     return chars.join('');
   }
+
+  // Try ToUnicode CMap + font /Encoding (WinAnsi/MacRoman/Symbol/Differences)
+  const mapped = decodeHexWithCMap(clean, cmap, cmapKeyLens, encodingDiffs, baseEncoding);
+  if (mapped !== null) return mapped;
+
+  const bytes = Buffer.from(clean.length % 2 === 1 ? clean + '0' : clean, 'hex');
   return bytes.toString('latin1');
 }
 
@@ -994,6 +1067,30 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
     return !last || /\s$/.test(last);
   };
 
+  const EXTENDED_CHAR_WIDTHS = {
+    '\u20AC': 556, '\u2013': 556, '\u2014': 1000, '\u2026': 1000, '\u2018': 222, '\u2019': 222,
+    '\u201C': 333, '\u201D': 333, '\u2022': 350, '\u2122': 1000, '\u00A9': 737, '\u00AE': 737,
+    '\u0152': 1000, '\u0153': 889, '\u00C6': 1000, '\u00E6': 889, '\u00DF': 611, '\u00B0': 400,
+    '\u00EC': 278, '\u00ED': 278, '\u00EE': 278, '\u00EF': 278,
+  };
+
+  const widthForDecodedChar = (ch, stdTable) => {
+    if (!ch) return 556;
+    if (ch === 'fi' || ch === 'fl') return 500;
+    if (ch === 'ffi' || ch === 'ffl') return 833;
+    if (Object.prototype.hasOwnProperty.call(EXTENDED_CHAR_WIDTHS, ch)) return EXTENDED_CHAR_WIDTHS[ch];
+    const cp = ch.charCodeAt(0);
+    if (cp >= 32 && cp <= 126) return stdTable[cp - 32];
+    if (cp >= 0x1100) return 1000;
+    // Strip combining accents (e.g., é -> e, ñ -> n, Ä -> A) to match Adobe AFM accented widths
+    const base = ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    if (base && base.length >= 1) {
+      const bc = base.charCodeAt(0);
+      if (bc >= 32 && bc <= 126) return stdTable[bc - 32];
+    }
+    return 556;
+  };
+
   const getGlyphWidth1000 = (rawCode, fontInfo) => {
     if (fontInfo && fontInfo.widthsMap && fontInfo.widthsMap.has(rawCode)) {
       return fontInfo.widthsMap.get(rawCode);
@@ -1001,30 +1098,22 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
     if (fontInfo && fontInfo.isMonospace) {
       return fontInfo.defaultWidth || 600;
     }
+    const stdTable = (fontInfo && fontInfo.std14Widths) || STD14_WIDTHS.helvetica;
     if (fontInfo && fontInfo.encodingDiffs && fontInfo.encodingDiffs.has(rawCode)) {
-      const mapped = fontInfo.encodingDiffs.get(rawCode);
-      if (mapped === 'fi' || mapped === 'fl') return 500;
-      if (mapped === 'ffi' || mapped === 'ffl') return 833;
-      if (mapped && mapped.length === 1) {
-        const cc = mapped.charCodeAt(0);
-        if (cc >= 32 && cc <= 126) {
-          const table = fontInfo.std14Widths || STD14_WIDTHS.helvetica;
-          return table[cc - 32];
-        }
-      }
+      return widthForDecodedChar(fontInfo.encodingDiffs.get(rawCode), stdTable);
     }
     if (fontInfo && fontInfo.map && fontInfo.keyLens && fontInfo.keyLens.length > 0) {
       const key = rawCode.toString(16).toUpperCase().padStart(fontInfo.keyLens[0], '0');
       const mapped = fontInfo.map.get(key);
-      if (mapped) {
-        if (mapped === 'fi' || mapped === 'fl') return 500;
-        if (mapped === 'ffi' || mapped === 'ffl') return 833;
-        if (mapped.charCodeAt(0) >= 0x1100) return 1000;
-      }
+      if (mapped) return widthForDecodedChar(mapped, stdTable);
     }
     if (rawCode >= 32 && rawCode <= 126) {
-      const table = (fontInfo && fontInfo.std14Widths) || STD14_WIDTHS.helvetica;
-      return table[rawCode - 32];
+      return stdTable[rawCode - 32];
+    }
+    if (rawCode >= 0x80 && rawCode <= 0xFF) {
+      const baseEnc = (fontInfo && fontInfo.baseEncoding) || 'winansi';
+      const decodedCh = decodeSingleByteByEncoding(rawCode, baseEnc);
+      if (decodedCh) return widthForDecodedChar(decodedCh, stdTable);
     }
     if (fontInfo && fontInfo.defaultWidth) return fontInfo.defaultWidth;
     return rawCode > 0xFF ? 1000 : 556;
@@ -1060,11 +1149,13 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
       } else {
         rawCodes = [...rawBytes];
       }
+      const baseEnc = (fontInfo && fontInfo.baseEncoding) || 'winansi';
       decoded = decodePdfLiteral(
         tok.value,
         fontInfo ? fontInfo.map : null,
         fontInfo ? fontInfo.keyLens : null,
-        fontInfo ? fontInfo.encodingDiffs : null
+        fontInfo ? fontInfo.encodingDiffs : null,
+        baseEnc
       );
     } else if (tok.type === 'hex') {
       const cleanHex = String(tok.value || '').replace(/\s+/g, '');
@@ -1075,11 +1166,13 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
           rawCodes.push(parseInt(cleanHex.slice(i, i + step), 16));
         }
       }
+      const baseEnc = (fontInfo && fontInfo.baseEncoding) || 'winansi';
       decoded = decodePdfHex(
         tok.value,
         fontInfo ? fontInfo.map : null,
         fontInfo ? fontInfo.keyLens : null,
-        fontInfo ? fontInfo.encodingDiffs : null
+        fontInfo ? fontInfo.encodingDiffs : null,
+        baseEnc
       );
     }
     if (!decoded) return;
@@ -1375,19 +1468,33 @@ function extractPdfText(buf) {
     const cmapObj = tu ? cmapByObjId.get(Number(tu[1])) || null : null;
 
     let encodingDiffs = parseEncodingDifferences(body);
+    let encTextForBase = body;
     if (!encodingDiffs) {
       const encRef = body.match(/\/Encoding\s+(\d+)\s+\d+\s+R/);
       if (encRef) {
         const encBody = objects.get(Number(encRef[1]));
-        if (encBody) encodingDiffs = parseEncodingDifferences(encBody);
+        if (encBody) {
+          encodingDiffs = parseEncodingDifferences(encBody);
+          encTextForBase = encBody;
+        }
       }
     }
 
     const metrics = parseFontWidths(body, objects);
+    let baseEncoding = 'winansi';
+    if (/(?:^|\+)symbol$/i.test(metrics.baseFont)) {
+      baseEncoding = 'symbol';
+    } else if (/\/(?:BaseEncoding|Encoding)\s*\/MacRomanEncoding\b/.test(encTextForBase)) {
+      baseEncoding = 'macroman';
+    } else if (/\/(?:BaseEncoding|Encoding)\s*\/WinAnsiEncoding\b/.test(encTextForBase)) {
+      baseEncoding = 'winansi';
+    }
+
     fontObjToInfo.set(objId, {
       map: cmapObj ? cmapObj.map : null,
       keyLens: cmapObj ? cmapObj.keyLens : null,
       encodingDiffs: encodingDiffs || null,
+      baseEncoding,
       ...metrics,
     });
   }
@@ -1625,8 +1732,8 @@ function sanitizeExtractedText(str) {
 function isReadablePdfText(str) {
   const compact = String(str || '').replace(/\s+/g, '');
   if (compact.length < 1) return false;
-  // Count standard printable ASCII, Latin-1 accented letters, Korean Hangul, CJK, and common punctuation
-  const readable = (compact.match(/[A-Za-z0-9\u00C0-\u024F\uAC00-\uD7A3\u3131-\u318E\u4E00-\u9FFF.,!?;:()[\]{}'"`~@#$%^&*+=_\-/<>\\|\u2013\u2014\u2018-\u2026\u20AC\u25A1]/g) || []).length;
+  // Count standard printable ASCII, Latin-1 accented letters, Greek/Math symbols, Korean Hangul, CJK, and common punctuation
+  const readable = (compact.match(/[A-Za-z0-9\u00A0-\u024F\u0370-\u03FF\uAC00-\uD7A3\u3131-\u318E\u4E00-\u9FFF.,!?;:()[\]{}'"`~@#$%^&*+=_\-/<>\\|\u2013-\u203A\u20AC\u2122\u2190-\u22FF\u25A1]/g) || []).length;
   return readable / compact.length >= 0.72;
 }
 

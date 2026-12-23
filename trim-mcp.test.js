@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.4.11');
+    assert.equal(initRes.result.serverInfo.version, '2.4.12');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -1738,6 +1738,55 @@ test('v2.4.11 audit round-12 regressions: Times-Roman & Helvetica-Bold iiiiiiiil
       )
     );
     assert.equal(readFileExcerpt(pLig, '', 1200).text, 'fifififi word');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.4.12 audit round-13 regressions: WinAnsi í width (íííííííí word), WinAnsi € (Total: €50.00), Symbol font (αβχδ)', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-r13-test-'));
+  const makeFontPdf = (fontDict, ops) => {
+    const st = zlib.deflateSync(Buffer.from(ops, 'latin1'));
+    return Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Type /Font ${fontDict} >>\nendobj\n`, 'latin1'),
+      Buffer.from(`5 0 obj\n<< /Length ${st.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), st, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+  };
+  try {
+    // 1. Helvetica WinAnsiEncoding: 8 x í (0xED, width 278 -> 26.688pt) + ~4pt space -> "íííííííí word"
+    const pIacute = path.join(tmpDir, 'winansi-iacute.pdf');
+    fs.writeFileSync(
+      pIacute,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding',
+        'BT /F1 12 Tf 1 0 0 1 72 720 Tm <EDEDEDEDEDEDEDED> Tj 1 0 0 1 103 720 Tm (word) Tj ET'
+      )
+    );
+    assert.equal(readFileExcerpt(pIacute, '', 1200).text, 'íííííííí word');
+
+    // 2. WinAnsiEncoding Euro sign 0x80 (\200) -> "Total: €50.00"
+    const pEuro = path.join(tmpDir, 'winansi-euro.pdf');
+    fs.writeFileSync(
+      pEuro,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding',
+        'BT /F1 12 Tf (Total: \\20050.00) Tj ET'
+      )
+    );
+    assert.equal(readFileExcerpt(pEuro, '', 1200).text, 'Total: €50.00');
+
+    // 3. Symbol font: (abcd) -> "αβχδ"
+    const pSym = path.join(tmpDir, 'symbol-greek.pdf');
+    fs.writeFileSync(
+      pSym,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /Symbol',
+        'BT /F1 12 Tf (abcd) Tj ET'
+      )
+    );
+    assert.equal(readFileExcerpt(pSym, '', 1200).text, 'αβχδ');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
