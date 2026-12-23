@@ -3887,14 +3887,17 @@ function auditInstructionFiles(projectDir, options = {}) {
 
   const maxDepth = Math.max(1, Math.min(8, Number(options.maxDepth) || 4));
   const maxEntriesVisited = Math.max(50, Math.min(5000, Number(options.maxEntries) || 1500));
-  const maxFileBytes = 2 * 1024 * 1024;
+  const maxFileBytes = Math.max(1024, Math.min(16 * 1024 * 1024, Number(options.maxFileBytes) || (2 * 1024 * 1024)));
 
   const files = [];
+  const skippedOversize = [];
+  let unreadableCount = 0;
   let visited = 0;
-  let truncated = false;
+  let entryLimitHit = false;
+  let depthLimitHit = false;
 
   const walk = (absDir, relPrefix, depth) => {
-    if (truncated || depth > maxDepth) return;
+    if (entryLimitHit) return;
     let entries;
     try {
       entries = fs.readdirSync(absDir, { withFileTypes: true });
@@ -3904,7 +3907,7 @@ function auditInstructionFiles(projectDir, options = {}) {
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const ent of entries) {
       if (visited >= maxEntriesVisited) {
-        truncated = true;
+        entryLimitHit = true;
         return;
       }
       visited += 1;
@@ -3913,11 +3916,18 @@ function auditInstructionFiles(projectDir, options = {}) {
       const fullPath = path.join(absDir, ent.name);
       if (ent.isDirectory()) {
         if (AUDIT_SKIP_DIRS.has(ent.name)) continue;
+        if (depth >= maxDepth) {
+          depthLimitHit = true;
+          continue;
+        }
         walk(fullPath, relPosix, depth + 1);
       } else if (ent.isFile() && isInstructionFileRel(relPosix)) {
         try {
           const st = fs.statSync(fullPath);
-          if (st.size > maxFileBytes) continue;
+          if (st.size > maxFileBytes) {
+            skippedOversize.push({ path: relPosix, bytes: st.size, reason: 'size-limit' });
+            continue;
+          }
           const text = fs.readFileSync(fullPath, 'utf8');
           const estTokens = estimateTokens(text);
           const lineCount = text.length === 0 ? 0 : text.replace(/\r\n/g, '\n').split('\n').length;
@@ -3929,7 +3939,7 @@ function auditInstructionFiles(projectDir, options = {}) {
             estTokens,
           });
         } catch {
-          // Ignore unreadable files
+          unreadableCount += 1;
         }
       }
     }
@@ -3937,6 +3947,7 @@ function auditInstructionFiles(projectDir, options = {}) {
 
   walk(rootDir, '', 0);
   files.sort((a, b) => b.estTokens - a.estTokens || a.path.localeCompare(b.path));
+  skippedOversize.sort((a, b) => b.bytes - a.bytes || a.path.localeCompare(b.path));
 
   let totalBytes = 0;
   let totalChars = 0;
@@ -3947,6 +3958,13 @@ function auditInstructionFiles(projectDir, options = {}) {
     totalEstTokens += f.estTokens;
   }
 
+  const truncationReasons = [];
+  if (depthLimitHit) truncationReasons.push('depth-limit');
+  if (skippedOversize.length > 0) truncationReasons.push('size-limit');
+  if (entryLimitHit) truncationReasons.push('entry-limit');
+  if (unreadableCount > 0) truncationReasons.push('unreadable');
+  const truncated = truncationReasons.length > 0;
+
   return {
     root: rootDir,
     basis: 'discovered-files',
@@ -3956,6 +3974,9 @@ function auditInstructionFiles(projectDir, options = {}) {
     totalChars,
     totalEstTokens,
     truncated,
+    truncationReasons,
+    skippedOversize,
+    unreadableCount,
     files,
   };
 }

@@ -465,7 +465,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.11.0');
+    assert.equal(initRes.result.serverInfo.version, '2.11.1');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -4669,6 +4669,97 @@ test('v2.11.0 dashboard instruction-file audit: lists discovered project rule fi
       send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'trim_dashboard', arguments: { dir: outsideDir } } });
       const blockedRes = (await waitForId(6)).result;
       assert.equal(blockedRes.isError, true);
+    } finally {
+      child.kill();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.11.1 dashboard audit scan limits: depth limit (>maxDepth) and >2 MiB CLAUDE.md flag truncated=true with reasons in MCP summary and dashboard UI', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v2111-test-'));
+  try {
+    // 1. Nested AGENTS.md beyond default maxDepth=4 triggers truncated=true + depth-limit
+    const deepProj = path.join(tmpDir, 'deep-proj');
+    const nestedDir = path.join(deepProj, 'a', 'b', 'c', 'd', 'e');
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.writeFileSync(path.join(deepProj, 'CLAUDE.md'), '# Root rules\n', 'utf8');
+    fs.writeFileSync(path.join(nestedDir, 'AGENTS.md'), '# Deep nested rules\n', 'utf8');
+
+    const deepAudit = auditInstructionFiles(deepProj);
+    assert.equal(deepAudit.fileCount, 1);
+    assert.equal(deepAudit.truncated, true, 'must flag truncated=true when subdirectories exceed maxDepth');
+    assert.ok(deepAudit.truncationReasons.includes('depth-limit'), JSON.stringify(deepAudit.truncationReasons));
+
+    // 2. Oversize CLAUDE.md (>2 MiB) triggers truncated=true + size-limit + skippedOversize entry
+    const bigProj = path.join(tmpDir, 'big-proj');
+    fs.mkdirSync(bigProj, { recursive: true });
+    fs.writeFileSync(path.join(bigProj, 'CLAUDE.md'), 'A'.repeat(2 * 1024 * 1024 + 512), 'utf8');
+    fs.writeFileSync(path.join(bigProj, 'AGENTS.md'), '# Small agent rules\n', 'utf8');
+
+    const bigAudit = auditInstructionFiles(bigProj);
+    assert.equal(bigAudit.fileCount, 1);
+    assert.equal(bigAudit.truncated, true, 'must flag truncated=true when >2 MiB CLAUDE.md is skipped');
+    assert.ok(bigAudit.truncationReasons.includes('size-limit'), JSON.stringify(bigAudit.truncationReasons));
+    assert.equal(bigAudit.skippedOversize.length, 1);
+    assert.equal(bigAudit.skippedOversize[0].path, 'CLAUDE.md');
+
+    // 3. Entry-limit truncation also flags entry-limit
+    const entryProj = path.join(tmpDir, 'entry-proj');
+    fs.mkdirSync(entryProj, { recursive: true });
+    for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(entryProj, `file-${i}.txt`), 'x', 'utf8');
+    const entryAudit = auditInstructionFiles(entryProj, { maxEntries: 50 });
+    assert.equal(entryAudit.truncated, true);
+    assert.ok(entryAudit.truncationReasons.includes('entry-limit'));
+
+    // 4. Verify dashboard HTML renders partial-count notice & oversize rows
+    const html = fs.readFileSync(path.join(__dirname, 'ui', 'dashboard.html'), 'utf8');
+    assert.ok(html.includes('some files not counted'), 'dashboard UI must display partial-count notice');
+    assert.ok(html.includes('skippedOversize'), 'dashboard UI must display skipped oversize instruction files');
+
+    // 5. Live MCP stdio E2E check for both depth-limit and >2 MiB size-limit in text & structuredContent
+    const cpFile = path.join(tmpDir, 'cp.json');
+    const statsFile = path.join(tmpDir, 'stats.jsonl');
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: cpFile, TRIM_STATS_FILE: statsFile },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (msg) => child.stdin.write(`${JSON.stringify(msg)}\n`);
+    const waitForId = (id) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const t = setInterval(() => {
+          const found = responses.find((r) => r.id === id);
+          if (found) { clearInterval(t); resolve(found); }
+          else if (Date.now() - start > 5000) { clearInterval(t); reject(new Error(`Timeout id=${id}`)); }
+        }, 15);
+      });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'codex', version: '1.0' } } });
+      await waitForId(1);
+
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'trim_dashboard', arguments: { dir: deepProj } } });
+      const deepMcp = (await waitForId(2)).result;
+      assert.equal(deepMcp.structuredContent.instructionAudit.truncated, true);
+      assert.ok(deepMcp.content[0].text.includes('some files not counted (depth-limit)'), deepMcp.content[0].text);
+
+      send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trim_dashboard', arguments: { dir: bigProj } } });
+      const bigMcp = (await waitForId(3)).result;
+      assert.equal(bigMcp.structuredContent.instructionAudit.truncated, true);
+      assert.ok(bigMcp.content[0].text.includes('some files not counted (size-limit)'), bigMcp.content[0].text);
+      assert.ok(bigMcp.content[0].text.includes('CLAUDE.md: skipped (exceeds size limit'), bigMcp.content[0].text);
     } finally {
       child.kill();
     }

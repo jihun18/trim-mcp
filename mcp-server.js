@@ -61,7 +61,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.11.0',
+  version: '2.11.1',
 };
 
 let lastDashboardAuditDir = null;
@@ -125,9 +125,19 @@ function buildDashboardSummaryText(payload) {
   ];
   const audit = payload.instructionAudit;
   if (audit) {
+    const reasons = Array.isArray(audit.truncationReasons) && audit.truncationReasons.length > 0
+      ? ` (${audit.truncationReasons.join(', ')})`
+      : '';
+    const truncTag = audit.truncated ? ` · some files not counted${reasons}` : '';
     lines.push(
-      `Instruction Files (discovered in ${audit.root} · sum of discovered files only): ${audit.fileCount} files, ~${audit.totalEstTokens.toLocaleString()} est. tokens${audit.truncated ? ' (scan truncated)' : ''}`
+      `Instruction Files (discovered in ${audit.root} · sum of discovered files only): ${audit.fileCount} files, ~${audit.totalEstTokens.toLocaleString()} est. tokens${truncTag}`
     );
+    if (Array.isArray(audit.skippedOversize) && audit.skippedOversize.length > 0) {
+      for (const s of audit.skippedOversize.slice(0, 5)) {
+        const mb = (s.bytes / (1024 * 1024)).toFixed(2);
+        lines.push(`  ! ${s.path}: skipped (exceeds size limit, ${mb} MiB)`);
+      }
+    }
     const shown = audit.files.slice(0, 10);
     for (const f of shown) {
       lines.push(`  - ${f.path}: ~${f.estTokens.toLocaleString()} est. tokens (${f.chars.toLocaleString()} chars, ${f.lines} lines)`);

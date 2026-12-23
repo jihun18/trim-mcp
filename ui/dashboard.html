@@ -381,14 +381,28 @@
     const audit = data.instructionAudit;
     if (audit && typeof audit === 'object') {
       auditSec.style.display = 'block';
+      const reasons = Array.isArray(audit.truncationReasons) && audit.truncationReasons.length > 0
+        ? ' (' + audit.truncationReasons.join(', ') + ')'
+        : '';
+      const truncNotice = audit.truncated ? ' · some files not counted' + reasons : '';
       document.getElementById('auditSummary').textContent =
-        audit.fileCount + ' discovered · ~' + fmtNum(audit.totalEstTokens) + ' est. tok (discovered files only)';
+        audit.fileCount + ' discovered · ~' + fmtNum(audit.totalEstTokens) + ' est. tok (discovered files only)' + truncNotice;
       const auditFiles = Array.isArray(audit.files) ? audit.files : [];
+      const skippedOversize = Array.isArray(audit.skippedOversize) ? audit.skippedOversize : [];
       const auditList = document.getElementById('auditList');
-      if (auditFiles.length === 0) {
+      if (auditFiles.length === 0 && skippedOversize.length === 0) {
         auditList.innerHTML = '<div class="empty">No instruction files discovered in ' + esc(audit.root || 'project') + '.</div>';
       } else {
-        auditList.innerHTML = auditFiles.map((f) => (
+        const oversizeHtml = skippedOversize.map((s) => (
+          '<div class="row">' +
+            '<div class="row-main">' +
+              '<div class="row-title">' + esc(s.path) + '</div>' +
+              '<div class="row-sub">Not counted · exceeds size limit (' + (s.bytes / (1024 * 1024)).toFixed(2) + ' MiB)</div>' +
+            '</div>' +
+            '<span class="badge" style="background:rgba(251,191,36,0.16);color:#fbbf24;">oversize</span>' +
+          '</div>'
+        )).join('');
+        const filesHtml = auditFiles.map((f) => (
           '<div class="row">' +
             '<div class="row-main">' +
               '<div class="row-title">' + esc(f.path) + '</div>' +
@@ -397,6 +411,7 @@
             '<span class="badge">~' + fmtNum(f.estTokens) + ' est. tok</span>' +
           '</div>'
         )).join('');
+        auditList.innerHTML = oversizeHtml + filesHtml;
       }
     } else {
       auditSec.style.display = 'none';
