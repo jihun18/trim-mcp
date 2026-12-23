@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.4.8');
+    assert.equal(initRes.result.serverInfo.version, '2.4.9');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -1557,6 +1557,45 @@ test('v2.4.8 audit round-9 regressions: PDF q/Q font state restore, Tm line brea
     const tmPath = path.join(tmpDir, 'tm-tj.pdf');
     fs.writeFileSync(tmPath, tmTjPdf);
     assert.equal(readFileExcerpt(tmPath, '', 1200).text, 'First line\nSecond line\nFirst word');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.4.9 audit round-10 regressions: canceling TJ offsets, cumulative & trailing TJ offsets, same-line Tm spacing, 1pt font line break', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-r10-test-'));
+  const makeSinglePagePdf = (ops) => {
+    const st = zlib.deflateSync(Buffer.from(ops, 'latin1'));
+    return Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Length ${st.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), st, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+  };
+  try {
+    // 1. Canceling TJ offsets: -400 + 400 = 0 -> NO space ("Firstword")
+    const p1 = path.join(tmpDir, 'tj-cancel.pdf');
+    fs.writeFileSync(p1, makeSinglePagePdf('BT /F1 12 Tf [(First) -400 400 (word)] TJ ET'));
+    assert.equal(readFileExcerpt(p1, '', 1200).text, 'Firstword');
+
+    // 2. Cumulative small TJ offsets (-100 -100 = -200) -> "First word"
+    const p2 = path.join(tmpDir, 'tj-cumul.pdf');
+    fs.writeFileSync(p2, makeSinglePagePdf('BT /F1 12 Tf [(First) -100 -100 (word)] TJ ET'));
+    assert.equal(readFileExcerpt(p2, '', 1200).text, 'First word');
+
+    // 3. Trailing TJ offset carried into next Tj -> "First word"
+    const p3 = path.join(tmpDir, 'tj-trailing.pdf');
+    fs.writeFileSync(p3, makeSinglePagePdf('BT /F1 12 Tf [(First) -250] TJ (word) Tj ET'));
+    assert.equal(readFileExcerpt(p3, '', 1200).text, 'First word');
+
+    // 4. Same-line Tm horizontal separation -> "First word"
+    const p4 = path.join(tmpDir, 'tm-same-line.pdf');
+    fs.writeFileSync(p4, makeSinglePagePdf('BT /F1 12 Tf 1 0 0 1 72 720 Tm (First) Tj 1 0 0 1 120 720 Tm (word) Tj ET'));
+    assert.equal(readFileExcerpt(p4, '', 1200).text, 'First word');
+
+    // 5. Small 1pt font with 1.4pt vertical gap -> "First\nSecond"
+    const p5 = path.join(tmpDir, 'small-font.pdf');
+    fs.writeFileSync(p5, makeSinglePagePdf('BT /F1 1 Tf 1 0 0 1 10 20 Tm (First) Tj 1 0 0 1 10 18.6 Tm (Second) Tj ET'));
+    assert.equal(readFileExcerpt(p5, '', 1200).text, 'First\nSecond');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
