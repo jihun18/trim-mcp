@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.4.16');
+    assert.equal(initRes.result.serverInfo.version, '2.4.17');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -2005,6 +2005,44 @@ test('v2.4.16 audit round-17 regressions: Japanese Hiragana-only PDF readability
       )
     );
     assert.equal(readFileExcerpt(pZapf3, '', 1200).text, '✓ ✗');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.4.17 audit round-18 regressions: full ZapfDingbats & Symbol Adobe AFM widths (❘❘❘❘ ✓ and ′′′′ α)', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-r18-test-'));
+  const makeFontPdf = (fontDict, ops) => {
+    const st = zlib.deflateSync(Buffer.from(ops, 'latin1'));
+    return Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Type /Font ${fontDict} >>\nendobj\n`, 'latin1'),
+      Buffer.from(`5 0 obj\n<< /Length ${st.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), st, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+  };
+  try {
+    // 1. ZapfDingbats 12pt: 'x' (code 120, ❘) width = 138 -> 4 * 138/1000 * 12 = 6.624pt, + 3.5pt space -> x = 82.124
+    const pBarCheck = path.join(tmpDir, 'zapf-bars-check.pdf');
+    fs.writeFileSync(
+      pBarCheck,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /ZapfDingbats',
+        'BT /F1 12 Tf 1 0 0 1 72 720 Tm (xxxx) Tj 1 0 0 1 82.124 720 Tm (3) Tj ET'
+      )
+    );
+    assert.equal(readFileExcerpt(pBarCheck, '', 1200).text, '❘❘❘❘ ✓');
+
+    // 2. Symbol 12pt: code 162 (\242, ′) width = 247 -> 4 * 247/1000 * 12 = 11.856pt, + 3.5pt space -> x = 87.356
+    const pSymPrime = path.join(tmpDir, 'symbol-primes-alpha.pdf');
+    fs.writeFileSync(
+      pSymPrime,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /Symbol',
+        'BT /F1 12 Tf 1 0 0 1 72 720 Tm (\\242\\242\\242\\242) Tj 1 0 0 1 87.356 720 Tm (a) Tj ET'
+      )
+    );
+    assert.equal(readFileExcerpt(pSymPrime, '', 1200).text, '′′′′ α');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
