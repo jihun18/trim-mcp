@@ -2,10 +2,12 @@
 
 const path = require('path');
 const zlib = require('zlib');
+const { spawnSync } = require('child_process');
 
 const MAX_EXTRACTED_CHARS = 12000;
 const MAX_INFLATE_BYTES = 16 * 1024 * 1024;
 const MAX_TOTAL_ZIP_BYTES = 24 * 1024 * 1024;
+const cachedPdftotextByBin = new Map();
 
 const TEXT_EXTENSIONS = new Set([
   '.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.jsonl', '.xml', '.yaml', '.yml', '.toml', '.ini', '.log',
@@ -811,6 +813,183 @@ function decodePdfHex(hex, cmap = null, cmapKeyLens = null, encodingDiffs = null
 function isInflateLimitError(err) {
   if (!err) return false;
   return err.code === 'ERR_BUFFER_TOO_LARGE' || /maxOutputLength|Cannot create a Buffer larger/i.test(String(err.message || ''));
+}
+
+function decodeAsciiHexBuffer(rawBuf, onLimit = null, maxBytes = MAX_INFLATE_BYTES) {
+  const bytes = [];
+  let hi = -1;
+  for (let i = 0; i < rawBuf.length; i++) {
+    const c = rawBuf[i];
+    if (c === 0x3E) break; // '>' EOD
+    if (c <= 0x20) continue;
+    let nibble = -1;
+    if (c >= 0x30 && c <= 0x39) nibble = c - 0x30;
+    else if (c >= 0x41 && c <= 0x46) nibble = c - 0x41 + 10;
+    else if (c >= 0x61 && c <= 0x66) nibble = c - 0x61 + 10;
+    else continue;
+    if (hi < 0) {
+      hi = nibble;
+    } else {
+      bytes.push((hi << 4) | nibble);
+      hi = -1;
+      if (bytes.length > maxBytes) {
+        if (typeof onLimit === 'function') onLimit('pdf-stream-inflate-limit');
+        return null;
+      }
+    }
+  }
+  if (hi >= 0) bytes.push(hi << 4);
+  return Buffer.from(bytes);
+}
+
+function decodeAscii85Buffer(rawBuf, onLimit = null, maxBytes = MAX_INFLATE_BYTES) {
+  const out = [];
+  const group = [];
+  let i = 0;
+  // Skip optional leading '<~'
+  while (i < rawBuf.length && rawBuf[i] <= 0x20) i += 1;
+  if (i + 1 < rawBuf.length && rawBuf[i] === 0x3C && rawBuf[i + 1] === 0x7E) i += 2;
+
+  for (; i < rawBuf.length; i++) {
+    const c = rawBuf[i];
+    if (c <= 0x20) continue;
+    if (c === 0x7E) {
+      // '~>' EOD
+      if (i + 1 < rawBuf.length && rawBuf[i + 1] === 0x3E) break;
+      break;
+    }
+    if (c === 0x7A && group.length === 0) {
+      // 'z' shorthand for four zero bytes
+      out.push(0, 0, 0, 0);
+      if (out.length > maxBytes) {
+        if (typeof onLimit === 'function') onLimit('pdf-stream-inflate-limit');
+        return null;
+      }
+      continue;
+    }
+    if (c < 0x21 || c > 0x75) continue;
+    group.push(c - 0x21);
+    if (group.length === 5) {
+      const val = (((group[0] * 85 + group[1]) * 85 + group[2]) * 85 + group[3]) * 85 + group[4];
+      out.push((val >>> 24) & 0xFF, (val >>> 16) & 0xFF, (val >>> 8) & 0xFF, val & 0xFF);
+      group.length = 0;
+      if (out.length > maxBytes) {
+        if (typeof onLimit === 'function') onLimit('pdf-stream-inflate-limit');
+        return null;
+      }
+    }
+  }
+  if (group.length >= 2) {
+    const count = group.length;
+    while (group.length < 5) group.push(84);
+    const val = (((group[0] * 85 + group[1]) * 85 + group[2]) * 85 + group[3]) * 85 + group[4];
+    const tail = [(val >>> 24) & 0xFF, (val >>> 16) & 0xFF, (val >>> 8) & 0xFF, val & 0xFF];
+    for (let k = 0; k < count - 1; k++) out.push(tail[k]);
+    if (out.length > maxBytes) {
+      if (typeof onLimit === 'function') onLimit('pdf-stream-inflate-limit');
+      return null;
+    }
+  }
+  return Buffer.from(out);
+}
+
+function decodeRunLengthBuffer(rawBuf, onLimit = null, maxBytes = MAX_INFLATE_BYTES) {
+  const out = [];
+  let i = 0;
+  while (i < rawBuf.length) {
+    const len = rawBuf[i++];
+    if (len === 128) break;
+    if (len < 128) {
+      const count = len + 1;
+      for (let k = 0; k < count && i < rawBuf.length; k++) out.push(rawBuf[i++]);
+    } else if (i < rawBuf.length) {
+      const count = 257 - len;
+      const b = rawBuf[i++];
+      for (let k = 0; k < count; k++) out.push(b);
+    }
+    if (out.length > maxBytes) {
+      if (typeof onLimit === 'function') onLimit('pdf-stream-inflate-limit');
+      return null;
+    }
+  }
+  return Buffer.from(out);
+}
+
+function decodeFlateBuffer(rawBuf, onLimit = null, maxInflateBytes = MAX_INFLATE_BYTES) {
+  try {
+    return zlib.inflateSync(rawBuf, { maxOutputLength: maxInflateBytes });
+  } catch (err1) {
+    if (isInflateLimitError(err1)) {
+      if (typeof onLimit === 'function') onLimit('pdf-stream-inflate-limit');
+      return null;
+    }
+    try {
+      return zlib.inflateRawSync(rawBuf, { maxOutputLength: maxInflateBytes });
+    } catch (err2) {
+      if (isInflateLimitError(err2)) {
+        if (typeof onLimit === 'function') onLimit('pdf-stream-inflate-limit');
+        return null;
+      }
+      return null;
+    }
+  }
+}
+
+function parsePdfStreamFilters(dictPart, objects = null) {
+  const s = String(dictPart || '');
+  const arrMatch = s.match(/\/Filter\s*\[([\s\S]*?)\]/);
+  if (arrMatch) {
+    return [...arrMatch[1].matchAll(/\/([A-Za-z0-9]+)/g)].map((m) => m[1]);
+  }
+  const singleMatch = s.match(/\/Filter\s*\/([A-Za-z0-9]+)/);
+  if (singleMatch) return [singleMatch[1]];
+  if (objects) {
+    const refMatch = s.match(/\/Filter\s+(\d+)\s+\d+\s+R/);
+    if (refMatch) {
+      const refBody = objects.get(Number(refMatch[1])) || '';
+      const refArr = refBody.match(/\[([\s\S]*?)\]/);
+      if (refArr) return [...refArr[1].matchAll(/\/([A-Za-z0-9]+)/g)].map((m) => m[1]);
+      const refSingle = refBody.match(/\/([A-Za-z0-9]+)/);
+      if (refSingle) return [refSingle[1]];
+    }
+  }
+  return [];
+}
+
+function decodePdfStreamWithFilters(rawStr, filters, onLimit = null, maxInflateBytes = MAX_INFLATE_BYTES) {
+  let cur = Buffer.from(rawStr, 'latin1');
+  if (!filters || filters.length === 0) {
+    return cur.toString('latin1');
+  }
+  for (const rawName of filters) {
+    const f = String(rawName || '');
+    if (f === 'ASCIIHexDecode' || f === 'AHx') {
+      cur = decodeAsciiHexBuffer(cur, onLimit, maxInflateBytes);
+      if (!cur) return '';
+    } else if (f === 'ASCII85Decode' || f === 'A85') {
+      cur = decodeAscii85Buffer(cur, onLimit, maxInflateBytes);
+      if (!cur) return '';
+    } else if (f === 'RunLengthDecode' || f === 'RL') {
+      cur = decodeRunLengthBuffer(cur, onLimit, maxInflateBytes);
+      if (!cur) return '';
+    } else if (f === 'FlateDecode' || f === 'Fl') {
+      let limitHit = false;
+      const trackLimit = (reason) => {
+        limitHit = true;
+        if (typeof onLimit === 'function') onLimit(reason);
+      };
+      const inflated = decodeFlateBuffer(cur, trackLimit, maxInflateBytes);
+      if (!inflated) {
+        if (!limitHit && typeof onLimit === 'function') onLimit('pdf-stream-decode-error');
+        return '';
+      }
+      cur = inflated;
+    } else {
+      if (typeof onLimit === 'function') onLimit(`pdf-unsupported-filter:${f}`);
+      return '';
+    }
+  }
+  return cur.toString('latin1');
 }
 
 function inflatePdfStream(rawStr, onLimit = null, maxInflateBytes = MAX_INFLATE_BYTES) {
@@ -1653,17 +1832,37 @@ function extractPdfText(buf, state = null) {
   const allDecodedStreams = new Map();
   const decodedContentStreams = [];
   let totalInflated = 0;
+  let hasImageStreams = false;
+  let hasObjStm = false;
+  const hasEncrypt = /\/Encrypt\b/.test(latin);
 
   for (const [objId, body] of objects.entries()) {
     const sm = body.match(/stream\r?\n([\s\S]*?)\r?\nendstream/);
     if (!sm) continue;
-    // Skip embedded raster Image streams before inflation so large images never consume text budget or trigger false warnings
-    if (/\/Subtype\s*\/Image\b/.test(body)) continue;
+    const dictPart = body.slice(0, sm.index);
+    // Skip embedded raster Image and XRef streams before decoding so large images never trigger false warnings
+    if (/\/Subtype\s*\/Image\b/.test(dictPart)) {
+      hasImageStreams = true;
+      continue;
+    }
+    if (/\/Type\s*\/XRef\b/.test(dictPart)) continue;
+    if (/\/Type\s*\/ObjStm\b/.test(dictPart)) {
+      hasObjStm = true;
+      continue;
+    }
     if (totalInflated >= MAX_TOTAL_ZIP_BYTES) {
       markTruncated('pdf-inflate-limit');
       break;
     }
-    const decoded = inflatePdfStream(sm[1], markTruncated, maxInflateBytes);
+    const filters = parsePdfStreamFilters(dictPart, objects);
+    const predMatch = dictPart.match(/\/Predictor\s+(\d+)/);
+    if (predMatch && Number(predMatch[1]) > 1) {
+      markTruncated(`pdf-unsupported-filter:Predictor-${predMatch[1]}`);
+      continue;
+    }
+    const decoded = filters.length > 0
+      ? decodePdfStreamWithFilters(sm[1], filters, markTruncated, maxInflateBytes)
+      : sm[1];
     if (!decoded) continue;
     totalInflated += decoded.length;
 
@@ -1987,7 +2186,106 @@ function extractPdfText(buf, state = null) {
       if (direct) chunks.push(direct);
     }
   }
-  return chunks.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  const outText = chunks.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (state) {
+    state.engine = 'builtin';
+    if (!outText && !state.truncated) {
+      if (hasEncrypt) {
+        markTruncated('pdf-encrypted');
+      } else if (hasObjStm && pageNodesFound === 0) {
+        markTruncated('pdf-compressed-objstm');
+      } else if (hasImageStreams) {
+        if (Array.isArray(state.warnings) && !state.warnings.includes('pdf-no-text-layer-ocr-needed')) {
+          state.warnings.push('pdf-no-text-layer-ocr-needed');
+        }
+        state.ocrNeeded = true;
+      }
+    }
+  }
+  return outText;
+}
+
+function isPdftotextAvailable(customBin = null) {
+  const bin = customBin || process.env.TRIM_PDFTOTEXT_BIN || 'pdftotext';
+  if (!customBin && cachedPdftotextByBin.has(bin)) return cachedPdftotextByBin.get(bin);
+  const probe = spawnSync(bin, ['-v'], { stdio: 'ignore', timeout: 3000, windowsHide: true });
+  const ok = !probe.error;
+  if (!customBin) cachedPdftotextByBin.set(bin, ok);
+  return ok;
+}
+
+/**
+ * Precision PDF extraction via Poppler `pdftotext` when installed (zero npm deps).
+ * Returns extracted text string, or `null` to signal fallback to the builtin JS parser.
+ */
+function extractPdfWithPdftotext(buf, state = null) {
+  if (!Buffer.isBuffer(buf) || !buf.subarray(0, 8).toString('latin1').includes('%PDF')) {
+    return '';
+  }
+  const customBin = (state && state.pdftotextBin) || null;
+  if (!isPdftotextAvailable(customBin)) return null;
+
+  const bin = customBin || process.env.TRIM_PDFTOTEXT_BIN || 'pdftotext';
+  const maxBuf = (state && Number.isFinite(state.maxPageBytes) && state.maxPageBytes > 0)
+    ? state.maxPageBytes
+    : MAX_TOTAL_ZIP_BYTES;
+  const res = spawnSync(bin, ['-enc', 'UTF-8', '-nopgbrk', '-', '-'], {
+    input: buf,
+    maxBuffer: maxBuf,
+    timeout: 15000,
+    windowsHide: true,
+  });
+
+  if (res.error) {
+    if (res.error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || res.error.code === 'ENOBUFS') {
+      if (state) {
+        state.engine = 'pdftotext';
+        state.truncated = true;
+        if (Array.isArray(state.warnings) && !state.warnings.includes('pdf-pdftotext-buffer-limit')) {
+          state.warnings.push('pdf-pdftotext-buffer-limit');
+        }
+      }
+      return res.stdout ? res.stdout.toString('utf8') : '';
+    }
+    return null;
+  }
+
+  const stderrStr = res.stderr ? res.stderr.toString('utf8') : '';
+  if (res.status !== 0) {
+    if (/Incorrect password|encrypted/i.test(stderrStr)) {
+      if (state) {
+        state.engine = 'pdftotext';
+        state.truncated = true;
+        if (Array.isArray(state.warnings) && !state.warnings.includes('pdf-encrypted')) {
+          state.warnings.push('pdf-encrypted');
+        }
+      }
+      return '';
+    }
+    return null;
+  }
+
+  const outText = res.stdout
+    ? res.stdout.toString('utf8').replace(/\r\n/g, '\n').replace(/[ \t]+\n/g, '\n').trim()
+    : '';
+  // Synthetic minimal PDFs without MediaBox may cause Poppler to emit empty output + Syntax Error -> fall back to builtin
+  if (!outText && /Syntax Error|Missing or invalid MediaBox/i.test(stderrStr)) {
+    return null;
+  }
+
+  if (state) {
+    state.engine = 'pdftotext';
+    if (!outText) {
+      const latinHead = buf.toString('latin1');
+      if (/\/Subtype\s*\/Image\b/.test(latinHead)) {
+        if (Array.isArray(state.warnings) && !state.warnings.includes('pdf-no-text-layer-ocr-needed')) {
+          state.warnings.push('pdf-no-text-layer-ocr-needed');
+        }
+        state.ocrNeeded = true;
+      }
+    }
+  }
+  return outText;
 }
 
 function sanitizeExtractedText(str) {
@@ -2031,17 +2329,40 @@ function extractDocumentText(buf, fileName = '', options = {}) {
   } else if (ext === '.hwp') {
     text = extractHwpText(buf);
   } else if (ext === '.pdf') {
+    const requestedEngine = String((options && options.pdfEngine) || process.env.TRIM_PDF_ENGINE || 'auto').toLowerCase();
+    const hasBuiltinTestLimits = Boolean(
+      options && (options.maxPageStreams !== undefined || options.maxInflateBytes !== undefined)
+    );
     const pdfState = {
+      engine: null,
       truncated: false,
+      ocrNeeded: false,
       warnings: [],
       maxPageStreams: options && options.maxPageStreams,
       maxPageBytes: options && options.maxPageBytes,
       maxInflateBytes: options && options.maxInflateBytes,
+      pdftotextBin: options && options.pdftotextBin,
     };
-    const rawPdfText = sanitizeExtractedText(extractPdfText(buf, pdfState));
+    let rawExtracted = null;
+    if (requestedEngine === 'pdftotext') {
+      rawExtracted = extractPdfWithPdftotext(buf, pdfState);
+      if (rawExtracted === null) {
+        pdfState.truncated = true;
+        pdfState.warnings.push('pdf-engine-unavailable:pdftotext');
+        rawExtracted = '';
+      }
+    } else if (requestedEngine === 'auto' && !hasBuiltinTestLimits) {
+      rawExtracted = extractPdfWithPdftotext(buf, pdfState);
+    }
+    if (rawExtracted === null) {
+      rawExtracted = extractPdfText(buf, pdfState);
+    }
+    const rawPdfText = sanitizeExtractedText(rawExtracted);
     text = isReadablePdfText(rawPdfText) ? rawPdfText : '';
     parserTruncated = pdfState.truncated;
     parserWarnings = pdfState.warnings;
+    var pdfEngineUsed = pdfState.engine;
+    var pdfOcrNeeded = pdfState.ocrNeeded;
   } else {
     throw new Error(`지원하지 않는 파일 형식입니다: ${ext || '(확장자 없음)'}`);
   }
@@ -2065,6 +2386,8 @@ function extractDocumentText(buf, fileName = '', options = {}) {
     truncated,
   };
   if (parserWarnings.length > 0) result.warning = parserWarnings.join('; ');
+  if (ext === '.pdf' && pdfEngineUsed) result.engine = pdfEngineUsed;
+  if (ext === '.pdf' && pdfOcrNeeded) result.ocrNeeded = true;
   return result;
 }
 
@@ -2081,5 +2404,7 @@ module.exports = {
   extractHwpxText,
   extractHwpText,
   extractPdfText,
+  extractPdfWithPdftotext,
+  decodePdfStreamWithFilters,
   readZipEntries,
 };

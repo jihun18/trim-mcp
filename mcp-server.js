@@ -59,7 +59,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.4.20',
+  version: '2.5.0',
 };
 
 const DASHBOARD_URI = 'ui://trim/dashboard.html';
@@ -404,7 +404,7 @@ function handleRequest(req) {
         const cacheTag = res.cached ? ' · cached' : '';
         const encTag = res.encoding && res.encoding !== 'utf-8' ? ` · ${res.encoding}` : '';
         const warnTag = res.warning
-          ? ` · PARTIAL/TRUNCATED (${res.warning})`
+          ? (res.truncated ? ` · PARTIAL/TRUNCATED (${res.warning})` : ` · WARNING (${res.warning})`)
           : (res.truncated ? ' · TRUNCATED' : '');
         if (res.mode === 'outline') {
           const meta = `TRIM Outline: ${res.file} (${res.format.toUpperCase()}${encTag}) · ${res.totalLines} lines · ${res.outlineItems} items · -${res.savedPct}%${cacheTag}${warnTag}`;
@@ -438,10 +438,13 @@ function handleRequest(req) {
           estimated: true,
         });
         const partialTag = res.truncated ? ` · PARTIAL (next offset=${res.nextOffset})` : '';
+        const docWarnTag = res.partialFiles && res.partialFiles.length > 0
+          ? ` · ${res.partialFiles.length} PARTIAL DOC(S)`
+          : '';
         const meta =
           res.mode === 'tree'
             ? `TRIM Tree: ${res.root} · ${res.scannedFiles} files${partialTag}`
-            : `TRIM Search: ${res.root} · ${res.matchedFiles}/${res.scannedFiles} files matched${partialTag}`;
+            : `TRIM Search: ${res.root} · ${res.matchedFiles}/${res.scannedFiles} files matched${partialTag}${docWarnTag}`;
         textResult = formatToolOutput(activeProfile, 'search', meta, res.text);
       } else if (toolName === 'trim_compress_log') {
         const rawText = String(args.text || '');

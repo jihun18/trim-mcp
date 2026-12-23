@@ -1,6 +1,6 @@
 <div align="center">
   <img src="assets/trim-mcp-logo.svg" width="72" height="72" alt="TRIM Token Saver Logo" />
-  <h1>trim-mcp (v2.4)</h1>
+  <h1>trim-mcp (v2.5)</h1>
   <p><strong>Zero-dependency, zero-friction automatic token saver &amp; interactive MCP App dashboard</strong></p>
   <p>Works out of the box on <strong>Claude Desktop (Free/Pro)</strong>, <strong>Claude Code</strong>, <strong>Antigravity</strong>, <strong>Gemini CLI</strong>, <strong>OpenAI Codex / ChatGPT</strong>, and <strong>Cursor</strong></p>
 </div>
@@ -14,7 +14,7 @@
 - **Hardened Data Fidelity & Security Boundaries** — structure-aware TOML updater (preserves indented sections and `.orig.bak`), per-font PDF `ToUnicode CMap` binding, C-quoted Korean `git diff` handling, strict uniform-schema/safe-integer JSON compaction, optional `--root` / `TRIM_ALLOWED_ROOTS` directory sandboxing, and decompression byte limits.
 - **Adaptive Platform Profiles (`--profile auto|claude|antigravity|gemini|chatgpt`)** — auto-detects the host AI both during installation (`install.js`) and during MCP `initialize.clientInfo`.
 - **Quality-preserving by design** — never runs lossy secondary LLM summaries; combines BM25 + Korean/code-aware excerpting, `outline` maps (~95% smaller), lossless `range` reads, lossless JSON array compaction, and ~100-token cross-chat checkpoints.
-- **Native Korean & Binary Document Parser** — zero npm dependencies; parses **PDF (including Korean `ToUnicode CMap` CIDFonts), DOCX, HWPX, HWP, and EUC-KR/CP949** text files with `mtime` caching and atomic file writes.
+- **Separated PDF Engine & Native Document Parser** — zero npm dependencies; automatically uses Poppler `pdftotext` when installed for full-fidelity PDF extraction (`TRIM_PDF_ENGINE=auto|pdftotext|builtin`), with an automatic built-in JS fallback supporting Korean `ToUnicode CMap`, Standard-14 encodings/AFM widths, ordered `/Filter` chains (`/ASCII85Decode`, `/ASCIIHexDecode`, `/RunLengthDecode`, `/FlateDecode`), scan/OCR-needed detection, plus native **DOCX, HWPX, HWP, and EUC-KR/CP949** parsing with `mtime` caching.
 
 ---
 

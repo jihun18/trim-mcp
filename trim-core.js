@@ -688,7 +688,12 @@ function loadFileTextCached(filePath, options = {}) {
     throw new Error(`File exceeds maximum allowed size (${Math.round(MAX_RAW_FILE_BYTES / (1024 * 1024))} MiB): ${resolved}`);
   }
 
-  const cacheKey = `${resolved}|${stat.mtimeMs}|${stat.size}`;
+  const name = path.basename(resolved);
+  const ext = normalizeExt(name);
+  const pdfEngineKey = ext === '.pdf'
+    ? String((options && options.pdfEngine) || process.env.TRIM_PDF_ENGINE || 'auto').toLowerCase()
+    : '';
+  const cacheKey = `${resolved}|${stat.mtimeMs}|${stat.size}|${pdfEngineKey}`;
   if (fileCache.has(cacheKey)) {
     const hit = fileCache.get(cacheKey);
     // Refresh LRU order
@@ -697,8 +702,6 @@ function loadFileTextCached(filePath, options = {}) {
     return { ...hit, cached: true };
   }
 
-  const name = path.basename(resolved);
-  const ext = normalizeExt(name);
   let rawText = '';
   let format = ext.replace(/^\./, '') || 'txt';
   let encoding = 'utf-8';
@@ -707,7 +710,7 @@ function loadFileTextCached(filePath, options = {}) {
   let docTruncated = false;
   let docWarning = null;
   if (isBinaryDocumentExt(ext)) {
-    const parsed = extractDocumentText(buf, name, { maxChars: 2_000_000 });
+    const parsed = extractDocumentText(buf, name, { maxChars: 2_000_000, pdfEngine: options && options.pdfEngine });
     rawText = parsed && parsed.text ? parsed.text : '';
     format = (parsed && parsed.format) || format;
     docTruncated = Boolean(parsed && parsed.truncated);
@@ -863,12 +866,20 @@ function searchFiles(dirPath, query = '', options = {}) {
   }
 
   const fileMatches = [];
+  const partialFiles = [];
   for (const f of files) {
     let loaded;
     try {
       loaded = loadFileTextCached(f.full, options);
-    } catch {
+    } catch (err) {
+      partialFiles.push({ rel: f.rel, warning: (err && err.message ? err.message : 'read-error').slice(0, 120) });
       continue;
+    }
+    if (loaded.docTruncated || loaded.docWarning) {
+      partialFiles.push({
+        rel: f.rel,
+        warning: loaded.docWarning || 'document-truncated',
+      });
     }
     const text = loaded.rawText.replace(/\r\n/g, '\n');
     const lines = text.split('\n');
@@ -920,9 +931,16 @@ function searchFiles(dirPath, query = '', options = {}) {
   fileMatches.sort((a, b) => b.score - a.score || a.rel.localeCompare(b.rel));
   const topFiles = fileMatches.slice(0, maxResults);
 
+  let warningsNotice = '';
+  if (partialFiles.length > 0) {
+    const shown = partialFiles.slice(0, 10).map((p) => `  - ${p.rel}: ${p.warning}`).join('\n');
+    const extra = partialFiles.length > 10 ? `\n  ... (+${partialFiles.length - 10} more)` : '';
+    warningsNotice = `\n\n[PARTIAL/UNREADABLE DOCUMENTS (${partialFiles.length}) — matches inside omitted sections may be missed:\n${shown}${extra}]`;
+  }
+
   const blocks = [];
   let used = 0;
-  const budget = Math.max(200, maxChars - partialNotice.length);
+  const budget = Math.max(200, maxChars - partialNotice.length - warningsNotice.length);
   for (const m of topFiles) {
     const header = `${m.rel} (${m.totalLines} lines)`;
     const snippets = m.topLines.map((l) => `  L${l.lineNo}: ${l.text}`).join('\n');
@@ -942,7 +960,9 @@ function searchFiles(dirPath, query = '', options = {}) {
     offset: scan.offset,
     truncated: scan.truncated,
     nextOffset: scan.nextOffset,
-    text: baseText + partialNotice,
+    partialFiles,
+    hasDocumentWarnings: partialFiles.length > 0,
+    text: baseText + warningsNotice + partialNotice,
   };
 }
 

@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.4.20');
+    assert.equal(initRes.result.serverInfo.version, '2.5.0');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -2160,7 +2160,7 @@ test('v2.4.20 audit round-21 regressions: 17MiB single stream inflate cap report
       bigSt,
       Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
     ]);
-    const bigRes = extractDocumentText(bigPdf, 'big-17mb.pdf', { maxChars: 0 });
+    const bigRes = extractDocumentText(bigPdf, 'big-17mb.pdf', { maxChars: 0, pdfEngine: 'builtin' });
     assert.equal(bigRes.truncated, true);
     assert.ok(bigRes.warning && bigRes.warning.includes('pdf-stream-inflate-limit'));
     assert.ok(bigRes.text.includes('생략'));
@@ -2199,7 +2199,7 @@ test('v2.4.20 audit round-21 regressions: 17MiB single stream inflate cap report
     const statsFile = path.join(tmpDir, 'stats.jsonl');
     const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, TRIM_CHECKPOINT_FILE: cpFile, TRIM_STATS_FILE: statsFile },
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: cpFile, TRIM_STATS_FILE: statsFile, TRIM_PDF_ENGINE: 'builtin' },
     });
     const responses = [];
     let buf = '';
@@ -2236,6 +2236,142 @@ test('v2.4.20 audit round-21 regressions: 17MiB single stream inflate cap report
       assert.ok(outText.includes('Top line'), 'requested L1 content should be present');
       assert.ok(outText.includes('PARTIAL/TRUNCATED'), 'MCP range response must indicate partial/truncated PDF');
       assert.ok(outText.includes('pdf-xobject-depth-limit'), 'MCP range response must include the exact PDF warning');
+    } finally {
+      child.kill();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.5.0 separated PDF engine, ordered /Filter chains (ASCII85+Flate, ASCIIHex+Flate, RunLength), unsupported-filter & OCR warnings, and trim_search_files partial-doc reporting', async () => {
+  const { extractDocumentText } = require('./doc-parser');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v250-test-'));
+
+  const encodeAscii85 = (buf) => {
+    let out = '';
+    for (let i = 0; i < buf.length; i += 4) {
+      const rem = Math.min(4, buf.length - i);
+      let val = 0;
+      for (let k = 0; k < 4; k++) {
+        val = val * 256 + (k < rem ? buf[i + k] : 0);
+      }
+      if (rem === 4 && val === 0) {
+        out += 'z';
+        continue;
+      }
+      const digits = new Array(5);
+      for (let d = 4; d >= 0; d--) {
+        digits[d] = String.fromCharCode((val % 85) + 33);
+        val = Math.floor(val / 85);
+      }
+      out += digits.slice(0, rem + 1).join('');
+    }
+    return `${out}~>`;
+  };
+
+  const makeFilterPdf = (filterSpec, streamBytes, extraObjs = '') =>
+    Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+      Buffer.from(`5 0 obj\n<< /Length ${streamBytes.length} ${filterSpec} >>\nstream\n`, 'latin1'),
+      streamBytes,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.isBuffer(extraObjs) ? extraObjs : Buffer.from(extraObjs, 'latin1'),
+      Buffer.from('%%EOF\n', 'latin1'),
+    ]);
+
+  try {
+    // 1. /Filter [/ASCII85Decode /FlateDecode] decoded cleanly in exact filter order (both builtin & auto)
+    const rawOps = Buffer.from('BT /F1 12 Tf 72 720 Td (Decoded via ASCII85 plus Flate) Tj ET', 'latin1');
+    const a85Flate = Buffer.from(encodeAscii85(zlib.deflateSync(rawOps)), 'latin1');
+    const pA85 = makeFilterPdf('/Filter [/ASCII85Decode /FlateDecode]', a85Flate);
+    const rA85Builtin = extractDocumentText(pA85, 'a85.pdf', { maxChars: 0, pdfEngine: 'builtin' });
+    assert.equal(rA85Builtin.text, 'Decoded via ASCII85 plus Flate');
+    assert.equal(rA85Builtin.truncated, false);
+    assert.equal(rA85Builtin.engine, 'builtin');
+    const rA85Auto = extractDocumentText(pA85, 'a85.pdf', { maxChars: 0, pdfEngine: 'auto' });
+    assert.equal(rA85Auto.text, 'Decoded via ASCII85 plus Flate');
+    assert.equal(rA85Auto.truncated, false);
+
+    // 2. /Filter [/ASCIIHexDecode /FlateDecode]
+    const hexFlate = Buffer.from(`${zlib.deflateSync(rawOps).toString('hex').toUpperCase()}>`, 'latin1');
+    const pHex = makeFilterPdf('/Filter [/ASCIIHexDecode /FlateDecode]', hexFlate);
+    const rHex = extractDocumentText(pHex, 'hex.pdf', { maxChars: 0, pdfEngine: 'builtin' });
+    assert.equal(rHex.text, 'Decoded via ASCII85 plus Flate');
+    assert.equal(rHex.truncated, false);
+
+    // 3. Unsupported filter (/Filter /LZWDecode) in builtin mode must NEVER silently return truncated=false
+    const pLzw = makeFilterPdf('/Filter /LZWDecode', Buffer.from('fake-lzw-bytes', 'latin1'));
+    const rLzw = extractDocumentText(pLzw, 'lzw.pdf', { maxChars: 0, pdfEngine: 'builtin' });
+    assert.equal(rLzw.truncated, true);
+    assert.ok(rLzw.warning && rLzw.warning.includes('pdf-unsupported-filter:LZWDecode'));
+
+    // 4. Image-only scanned PDF signals pdf-no-text-layer-ocr-needed
+    const imgObj = '6 0 obj\n<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Length 3 >>\nstream\n\x00\x00\x00\nendstream\nendobj\n';
+    const pScan = makeFilterPdf('', Buffer.from('q 100 0 0 100 0 0 cm /Im1 Do Q', 'latin1'), imgObj);
+    const rScan = extractDocumentText(pScan, 'scan.pdf', { maxChars: 0, pdfEngine: 'builtin' });
+    assert.equal(rScan.ocrNeeded, true);
+    assert.ok(rScan.warning && rScan.warning.includes('pdf-no-text-layer-ocr-needed'));
+
+    // 5. trim_search_files reports partial/unreadable documents even when 0 matches are found (direct + MCP)
+    const searchDir = path.join(tmpDir, 'docs');
+    fs.mkdirSync(searchDir);
+    fs.writeFileSync(path.join(searchDir, 'lzw-doc.pdf'), pLzw);
+    fs.writeFileSync(path.join(searchDir, 'notes.txt'), 'ordinary note without target keyword');
+
+    const directSearch = searchFiles(searchDir, 'nonexistent_needle', { pdfEngine: 'builtin' });
+    assert.equal(directSearch.matchedFiles, 0);
+    assert.equal(directSearch.hasDocumentWarnings, true);
+    assert.equal(directSearch.partialFiles.length, 1);
+    assert.equal(directSearch.partialFiles[0].rel, 'lzw-doc.pdf');
+    assert.ok(directSearch.text.includes('PARTIAL/UNREADABLE DOCUMENTS'));
+    assert.ok(directSearch.text.includes('lzw-doc.pdf'));
+    assert.ok(directSearch.text.includes('pdf-unsupported-filter:LZWDecode'));
+
+    // Live MCP trim_search_files verification
+    const cpFile = path.join(tmpDir, 'cp.json');
+    const statsFile = path.join(tmpDir, 'stats.jsonl');
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: cpFile, TRIM_STATS_FILE: statsFile, TRIM_PDF_ENGINE: 'builtin' },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (msg) => child.stdin.write(`${JSON.stringify(msg)}\n`);
+    const waitForId = (id) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const t = setInterval(() => {
+          const found = responses.find((r) => r.id === id);
+          if (found) { clearInterval(t); resolve(found); }
+          else if (Date.now() - start > 5000) { clearInterval(t); reject(new Error(`Timeout id=${id}`)); }
+        }, 20);
+      });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } } });
+      await waitForId(1);
+      send({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'trim_search_files', arguments: { dir: searchDir, query: 'nonexistent_needle' } },
+      });
+      const mcpSearch = await waitForId(2);
+      const outText = mcpSearch.result.content[0].text;
+      assert.ok(outText.includes('1 PARTIAL DOC(S)'), 'MCP search header must note partial docs');
+      assert.ok(outText.includes('lzw-doc.pdf'), 'MCP search output must list partially extracted filename');
+      assert.ok(outText.includes('pdf-unsupported-filter:LZWDecode'), 'MCP search output must include reason');
     } finally {
       child.kill();
     }
