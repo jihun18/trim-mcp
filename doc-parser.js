@@ -4,6 +4,8 @@ const path = require('path');
 const zlib = require('zlib');
 
 const MAX_EXTRACTED_CHARS = 12000;
+const MAX_INFLATE_BYTES = 16 * 1024 * 1024;
+const MAX_TOTAL_ZIP_BYTES = 24 * 1024 * 1024;
 
 const TEXT_EXTENSIONS = new Set([
   '.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.jsonl', '.xml', '.yaml', '.yml', '.toml', '.ini', '.log',
@@ -63,17 +65,20 @@ function readZipEntries(buf) {
   const cdCount = buf.readUInt16LE(eocdOffset + 10);
   let pos = buf.readUInt32LE(eocdOffset + 16);
 
+  let totalExtracted = 0;
   for (let i = 0; i < cdCount && pos + 46 <= buf.length; i++) {
     if (buf.readUInt32LE(pos) !== 0x02014b50) break;
     const method = buf.readUInt16LE(pos + 10);
     const compSize = buf.readUInt32LE(pos + 20);
+    const uncompSize = buf.readUInt32LE(pos + 24);
     const nameLen = buf.readUInt16LE(pos + 28);
-    const extraLen = buf.readUInt16LE(pos + 30);
+    const extraLen = buf.readUInt32LE ? buf.readUInt16LE(pos + 30) : buf.readUInt16LE(pos + 30);
     const commentLen = buf.readUInt16LE(pos + 32);
     const localHeaderOffset = buf.readUInt32LE(pos + 42);
     const name = buf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
     pos += 46 + nameLen + extraLen + commentLen;
 
+    if (uncompSize > MAX_INFLATE_BYTES || totalExtracted >= MAX_TOTAL_ZIP_BYTES) continue;
     if (localHeaderOffset + 30 > buf.length) continue;
     if (buf.readUInt32LE(localHeaderOffset) !== 0x04034b50) continue;
     const lNameLen = buf.readUInt16LE(localHeaderOffset + 26);
@@ -84,13 +89,18 @@ function readZipEntries(buf) {
 
     const raw = buf.subarray(dataStart, dataEnd);
     try {
+      let outBuf = null;
       if (method === 0) {
-        entries.set(name, raw);
+        if (raw.length <= MAX_INFLATE_BYTES) outBuf = raw;
       } else if (method === 8) {
-        entries.set(name, zlib.inflateRawSync(raw));
+        outBuf = zlib.inflateRawSync(raw, { maxOutputLength: MAX_INFLATE_BYTES });
+      }
+      if (outBuf && totalExtracted + outBuf.length <= MAX_TOTAL_ZIP_BYTES) {
+        totalExtracted += outBuf.length;
+        entries.set(name, outBuf);
       }
     } catch {
-      // Skip corrupted entry
+      // Skip corrupted or oversized entry
     }
   }
   return entries;
@@ -261,10 +271,10 @@ function readOle2Streams(buf) {
 function parseHwpSectionRecords(rawBuf) {
   let data = rawBuf;
   try {
-    data = zlib.inflateRawSync(rawBuf);
+    data = zlib.inflateRawSync(rawBuf, { maxOutputLength: MAX_INFLATE_BYTES });
   } catch {
     try {
-      data = zlib.inflateSync(rawBuf);
+      data = zlib.inflateSync(rawBuf, { maxOutputLength: MAX_INFLATE_BYTES });
     } catch {
       // Might be uncompressed
     }
@@ -499,29 +509,55 @@ function decodePdfHex(hex, cmap = null, cmapKeyLens = null) {
   return bytes.toString('latin1');
 }
 
-function extractTextFromPdfContent(content, cmap = null, cmapKeyLens = null) {
+function inflatePdfStream(rawStr) {
+  const raw = Buffer.from(rawStr, 'latin1');
+  try {
+    return zlib.inflateSync(raw, { maxOutputLength: MAX_INFLATE_BYTES }).toString('latin1');
+  } catch {
+    try {
+      return zlib.inflateRawSync(raw, { maxOutputLength: MAX_INFLATE_BYTES }).toString('latin1');
+    } catch {
+      return rawStr;
+    }
+  }
+}
+
+function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = null) {
   const pieces = [];
   const btRegex = /BT([\s\S]*?)ET/g;
   let m;
+  let activeFontName = null;
+
+  const resolveActiveCmap = () => {
+    if (fontCmaps && activeFontName && fontCmaps.has(activeFontName)) {
+      return fontCmaps.get(activeFontName);
+    }
+    return fallbackCmap;
+  };
+
   while ((m = btRegex.exec(content)) !== null) {
     const block = m[1];
-    // Match TJ arrays [...] TJ, single (...) Tj, <hex> Tj, or T* line breaks
-    const opRegex = /\[((?:[^\]\\]|\\.)*)\]\s*TJ|\(((?:[^)\\]|\\.)*)\)\s*(?:Tj|'|")|<([0-9A-Fa-f\s]+)>\s*(?:Tj|'|")|(\bT\*|\b-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?\s+T[dD]\b)/g;
+    // Match font switch (/F1 12 Tf), TJ arrays, (...) Tj, <hex> Tj, or T*/Td line breaks in exact order
+    const opRegex = /\/([A-Za-z0-9_.-]+)\s+-?\d+(?:\.\d+)?\s+Tf\b|\[((?:[^\]\\]|\\.)*)\]\s*TJ|\(((?:[^)\\]|\\.)*)\)\s*(?:Tj|'|")|<([0-9A-Fa-f\s]+)>\s*(?:Tj|'|")|(\bT\*|\b-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?\s+T[dD]\b)/g;
     let om;
     const lineParts = [];
     while ((om = opRegex.exec(block)) !== null) {
       if (om[1] !== undefined) {
+        activeFontName = om[1];
+      } else if (om[2] !== undefined) {
+        const cur = resolveActiveCmap();
         const arrRegex = /\(((?:[^)\\]|\\.)*)\)|<([0-9A-Fa-f\s]+)>/g;
         let am;
-        while ((am = arrRegex.exec(om[1])) !== null) {
+        while ((am = arrRegex.exec(om[2])) !== null) {
           if (am[1] !== undefined) lineParts.push(decodePdfLiteral(am[1]));
-          else if (am[2] !== undefined) lineParts.push(decodePdfHex(am[2], cmap, cmapKeyLens));
+          else if (am[2] !== undefined) lineParts.push(decodePdfHex(am[2], cur ? cur.map : null, cur ? cur.keyLens : null));
         }
-      } else if (om[2] !== undefined) {
-        lineParts.push(decodePdfLiteral(om[2]));
       } else if (om[3] !== undefined) {
-        lineParts.push(decodePdfHex(om[3], cmap, cmapKeyLens));
-      } else if (om[4] !== undefined && lineParts.length > 0) {
+        lineParts.push(decodePdfLiteral(om[3]));
+      } else if (om[4] !== undefined) {
+        const cur = resolveActiveCmap();
+        lineParts.push(decodePdfHex(om[4], cur ? cur.map : null, cur ? cur.keyLens : null));
+      } else if (om[5] !== undefined && lineParts.length > 0) {
         lineParts.push('\n');
       }
     }
@@ -531,48 +567,142 @@ function extractTextFromPdfContent(content, cmap = null, cmapKeyLens = null) {
   return pieces.join('\n');
 }
 
+function parsePdfObjects(latin) {
+  const objects = new Map();
+  const objRegex = /(\d+)\s+\d+\s+obj\b([\s\S]*?)endobj/g;
+  let m;
+  while ((m = objRegex.exec(latin)) !== null) {
+    objects.set(Number(m[1]), m[2]);
+  }
+  return objects;
+}
+
 function extractPdfText(buf) {
   if (!Buffer.isBuffer(buf) || !buf.subarray(0, 8).toString('latin1').includes('%PDF')) {
     return '';
   }
   const latin = buf.toString('latin1');
-  const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
-  const decodedStreams = [];
-  const cmap = new Map();
-  const keyLenSet = new Set();
+  const objects = parsePdfObjects(latin);
 
-  let m;
-  while ((m = streamRegex.exec(latin)) !== null) {
-    const raw = Buffer.from(m[1], 'latin1');
-    let decoded = null;
-    try {
-      decoded = zlib.inflateSync(raw).toString('latin1');
-    } catch {
-      try {
-        decoded = zlib.inflateRawSync(raw).toString('latin1');
-      } catch {
-        decoded = m[1];
-      }
-    }
+  // 1. Parse each ToUnicode CMap object individually by object ID so different fonts never collide
+  const cmapByObjId = new Map();
+  const mergedMap = new Map();
+  const mergedKeyLens = new Set();
+  const decodedContentStreams = [];
+  let totalInflated = 0;
+
+  for (const [objId, body] of objects.entries()) {
+    const sm = body.match(/stream\r?\n([\s\S]*?)\r?\nendstream/);
+    if (!sm) continue;
+    if (totalInflated >= MAX_TOTAL_ZIP_BYTES) break;
+    const decoded = inflatePdfStream(sm[1]);
     if (!decoded) continue;
+    totalInflated += decoded.length;
+
     if (decoded.includes('beginbfchar') || decoded.includes('beginbfrange')) {
-      parseToUnicodeCMap(decoded, cmap, keyLenSet);
+      const map = new Map();
+      const lens = new Set();
+      parseToUnicodeCMap(decoded, map, lens);
+      const keyLens = [...lens].sort((a, b) => b - a);
+      cmapByObjId.set(objId, { map, keyLens });
+      for (const [k, v] of map.entries()) mergedMap.set(k, v);
+      for (const l of lens) mergedKeyLens.add(l);
     }
     if (decoded.includes('BT')) {
-      decodedStreams.push(decoded);
+      decodedContentStreams.push({ objId, text: decoded });
     }
   }
 
-  // Prefer longer key widths first (4-hex-char CIDFont before 2-hex-char)
-  const cmapKeyLens = [...keyLenSet].sort((a, b) => b - a);
+  // 2. Map Font object ID -> ToUnicode CMap object ID
+  const fontObjToCmap = new Map();
+  for (const [objId, body] of objects.entries()) {
+    const tu = body.match(/\/ToUnicode\s+(\d+)\s+\d+\s+R/);
+    if (tu) {
+      const cmapObj = cmapByObjId.get(Number(tu[1]));
+      if (cmapObj) fontObjToCmap.set(objId, cmapObj);
+    }
+  }
+
+  // 3. Map Resource Font alias (/F1, /F2, ...) -> Font's specific CMap (both page-scoped & global fallback)
+  const globalFontAliasToCmap = new Map();
+  const contentObjToFontMap = new Map();
+  const extractFontDictBindings = (dictStr, targetMap) => {
+    const pairRe = /\/([A-Za-z0-9_.-]+)\s+(\d+)\s+\d+\s+R/g;
+    let pm;
+    while ((pm = pairRe.exec(dictStr)) !== null) {
+      const fontObjId = Number(pm[2]);
+      const cmapObj = fontObjToCmap.get(fontObjId);
+      if (cmapObj) targetMap.set(pm[1], cmapObj);
+    }
+  };
+  const collectFontsFromBody = (bodyStr, targetMap) => {
+    const inlineFont = bodyStr.match(/\/Font\s*<<([\s\S]*?)>>/);
+    if (inlineFont) extractFontDictBindings(inlineFont[1], targetMap);
+    const indirectFont = bodyStr.match(/\/Font\s+(\d+)\s+\d+\s+R/);
+    if (indirectFont) {
+      const refBody = objects.get(Number(indirectFont[1]));
+      if (refBody) extractFontDictBindings(refBody, targetMap);
+    }
+    const indirectRes = bodyStr.match(/\/Resources\s+(\d+)\s+\d+\s+R/);
+    if (indirectRes) {
+      const resBody = objects.get(Number(indirectRes[1]));
+      if (resBody) {
+        const rf = resBody.match(/\/Font\s*<<([\s\S]*?)>>/);
+        if (rf) extractFontDictBindings(rf[1], targetMap);
+        const rif = resBody.match(/\/Font\s+(\d+)\s+\d+\s+R/);
+        if (rif) {
+          const fb = objects.get(Number(rif[1]));
+          if (fb) extractFontDictBindings(fb, targetMap);
+        }
+      }
+    }
+  };
+
+  for (const [, body] of objects.entries()) {
+    collectFontsFromBody(body, globalFontAliasToCmap);
+    if (/\/Contents\b/.test(body)) {
+      const pageMap = new Map();
+      collectFontsFromBody(body, pageMap);
+      if (pageMap.size > 0) {
+        const single = body.match(/\/Contents\s+(\d+)\s+\d+\s+R/);
+        if (single) contentObjToFontMap.set(Number(single[1]), pageMap);
+        const arr = body.match(/\/Contents\s*\[([^\]]+)\]/);
+        if (arr) {
+          for (const rm of arr[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
+            contentObjToFontMap.set(Number(rm[1]), pageMap);
+          }
+        }
+      }
+    }
+  }
+
+  // Fallback for streams outside standard obj wrappers
+  if (decodedContentStreams.length === 0) {
+    const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+    let m;
+    while ((m = streamRegex.exec(latin)) !== null && totalInflated < MAX_TOTAL_ZIP_BYTES) {
+      const decoded = inflatePdfStream(m[1]);
+      if (!decoded) continue;
+      totalInflated += decoded.length;
+      if (decoded.includes('beginbfchar') || decoded.includes('beginbfrange')) {
+        parseToUnicodeCMap(decoded, mergedMap, mergedKeyLens);
+      }
+      if (decoded.includes('BT')) decodedContentStreams.push({ objId: -1, text: decoded });
+    }
+  }
+
+  const fallbackCmap = mergedMap.size > 0
+    ? { map: mergedMap, keyLens: [...mergedKeyLens].sort((a, b) => b - a) }
+    : null;
 
   const chunks = [];
-  for (const s of decodedStreams) {
-    const txt = extractTextFromPdfContent(s, cmap, cmapKeyLens);
+  for (const s of decodedContentStreams) {
+    const scopedFonts = contentObjToFontMap.get(s.objId) || globalFontAliasToCmap;
+    const txt = extractTextFromPdfContent(s.text, scopedFonts, fallbackCmap);
     if (txt) chunks.push(txt);
   }
   if (chunks.length === 0 && latin.includes('BT')) {
-    const direct = extractTextFromPdfContent(latin, cmap, cmapKeyLens);
+    const direct = extractTextFromPdfContent(latin, globalFontAliasToCmap, fallbackCmap);
     if (direct) chunks.push(direct);
   }
   return chunks.join('\n').replace(/\n{3,}/g, '\n\n').trim();
@@ -588,7 +718,7 @@ function sanitizeExtractedText(str) {
 
 function isReadablePdfText(str) {
   const compact = String(str || '').replace(/\s+/g, '');
-  if (compact.length < 4) return false;
+  if (compact.length < 1) return false;
   // Count standard printable ASCII, Korean Hangul, CJK, and common punctuation
   const readable = (compact.match(/[A-Za-z0-9\uAC00-\uD7A3\u3131-\u318E\u4E00-\u9FFF.,!?;:()[\]{}'"`~@#$%^&*+=_\-/<>\\|]/g) || []).length;
   return readable / compact.length >= 0.72;

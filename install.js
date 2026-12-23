@@ -143,7 +143,13 @@ function atomicWrite(filePath, content) {
 }
 
 function backupFile(filePath) {
-  if (fs.existsSync(filePath)) fs.copyFileSync(filePath, `${filePath}.bak`);
+  if (!fs.existsSync(filePath)) return;
+  // Preserve the original pre-trim file permanently in .orig.bak (never overwrite it)
+  const origBackup = `${filePath}.orig.bak`;
+  if (!fs.existsSync(origBackup)) {
+    fs.copyFileSync(filePath, origBackup);
+  }
+  fs.copyFileSync(filePath, `${filePath}.bak`);
 }
 
 function applyAutoRuleFile(rulePath, opts) {
@@ -205,6 +211,108 @@ function applyJsonConfig(configPath, profile, opts) {
   return { status: 'installed', configPath, profile };
 }
 
+/**
+ * Structure-aware TOML section updater for [mcp_servers.trim] (and [mcp_servers.trim.*]).
+ * Respects leading indentation on table headers and multiline string literals so
+ * neighboring indented sections (e.g., `  [mcp_servers.other]`) are NEVER deleted.
+ */
+function parseTomlHeaderKey(line) {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('[')) return null;
+  // Strip inline comment outside quotes/brackets
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  let endIdx = -1;
+  const isArrayTable = trimmed.startsWith('[[');
+  for (let i = isArrayTable ? 2 : 1; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (inDouble) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inDouble = false;
+    } else if (inSingle) {
+      if (ch === "'") inSingle = false;
+    } else if (ch === '"') {
+      inDouble = true;
+    } else if (ch === "'") {
+      inSingle = true;
+    } else if (ch === ']') {
+      if (isArrayTable && trimmed[i + 1] === ']') {
+        endIdx = i;
+        break;
+      } else if (!isArrayTable) {
+        endIdx = i;
+        break;
+      }
+    } else if (ch === '#') {
+      return null;
+    }
+  }
+  if (endIdx < 0) return null;
+  const after = trimmed.slice(endIdx + (isArrayTable ? 2 : 1)).trim();
+  if (after && !after.startsWith('#')) return null;
+
+  const rawKey = trimmed.slice(isArrayTable ? 2 : 1, endIdx).trim();
+  // Normalize quoted segments like mcp_servers."trim" -> mcp_servers.trim
+  const parts = rawKey
+    .split('.')
+    .map((p) => p.trim().replace(/^["']|["']$/g, ''));
+  return parts.join('.');
+}
+
+function editCodexTomlContent(content, block, uninstall) {
+  const eol = content.includes('\r\n') ? '\r\n' : '\n';
+  const lines = content ? content.replace(/\r\n/g, '\n').split('\n') : [];
+
+  let inTripleDouble = false;
+  let inTripleSingle = false;
+  let currentSection = null;
+  let existed = false;
+  let inserted = false;
+  const outLines = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+
+    // Track multiline strings so [brackets] inside strings are not treated as table headers
+    if (!inTripleDouble && !inTripleSingle) {
+      const headerKey = parseTomlHeaderKey(line);
+      if (headerKey !== null) {
+        currentSection = headerKey;
+        const isTrimSection = currentSection === 'mcp_servers.trim' || currentSection.startsWith('mcp_servers.trim.');
+        if (isTrimSection) {
+          existed = true;
+          if (!uninstall && !inserted && currentSection === 'mcp_servers.trim') {
+            outLines.push(...block.split('\n'));
+            inserted = true;
+          }
+          continue;
+        }
+      }
+    }
+
+    const isTrimSection = currentSection === 'mcp_servers.trim' || (currentSection && currentSection.startsWith('mcp_servers.trim.'));
+
+    // Update triple-quote state on this line
+    const countDelim = (str, delim) => (str.match(new RegExp(delim, 'g')) || []).length;
+    if (!inTripleSingle && countDelim(line, '"""') % 2 === 1) inTripleDouble = !inTripleDouble;
+    if (!inTripleDouble && countDelim(line, "'''") % 2 === 1) inTripleSingle = !inTripleSingle;
+
+    if (isTrimSection) continue;
+    outLines.push(line);
+  }
+
+  if (!uninstall && !inserted) {
+    while (outLines.length > 0 && outLines[outLines.length - 1].trim() === '') outLines.pop();
+    if (outLines.length > 0) outLines.push('');
+    outLines.push(...block.split('\n'));
+  }
+
+  const cleaned = outLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return { existed, content: cleaned ? cleaned.replace(/\n/g, eol) + eol : '' };
+}
+
 function applyCodexToml(configPath, profile, opts) {
   const escapedServer = SERVER_PATH.replace(/\\/g, '\\\\');
   const block = [
@@ -213,23 +321,20 @@ function applyCodexToml(configPath, profile, opts) {
     `args = ["${escapedServer}", "--profile", "${profile}"]`,
   ].join('\n');
 
-  let content = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '';
-  const sectionRe = /\[mcp_servers\.trim\][\s\S]*?(?=\n\[|\s*$)/;
-  const existed = sectionRe.test(content);
+  const raw = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '';
+  const edited = editCodexTomlContent(raw, block, opts.uninstall);
 
   if (opts.uninstall) {
-    if (existed && !opts.dryRun) {
+    if (edited.existed && !opts.dryRun) {
       backupFile(configPath);
-      content = content.replace(sectionRe, '').replace(/\n{3,}/g, '\n\n').trim() + '\n';
-      atomicWrite(configPath, content);
+      atomicWrite(configPath, edited.content);
     }
-    return { status: existed ? 'removed' : 'not-found', configPath, profile };
+    return { status: edited.existed ? 'removed' : 'not-found', configPath, profile };
   }
 
-  content = existed ? content.replace(sectionRe, block) : (content.trim() ? `${content.trim()}\n\n${block}\n` : `${block}\n`);
   if (!opts.dryRun) {
     backupFile(configPath);
-    atomicWrite(configPath, content);
+    atomicWrite(configPath, edited.content);
   }
   return { status: 'installed', configPath, profile };
 }

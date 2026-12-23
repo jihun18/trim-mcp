@@ -182,7 +182,7 @@
     </div>
     <div class="pills">
       <span class="pill" id="profilePill">profile: auto</span>
-      <span class="pill" id="cachePill">cache: idle</span>
+      <span class="pill" id="cachePill">5m timer (est.): idle</span>
       <button class="btn" id="refreshBtn">Refresh</button>
       <button class="btn danger" id="resetBtn">Reset</button>
     </div>
@@ -190,9 +190,9 @@
 
   <div class="grid">
     <div class="card">
-      <div class="kpi-label">Saved Tokens (est.)</div>
+      <div class="kpi-label">Saved Tokens (local est.)</div>
       <div class="kpi-value green" id="kpiTokens">0</div>
-      <div class="kpi-sub" id="kpiChars">0 chars trimmed</div>
+      <div class="kpi-sub" id="kpiChars">0 measured + 0 est. chars</div>
     </div>
     <div class="card">
       <div class="kpi-label">Avg Reduction</div>
@@ -309,23 +309,24 @@
       if (pc.likelyWarm) {
         const m = Math.floor((pc.remainingMs || 0) / 60000);
         const s = Math.floor(((pc.remainingMs || 0) % 60000) / 1000);
-        cachePill.textContent = '5m cache: WARM (' + m + 'm ' + s + 's)';
+        cachePill.textContent = '5m local timer: ' + m + 'm ' + s + 's';
         cachePill.className = 'pill warm';
         banner.className = 'banner warm';
       } else {
-        cachePill.textContent = '5m cache: COLD';
+        cachePill.textContent = '5m local timer: expired';
         cachePill.className = 'pill cold';
         banner.className = 'banner cold';
       }
     } else {
-      cachePill.textContent = '5m cache: idle';
+      cachePill.textContent = '5m local timer: idle';
       cachePill.className = 'pill';
       banner.className = 'banner';
     }
-    banner.textContent = pc.advice || 'Ready.';
+    banner.textContent = (pc.advice || 'Ready.') + (data.estimationNote ? ' — ' + data.estimationNote : '');
 
     document.getElementById('kpiTokens').textContent = fmtNum(data.totalSavedTokens);
-    document.getElementById('kpiChars').textContent = fmtNum(data.totalSavedChars) + ' chars trimmed';
+    document.getElementById('kpiChars').textContent =
+      fmtNum(data.measuredSavedChars || 0) + ' measured · ' + fmtNum(data.estimatedSavedChars || 0) + ' est. chars';
     document.getElementById('kpiPct').textContent = (data.avgSavedPct || 0) + '%';
     document.getElementById('kpiCalls').textContent = fmtNum(data.totalCalls);
     document.getElementById('kpiCacheHits').textContent = fmtNum(data.cacheHits) + ' file cache hits';

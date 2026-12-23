@@ -31,22 +31,35 @@ const {
   formatToolOutput,
 } = require('./profiles');
 
-function parseCliProfile(argv) {
+function parseCliOptions(argv) {
+  let profile = process.env.TRIM_PROFILE ? normalizeProfileName(process.env.TRIM_PROFILE) : 'auto';
+  const allowedRoots = [];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === '--profile' && argv[i + 1]) return normalizeProfileName(argv[i + 1]);
-    if (arg.startsWith('--profile=')) return normalizeProfileName(arg.slice('--profile='.length));
+    if (arg === '--profile' && argv[i + 1]) profile = normalizeProfileName(argv[++i]);
+    else if (arg.startsWith('--profile=')) profile = normalizeProfileName(arg.slice('--profile='.length));
+    else if (arg === '--root' && argv[i + 1]) allowedRoots.push(argv[++i]);
+    else if (arg.startsWith('--root=')) allowedRoots.push(arg.slice('--root='.length));
   }
-  if (process.env.TRIM_PROFILE) return normalizeProfileName(process.env.TRIM_PROFILE);
-  return 'auto';
+  return { profile, allowedRoots };
 }
 
-const explicitProfile = parseCliProfile(process.argv.slice(2));
+const cliOpts = parseCliOptions(process.argv.slice(2));
+const explicitProfile = cliOpts.profile;
+const cliAllowedRoots = cliOpts.allowedRoots;
 let activeProfile = getProfile(explicitProfile);
+
+const SUPPORTED_PROTOCOL_VERSIONS = new Set([
+  '2025-11-25',
+  '2025-06-18',
+  '2025-03-26',
+  '2024-11-05',
+]);
+const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.3.1',
+  version: '2.4.0',
 };
 
 const DASHBOARD_URI = 'ui://trim/dashboard.html';
@@ -113,6 +126,8 @@ function buildToolsForProfile(profile) {
             description: 'Optional ext filter, e.g. [".ts", ".pdf"].',
           },
           maxResults: { type: 'number', description: 'Max matched files (default 15).' },
+          maxFiles: { type: 'number', description: 'Max files scanned per page (default 250, max 2000).' },
+          offset: { type: 'number', description: 'Zero-based file scan offset for paginating large directories.' },
           maxChars: {
             type: 'number',
             description: `Max output chars (default ${profile.defaultSearchChars}).`,
@@ -262,11 +277,15 @@ function handleRequest(req) {
       const detected = detectProfileFromClientInfo(params && params.clientInfo);
       if (detected) activeProfile = getProfile(detected);
     }
+    const requestedVersion = params && typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
+    const negotiatedVersion = SUPPORTED_PROTOCOL_VERSIONS.has(requestedVersion)
+      ? requestedVersion
+      : FALLBACK_PROTOCOL_VERSION;
     writeMessage({
       jsonrpc: '2.0',
       id,
       result: {
-        protocolVersion: (params && params.protocolVersion) || '2024-11-05',
+        protocolVersion: negotiatedVersion,
         capabilities: { tools: {}, resources: {}, prompts: {} },
         serverInfo: { ...SERVER_INFO, profile: activeProfile.name },
         instructions: activeProfile.autoInstructions,
@@ -370,6 +389,7 @@ function handleRequest(req) {
           mode: args.mode || 'excerpt',
           startLine: args.startLine,
           endLine: args.endLine,
+          allowedRoots: cliAllowedRoots,
         });
         recordTrimStat({
           tool: toolName,
@@ -379,6 +399,7 @@ function handleRequest(req) {
           outputChars: res.outputChars,
           savedPct: res.savedPct,
           cached: res.cached,
+          estimated: false,
         });
         const cacheTag = res.cached ? ' · cached' : '';
         const encTag = res.encoding && res.encoding !== 'utf-8' ? ` · ${res.encoding}` : '';
@@ -397,7 +418,10 @@ function handleRequest(req) {
           mode: args.mode,
           extensions: args.extensions,
           maxResults: args.maxResults,
+          maxFiles: args.maxFiles,
+          offset: args.offset,
           maxChars: args.maxChars !== undefined ? args.maxChars : activeProfile.defaultSearchChars,
+          allowedRoots: cliAllowedRoots,
         });
         const approxFull = Math.max(res.text.length, res.scannedFiles * 1800);
         const savedPct = approxFull > 0 ? Math.max(0, Math.round((1 - res.text.length / approxFull) * 100)) : 0;
@@ -408,11 +432,13 @@ function handleRequest(req) {
           originalChars: approxFull,
           outputChars: res.text.length,
           savedPct,
+          estimated: true,
         });
+        const partialTag = res.truncated ? ` · PARTIAL (next offset=${res.nextOffset})` : '';
         const meta =
           res.mode === 'tree'
-            ? `TRIM Tree: ${res.root} · ${res.scannedFiles} files`
-            : `TRIM Search: ${res.root} · ${res.matchedFiles}/${res.scannedFiles} files matched`;
+            ? `TRIM Tree: ${res.root} · ${res.scannedFiles} files${partialTag}`
+            : `TRIM Search: ${res.root} · ${res.matchedFiles}/${res.scannedFiles} files matched${partialTag}`;
         textResult = formatToolOutput(activeProfile, 'search', meta, res.text);
       } else if (toolName === 'trim_compress_log') {
         const rawText = String(args.text || '');
@@ -421,18 +447,21 @@ function handleRequest(req) {
         recordTrimStat({
           tool: toolName,
           profile: activeProfile.name,
-          target: res.mode === 'lossless-json' ? 'json-array' : res.mode === 'git-diff' ? `git-diff (${res.originalLines}L)` : `${res.originalLines} lines`,
+          target: res.mode === 'lossless-json' ? 'json-array' : res.mode === 'json-unmodified' ? 'json-raw' : res.mode === 'git-diff' ? `git-diff (${res.originalLines}L)` : `${res.originalLines} lines`,
           originalChars: rawText.length,
           outputChars: res.text.length,
           savedTokens: Math.max(0, estimateTokens(rawText) - estimateTokens(res.text)),
           savedPct: res.savedPct,
+          estimated: false,
         });
         const meta =
           res.mode === 'lossless-json'
             ? `TRIM Lossless JSON: -${res.savedPct}% chars`
-            : res.mode === 'git-diff'
-              ? `TRIM Git Diff: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%${res.lockfilesCollapsed ? `, ${res.lockfilesCollapsed} lockfile collapsed` : ''})`
-              : `TRIM Compressed Log: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)`;
+            : res.mode === 'json-unmodified'
+              ? `TRIM JSON (unmodified for exact fidelity)`
+              : res.mode === 'git-diff'
+                ? `TRIM Git Diff: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%${res.lockfilesCollapsed ? `, ${res.lockfilesCollapsed} lockfile collapsed` : ''})`
+                : `TRIM Compressed Log: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)`;
         textResult = formatToolOutput(activeProfile, 'log', meta, res.text);
       } else if (toolName === 'trim_budget_check') {
         const res = evaluateBudget(args.prompt || '', Boolean(args.concise));
@@ -442,7 +471,17 @@ function handleRequest(req) {
         res.promptCache = stats.promptCache;
         textResult = JSON.stringify(res, null, 2);
       } else if (toolName === 'trim_checkpoint') {
-        const res = manageCheckpoint(args);
+        // Strictly whitelist only public schema fields (block internal storePath injection)
+        const safeArgs = {
+          action: args.action,
+          id: args.id,
+          goal: args.goal,
+          decisions: args.decisions,
+          files: args.files,
+          next: args.next,
+          notes: args.notes,
+        };
+        const res = manageCheckpoint(safeArgs);
         if (res.action === 'save') {
           recordTrimStat({
             tool: toolName,
@@ -451,6 +490,7 @@ function handleRequest(req) {
             originalChars: 12000,
             outputChars: res.text.length,
             savedPct: Math.max(0, Math.round((1 - res.text.length / 12000) * 100)),
+            estimated: true,
           });
         }
         textResult =

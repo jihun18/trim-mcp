@@ -39,7 +39,46 @@ const KO_SUFFIX_RE = /(으로부터|에서부터|으로써|으로서|에서는|�
 
 // In-memory LRU file cache keyed by resolved path + mtimeMs + size
 const FILE_CACHE_MAX = 32;
+const MAX_RAW_FILE_BYTES = 20 * 1024 * 1024;
 const fileCache = new Map();
+
+function getConfiguredAllowedRoots(explicitRoots) {
+  const rawList = Array.isArray(explicitRoots) && explicitRoots.length > 0
+    ? explicitRoots
+    : process.env.TRIM_ALLOWED_ROOTS
+      ? String(process.env.TRIM_ALLOWED_ROOTS).split(new RegExp(`[${path.delimiter === ';' ? ';,' : ':,'}]`))
+      : [];
+  const resolved = [];
+  for (const r of rawList) {
+    const trimmed = String(r || '').trim();
+    if (!trimmed) continue;
+    try {
+      resolved.push(fs.realpathSync(path.resolve(trimmed)));
+    } catch {
+      resolved.push(path.resolve(trimmed));
+    }
+  }
+  return resolved;
+}
+
+function assertPathAllowed(targetPath, explicitRoots) {
+  const roots = getConfiguredAllowedRoots(explicitRoots);
+  if (roots.length === 0) return;
+  let realTarget;
+  try {
+    realTarget = fs.realpathSync(targetPath);
+  } catch {
+    realTarget = path.resolve(targetPath);
+  }
+  const normTarget = process.platform === 'win32' ? realTarget.toLowerCase() : realTarget;
+  const ok = roots.some((root) => {
+    const normRoot = process.platform === 'win32' ? root.toLowerCase() : root;
+    return normTarget === normRoot || normTarget.startsWith(normRoot + path.sep);
+  });
+  if (!ok) {
+    throw new Error(`Access denied: "${targetPath}" is outside allowed roots.`);
+  }
+}
 
 function stripKoreanSuffix(word) {
   let w = word;
@@ -329,26 +368,54 @@ function buildOutline(text, ext = '', maxChars = 4800) {
 
 /**
  * Lossless line-range reader (with line numbers) for accurate follow-up edits.
+ * Strictly validates integer bounds and enforces maxChars even on single ultra-long lines.
  */
-function readLineRange(text, startLine = 1, endLine = 100, maxChars = 12000) {
-  const clean = String(text || '').replace(/\r\n/g, '\n');
+function readLineRange(text, startLine = 1, endLine, maxChars = 12000) {
+  const clean = String(text || '').replace(/\u0000/g, '').replace(/\r\n/g, '\n');
   const lines = clean.split('\n');
   const totalLines = lines.length;
-  const s = Math.max(1, Math.min(totalLines, Number(startLine) || 1));
-  const e = Math.max(s, Math.min(totalLines, Number(endLine) || Math.min(totalLines, s + 99)));
+
+  const parseLineArg = (val, name, defaultVal) => {
+    if (val === undefined || val === null || val === '') return defaultVal;
+    const n = Number(val);
+    if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1) {
+      throw new Error(`${name} must be a positive integer (received: ${val})`);
+    }
+    return n;
+  };
+
+  const reqStart = parseLineArg(startLine, 'startLine', 1);
+  const reqEnd = parseLineArg(endLine, 'endLine', Math.min(totalLines, reqStart + 99));
+  if (reqEnd < reqStart) {
+    throw new Error(`endLine (${reqEnd}) must be >= startLine (${reqStart})`);
+  }
+
+  const s = Math.min(totalLines, reqStart);
+  const e = Math.min(totalLines, reqEnd);
   const limit = Math.max(600, Math.min(24000, Number(maxChars) || 12000));
 
   const numbered = [];
   let used = 0;
   let actualEnd = s - 1;
+  let truncatedByChars = false;
+
   for (let i = s; i <= e; i++) {
     const formatted = `${i}: ${lines[i - 1]}`;
-    if (used + formatted.length + 1 > limit && numbered.length > 0) {
-      numbered.push(`... (truncated at L${i - 1} due to maxChars=${limit})`);
+    const sepLen = numbered.length > 0 ? 1 : 0;
+    if (used + sepLen + formatted.length > limit) {
+      if (numbered.length === 0) {
+        const suffix = `... (line truncated at maxChars=${limit})`;
+        const sliceLen = Math.max(20, limit - suffix.length);
+        numbered.push(formatted.slice(0, sliceLen) + suffix);
+        actualEnd = i;
+      } else {
+        numbered.push(`... (truncated at L${i - 1} due to maxChars=${limit})`);
+      }
+      truncatedByChars = true;
       break;
     }
     numbered.push(formatted);
-    used += formatted.length + 1;
+    used += sepLen + formatted.length;
     actualEnd = i;
   }
 
@@ -356,7 +423,8 @@ function readLineRange(text, startLine = 1, endLine = 100, maxChars = 12000) {
   const savedPct = clean.length > 0 ? Math.max(0, Math.round((1 - out.length / clean.length) * 100)) : 0;
   return {
     text: out,
-    sliced: s > 1 || actualEnd < totalLines,
+    sliced: s > 1 || actualEnd < totalLines || truncatedByChars,
+    truncated: truncatedByChars,
     startLine: s,
     endLine: actualEnd,
     totalLines,
@@ -368,9 +436,10 @@ function readLineRange(text, startLine = 1, endLine = 100, maxChars = 12000) {
 
 /**
  * 1. BM25 + LongLLMLingua-inspired query-aware excerpt selection (zero external deps)
+ *    Preserves exact 1-based original line numbers (never trims leading blank lines).
  */
 function selectRelevantExcerpt(text, query, maxChars = 4800, options = {}) {
-  const clean = String(text || '').replace(/\u0000/g, '').replace(/\r\n/g, '\n').trim();
+  const clean = String(text || '').replace(/\u0000/g, '').replace(/\r\n/g, '\n');
   const limit = Math.max(600, Math.min(20000, Number(maxChars) || 4800));
   const ext = normalizeExt(options.ext || '');
   const isCode = CODE_EXTENSIONS.has(ext);
@@ -570,14 +639,18 @@ function selectRelevantExcerpt(text, query, maxChars = 4800, options = {}) {
 /**
  * Load & parse a local file with mtime+size LRU caching.
  */
-function loadFileTextCached(filePath) {
+function loadFileTextCached(filePath, options = {}) {
   const resolved = path.resolve(String(filePath || '').trim());
+  assertPathAllowed(resolved, options.allowedRoots);
   if (!fs.existsSync(resolved)) {
     throw new Error(`File not found: ${resolved}`);
   }
   const stat = fs.statSync(resolved);
   if (!stat.isFile()) {
     throw new Error(`Not a file: ${resolved}`);
+  }
+  if (stat.size > MAX_RAW_FILE_BYTES) {
+    throw new Error(`File exceeds maximum allowed size (${Math.round(MAX_RAW_FILE_BYTES / (1024 * 1024))} MiB): ${resolved}`);
   }
 
   const cacheKey = `${resolved}|${stat.mtimeMs}|${stat.size}`;
@@ -620,7 +693,7 @@ function clearFileCache() {
 }
 
 function readFileExcerpt(filePath, query = '', maxChars = 4800, options = {}) {
-  const loaded = loadFileTextCached(filePath);
+  const loaded = loadFileTextCached(filePath, options);
   const mode = String(options.mode || 'excerpt').toLowerCase();
 
   if (mode === 'outline') {
@@ -643,7 +716,9 @@ function readFileExcerpt(filePath, query = '', maxChars = 4800, options = {}) {
  * 2. Fast local directory search / tree outline (prevents reading dozens of files into context)
  */
 function collectSearchableFiles(rootDir, opts = {}) {
-  const maxFiles = Math.max(10, Math.min(1000, Number(opts.maxFiles) || 250));
+  const maxFiles = Math.max(10, Math.min(2000, Number(opts.maxFiles) || 250));
+  const offset = Math.max(0, Number.isInteger(Number(opts.offset)) ? Number(opts.offset) : 0);
+  const targetStop = offset + maxFiles + 1; // +1 sentinel to detect whether more files exist
   const maxFileBytes = Number(opts.maxFileBytes) || 5 * 1024 * 1024;
   const extFilter = Array.isArray(opts.extensions) && opts.extensions.length > 0
     ? new Set(opts.extensions.map((e) => normalizeExt(e.startsWith('.') ? e : `.${e}`)))
@@ -652,7 +727,7 @@ function collectSearchableFiles(rootDir, opts = {}) {
   const files = [];
   const stack = [rootDir];
 
-  while (stack.length > 0 && files.length < maxFiles) {
+  while (stack.length > 0 && files.length < targetStop) {
     const dir = stack.pop();
     let entries;
     try {
@@ -663,7 +738,7 @@ function collectSearchableFiles(rootDir, opts = {}) {
     entries.sort((a, b) => a.name.localeCompare(b.name));
 
     for (const ent of entries) {
-      if (files.length >= maxFiles) break;
+      if (files.length >= targetStop) break;
       const full = path.join(dir, ent.name);
       if (ent.isDirectory()) {
         if (IGNORE_DIRS.has(ent.name) || ent.name.startsWith('.')) continue;
@@ -682,11 +757,14 @@ function collectSearchableFiles(rootDir, opts = {}) {
       }
     }
   }
-  return files;
+  const hasMore = files.length > offset + maxFiles;
+  const page = files.slice(offset, offset + maxFiles);
+  return { files: page, offset, maxFiles, truncated: hasMore, nextOffset: hasMore ? offset + page.length : null };
 }
 
 function searchFiles(dirPath, query = '', options = {}) {
   const rootDir = path.resolve(String(dirPath || '').trim());
+  assertPathAllowed(rootDir, options.allowedRoots);
   if (!fs.existsSync(rootDir) || !fs.statSync(rootDir).isDirectory()) {
     throw new Error(`Directory not found: ${rootDir}`);
   }
@@ -694,7 +772,11 @@ function searchFiles(dirPath, query = '', options = {}) {
   const mode = String(options.mode || (query && String(query).trim() ? 'search' : 'tree')).toLowerCase();
   const maxChars = Math.max(600, Math.min(20000, Number(options.maxChars) || 4500));
   const maxResults = Math.max(1, Math.min(50, Number(options.maxResults) || 15));
-  const files = collectSearchableFiles(rootDir, options);
+  const scan = collectSearchableFiles(rootDir, options);
+  const files = scan.files;
+  const partialNotice = scan.truncated
+    ? `\n\n[PARTIAL SCAN: scanned files ${scan.offset + 1}..${scan.offset + files.length}; more files remain — pass offset=${scan.nextOffset}, increase maxFiles, or filter by extensions]`
+    : '';
 
   if (mode === 'tree') {
     const lines = files.map((f) => {
@@ -702,12 +784,17 @@ function searchFiles(dirPath, query = '', options = {}) {
       return `${f.rel} (${kb})`;
     });
     let out = lines.join('\n');
-    if (out.length > maxChars) out = out.slice(0, maxChars) + '\n... (file list truncated)';
+    const budget = Math.max(200, maxChars - partialNotice.length);
+    if (out.length > budget) out = out.slice(0, budget) + '\n... (file list truncated)';
+    out += partialNotice;
     return {
       root: rootDir,
       mode: 'tree',
       scannedFiles: files.length,
       matchedFiles: files.length,
+      offset: scan.offset,
+      truncated: scan.truncated,
+      nextOffset: scan.nextOffset,
       text: out,
     };
   }
@@ -722,7 +809,7 @@ function searchFiles(dirPath, query = '', options = {}) {
   for (const f of files) {
     let loaded;
     try {
-      loaded = loadFileTextCached(f.full);
+      loaded = loadFileTextCached(f.full, options);
     } catch {
       continue;
     }
@@ -755,7 +842,6 @@ function searchFiles(dirPath, query = '', options = {}) {
       score += (distinctHits / qTerms.exact.length) * 3.5;
     }
 
-    // Collect top matching lines (up to 3 snippets per file)
     const lineHits = [];
     for (let i = 0; i < lines.length; i++) {
       const lineLow = lines[i].toLowerCase();
@@ -779,22 +865,27 @@ function searchFiles(dirPath, query = '', options = {}) {
 
   const blocks = [];
   let used = 0;
+  const budget = Math.max(200, maxChars - partialNotice.length);
   for (const m of topFiles) {
     const header = `${m.rel} (${m.totalLines} lines)`;
     const snippets = m.topLines.map((l) => `  L${l.lineNo}: ${l.text}`).join('\n');
     const block = snippets ? `${header}\n${snippets}` : header;
-    if (used + block.length + 2 > maxChars && blocks.length > 0) break;
+    if (used + block.length + 2 > budget && blocks.length > 0) break;
     blocks.push(block);
     used += block.length + 2;
   }
 
+  const baseText = blocks.length > 0 ? blocks.join('\n\n') : '(No matching files found in scanned range)';
   return {
     root: rootDir,
     mode: 'search',
     scannedFiles: files.length,
     matchedFiles: fileMatches.length,
     returnedFiles: blocks.length,
-    text: blocks.length > 0 ? blocks.join('\n\n') : '(No matching files found)',
+    offset: scan.offset,
+    truncated: scan.truncated,
+    nextOffset: scan.nextOffset,
+    text: baseText + partialNotice,
   };
 }
 
@@ -809,11 +900,67 @@ const ERROR_LINE_RE = /(error|exception|fail|failed|failing|fatal|panic|tracebac
 const SUMMARY_LINE_RE = /(^\s*(?:tests?|suites?|pass(?:ed)?|fail(?:ed)?|skipped|cancelled|duration|total|ok|not ok)\b|[✔✓✗✖✘]|passed.*failed|failed.*passed|\d+\s+passing|\d+\s+failing)/i;
 const INTERNAL_FRAME_RE = /^\s*at\s+.*(?:node_modules|node:internal)/i;
 
+/**
+ * Detect numeric literals outside JSON strings that would lose precision in IEEE-754 float64
+ * (e.g., 64-bit integer IDs like 9007199254740993 or high-precision decimals).
+ */
+function hasUnsafeJsonNumber(rawJson) {
+  let inString = false;
+  let escaped = false;
+  let i = 0;
+  const n = rawJson.length;
+  while (i < n) {
+    const ch = rawJson[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      i += 1;
+      continue;
+    }
+    if ((ch >= '0' && ch <= '9') || (ch === '-' && i + 1 < n && rawJson[i + 1] >= '0' && rawJson[i + 1] <= '9')) {
+      let j = i + (ch === '-' ? 1 : 0);
+      while (j < n && /[0-9.eE+-]/.test(rawJson[j])) j += 1;
+      const numStr = rawJson.slice(i, j);
+      const isInt = /^-?\d+$/.test(numStr);
+      if (isInt) {
+        const digits = numStr.startsWith('-') ? numStr.slice(1) : numStr;
+        if (digits.length >= 16) {
+          try {
+            const bi = BigInt(numStr);
+            if (bi > BigInt(Number.MAX_SAFE_INTEGER) || bi < BigInt(Number.MIN_SAFE_INTEGER)) {
+              return true;
+            }
+          } catch {
+            return true;
+          }
+        }
+      } else {
+        // Check if decimal/exponent round-trips differently
+        const parsed = Number(numStr);
+        if (!Number.isFinite(parsed) || String(parsed) !== numStr) {
+          // Allow harmless trailing zeros only if exact representation matches
+          if (numStr.replace(/[^0-9]/g, '').length >= 16) return true;
+        }
+      }
+      i = j;
+      continue;
+    }
+    i += 1;
+  }
+  return false;
+}
+
 function tryCompactJson(rawText) {
   const trimmed = rawText.trim();
   if (!trimmed.startsWith('[') && !trimmed.startsWith('{')) return null;
-  if (trimmed.length < 300) return null;
 
+  // Check if valid JSON at all (so we never mangle valid JSON via log-line dropping)
   let parsed;
   try {
     parsed = JSON.parse(trimmed);
@@ -821,12 +968,23 @@ function tryCompactJson(rawText) {
     return null;
   }
 
+  const unchangedFallback = {
+    text: trimmed,
+    originalLines: trimmed.split('\n').length,
+    outputLines: trimmed.split('\n').length,
+    savedPct: 0,
+    mode: 'json-unmodified',
+  };
+
+  if (trimmed.length < 300 || hasUnsafeJsonNumber(trimmed)) {
+    return unchangedFallback;
+  }
+
   let rows = null;
   let wrapperKey = null;
   if (Array.isArray(parsed)) {
     rows = parsed;
   } else if (parsed && typeof parsed === 'object') {
-    // Handle common { items: [...] } / { data: [...] } / { results: [...] } wrappers
     const keys = Object.keys(parsed);
     const arrKey = keys.find((k) => Array.isArray(parsed[k]) && parsed[k].length >= 3);
     if (arrKey && keys.length <= 5) {
@@ -835,22 +993,19 @@ function tryCompactJson(rawText) {
     }
   }
 
-  if (!rows || rows.length < 3) return null;
-  if (!rows.every((r) => r && typeof r === 'object' && !Array.isArray(r))) return null;
+  if (!rows || rows.length < 3) return unchangedFallback;
+  if (!rows.every((r) => r && typeof r === 'object' && !Array.isArray(r))) return unchangedFallback;
 
-  const keySet = [];
-  const seen = new Set();
-  for (const r of rows) {
-    for (const k of Object.keys(r)) {
-      if (!seen.has(k)) {
-        seen.add(k);
-        keySet.push(k);
-      }
-    }
-  }
-  if (keySet.length === 0) return null;
+  // Strictly require identical key sets across all rows so missing fields vs explicit null NEVER collide
+  const keySet = Object.keys(rows[0]);
+  if (keySet.length === 0) return unchangedFallback;
+  const isUniformSchema = rows.every((r) => {
+    const rk = Object.keys(r);
+    return rk.length === keySet.length && keySet.every((k) => Object.prototype.hasOwnProperty.call(r, k));
+  });
+  if (!isUniformSchema) return unchangedFallback;
 
-  const matrix = rows.map((r) => keySet.map((k) => (k in r ? r[k] : null)));
+  const matrix = rows.map((r) => keySet.map((k) => r[k]));
   const compactObj = wrapperKey
     ? {
         ...Object.fromEntries(Object.entries(parsed).filter(([k]) => k !== wrapperKey)),
@@ -859,7 +1014,7 @@ function tryCompactJson(rawText) {
     : { _schema: keySet, _rows: matrix };
 
   const out = JSON.stringify(compactObj);
-  if (out.length >= trimmed.length) return null;
+  if (out.length >= trimmed.length) return unchangedFallback;
 
   const savedPct = Math.max(0, Math.round((1 - out.length / trimmed.length) * 100));
   return {
@@ -874,28 +1029,79 @@ function tryCompactJson(rawText) {
 const LOCKFILE_OR_GENERATED_RE = /(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|poetry\.lock|Pipfile\.lock|composer\.lock|Gemfile\.lock|go\.sum|flake\.lock|[^/]+\.min\.(?:js|css)|[^/]+\.(?:map|snap))$/i;
 
 /**
+ * Unescape Git C-quoted non-ASCII/Korean filenames (e.g. "b/\355\225\234\352\270\200.js" -> "b/한글.js").
+ */
+function unescapeGitPath(rawPath) {
+  let s = String(rawPath || '').trim();
+  if (s.startsWith('"') && s.endsWith('"')) {
+    s = s.slice(1, -1);
+    const bytes = [];
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] === '\\' && i + 1 < s.length) {
+        const oct = s.slice(i + 1, i + 4).match(/^[0-7]{3}/);
+        if (oct) {
+          bytes.push(parseInt(oct[0], 8));
+          i += 3;
+          continue;
+        }
+        const esc = s[i + 1];
+        const map = { n: 10, r: 13, t: 9, '\\': 92, '"': 34 };
+        if (esc in map) {
+          bytes.push(map[esc]);
+          i += 1;
+          continue;
+        }
+      }
+      const chunk = Buffer.from(s[i], 'utf8');
+      for (const b of chunk) bytes.push(b);
+    }
+    s = Buffer.from(bytes).toString('utf8');
+  }
+  return s.replace(/^[ab]\//, '');
+}
+
+/**
  * Lossless-for-code git diff compressor:
+ * - Handles both unquoted AND Git C-quoted Korean/spaced paths
  * - Summarizes noisy lockfiles / minified bundles / binary diffs into 1-line stats
  * - Keeps 100% of real code changes (+ / - / @@ hunks / file headers)
  * - Trims excessive unchanged context lines when over maxLines
+ * - Never falls back to line-dropping log compression on diff-like inputs
  */
 function tryCompressGitDiff(rawText, maxLines = 80) {
   const normalized = String(rawText || '').replace(ANSI_RE, '').replace(/\r\n/g, '\n');
-  if (!/^diff --git\s+a\//m.test(normalized)) return null;
+  const hasGitHeader = /^diff --git\s+(?:"a\/|a\/)/m.test(normalized);
+  const hasUnifiedHeader = /^---\s+\S+\n\+\+\+\s+\S+\n@@\s+-\d+/m.test(normalized);
+  const looksLikeDiff = hasGitHeader || hasUnifiedHeader || (/^diff --git\b/m.test(normalized) && /^@@\s+-\d+/m.test(normalized));
+
+  if (!looksLikeDiff) return null;
 
   const origLines = normalized.split('\n');
   const limit = Math.max(20, Math.min(300, Number(maxLines) || 80));
 
-  // Split into per-file sections
-  const sections = normalized.split(/(?=^diff --git\s+a\/)/m).filter((s) => s.trim().length > 0);
+  const sections = hasGitHeader
+    ? normalized.split(/(?=^diff --git\s+(?:"a\/|a\/))/m).filter((s) => s.trim().length > 0)
+    : [normalized];
+
+  if (sections.length === 0) {
+    return {
+      text: normalized,
+      originalLines: origLines.length,
+      outputLines: origLines.length,
+      lockfilesCollapsed: 0,
+      savedPct: 0,
+      mode: 'git-diff',
+    };
+  }
+
   const outSections = [];
   let lockfilesCollapsed = 0;
 
   for (const sec of sections) {
     const lines = sec.split('\n');
     const header = lines[0] || '';
-    const fileMatch = header.match(/^diff --git\s+a\/(.+?)\s+b\/(.+)$/);
-    const filePath = fileMatch ? fileMatch[2] : '';
+    const fileMatch = header.match(/^diff --git\s+("[^"]+"|\S+)\s+("[^"]+"|\S+)$/);
+    const filePath = fileMatch ? unescapeGitPath(fileMatch[2]) : '';
 
     let added = 0;
     let removed = 0;
@@ -916,7 +1122,6 @@ function tryCompressGitDiff(rawText, maxLines = 80) {
       continue;
     }
 
-    // Keep essential headers + hunks, drop noisy index/mode lines if long
     const kept = [];
     for (const l of lines) {
       if (l.startsWith('index ') && origLines.length > limit) continue;
@@ -928,7 +1133,6 @@ function tryCompressGitDiff(rawText, maxLines = 80) {
   let combined = outSections.join('\n');
   let combinedLines = combined.split('\n');
 
-  // If still over maxLines, trim long runs of unchanged context lines (leading space) while preserving all +/-/@@/headers
   if (combinedLines.length > limit) {
     const trimmed = [];
     let ctxBuf = [];
@@ -1299,6 +1503,7 @@ function recordTrimStat(event = {}, customPath) {
       savedTokens: exactSavedTokens || savedTokens,
       savedPct: Math.max(0, Math.min(100, Number(event.savedPct) || 0)),
       cached: Boolean(event.cached),
+      estimated: Boolean(event.estimated),
     };
     fs.appendFileSync(statsPath, JSON.stringify(record) + '\n', 'utf8');
 
@@ -1339,6 +1544,8 @@ function getTrimStats(options = {}) {
   let totalOriginalChars = 0;
   let totalOutputChars = 0;
   let totalSavedChars = 0;
+  let measuredSavedChars = 0;
+  let estimatedSavedChars = 0;
   let totalSavedTokens = 0;
   let cacheHits = 0;
   const byTool = {};
@@ -1351,11 +1558,13 @@ function getTrimStats(options = {}) {
     totalOriginalChars += orig;
     totalOutputChars += out;
     totalSavedChars += saved;
+    if (e.estimated) estimatedSavedChars += saved;
+    else measuredSavedChars += saved;
     totalSavedTokens += tok;
     if (e.cached) cacheHits += 1;
 
     const tool = e.tool || 'unknown';
-    if (!byTool[tool]) byTool[tool] = { calls: 0, savedTokens: 0, savedChars: 0, originalChars: 0 };
+    if (!byTool[tool]) byTool[tool] = { calls: 0, savedTokens: 0, savedChars: 0, originalChars: 0, estimated: Boolean(e.estimated) };
     byTool[tool].calls += 1;
     byTool[tool].savedTokens += tok;
     byTool[tool].savedChars += saved;
@@ -1371,14 +1580,14 @@ function getTrimStats(options = {}) {
   const remainingCacheMs = elapsedMs !== null ? Math.max(0, PROMPT_CACHE_WINDOW_MS - elapsedMs) : null;
   const cacheLikelyWarm = remainingCacheMs !== null && remainingCacheMs > 0;
 
-  let cacheAdvice = 'No calls recorded yet. Use trim tools normally to track savings.';
+  let cacheAdvice = 'No local TRIM events recorded yet. All dashboard metrics are local estimates.';
   if (lastEvent) {
     if (cacheLikelyWarm) {
       const mins = Math.floor(remainingCacheMs / 60000);
       const secs = Math.floor((remainingCacheMs % 60000) / 1000);
-      cacheAdvice = `Prompt cache likely WARM (~${mins}m ${secs}s left in 5-min window). Continuing right now reuses cached prefix cheaply.`;
+      cacheAdvice = `[Local 5-min timer estimate — not provider API telemetry] ~${mins}m ${secs}s left since last TRIM tool call.`;
     } else {
-      cacheAdvice = 'Over 5 min since last call (prompt cache likely expired). If this chat is long, save a trim_checkpoint and resume in a fresh chat.';
+      cacheAdvice = '[Local 5-min timer estimate — not provider API telemetry] >5 min since last TRIM tool call. If this chat is long, consider saving a trim_checkpoint for a fresh chat.';
     }
   }
 
@@ -1389,11 +1598,16 @@ function getTrimStats(options = {}) {
     totalOriginalChars,
     totalOutputChars,
     totalSavedChars,
+    measuredSavedChars,
+    estimatedSavedChars,
     totalSavedTokens,
     avgSavedPct,
     cacheHits,
+    estimationNote: 'Token counts are local estimates (chars*0.35). Search (1,800 chars/file) and checkpoints (12,000 chars baseline) are heuristic estimates; excerpt/log savings are measured character diffs.',
     byTool,
     promptCache: {
+      estimated: true,
+      source: 'local-trim-events',
       windowMs: PROMPT_CACHE_WINDOW_MS,
       lastCallAtMs: lastEvent ? lastEvent.ts : null,
       elapsedMs,

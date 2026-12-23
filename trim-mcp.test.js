@@ -22,7 +22,7 @@ const {
   clearFileCache,
 } = require('./trim-core');
 const { getProfile, detectProfileFromClientInfo } = require('./profiles');
-const { runInstaller } = require('./install');
+const { runInstaller, getPlatformPaths } = require('./install');
 
 /**
  * Helper: Build a minimal valid ZIP archive (stored method 0) in pure Node.js
@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.3.1');
+    assert.equal(initRes.result.serverInfo.version, '2.4.0');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -663,37 +663,51 @@ test('platform profiles auto-detect clientInfo and optimize schema & XML/Markdow
   }
 });
 
-test('install.js safely installs, auto-detects, preserves existing configs, and uninstalls', () => {
+test('install.js safely installs, preserves indented TOML & .orig.bak, works cross-platform, and uninstalls', () => {
   const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-install-home-'));
   const fakeAppData = path.join(fakeHome, 'AppData', 'Roaming');
   try {
-    // Seed existing Claude Desktop config with another MCP server
-    const claudeDir = path.join(fakeAppData, 'Claude');
-    fs.mkdirSync(claudeDir, { recursive: true });
-    const claudeCfg = path.join(claudeDir, 'claude_desktop_config.json');
-    fs.writeFileSync(claudeCfg, JSON.stringify({ mcpServers: { existing: { command: 'echo', args: ['hi'] } } }), 'utf8');
+    const platPaths = getPlatformPaths({ homeDir: fakeHome, appDataDir: fakeAppData });
+    const claudeCfg = platPaths['claude-desktop'].configPath;
+    fs.mkdirSync(path.dirname(claudeCfg), { recursive: true });
+    const origClaudeJson = JSON.stringify({ mcpServers: { existing: { command: 'echo', args: ['hi'] } } });
+    fs.writeFileSync(claudeCfg, origClaudeJson, 'utf8');
 
-    // Seed existing Codex config.toml
+    // Seed Codex config.toml WITH [mcp_servers.trim] followed by an INDENTED server section (P1 regression!)
     const codexDir = path.join(fakeHome, '.codex');
     fs.mkdirSync(codexDir, { recursive: true });
     const codexCfg = path.join(codexDir, 'config.toml');
-    fs.writeFileSync(codexCfg, 'model = "gpt-5"\n', 'utf8');
+    const origCodexToml = [
+      'model = "gpt-5"',
+      '',
+      '[mcp_servers.trim]',
+      'command = "node"',
+      'args = ["old-trim.js"]',
+      '',
+      '  [mcp_servers.other_server]',
+      '  command = "uvx"',
+      '  args = ["other-mcp"]',
+      '',
+    ].join('\n');
+    fs.writeFileSync(codexCfg, origCodexToml, 'utf8');
 
-    // 1. Install Claude Desktop + verify existing server preserved + backup created
+    // 1. Install Claude Desktop (cross-platform path) + verify existing server preserved & .orig.bak created
     const resClaude = runInstaller(['--target', 'claude-desktop', '--home', fakeHome, '--appdata', fakeAppData], {});
     assert.equal(resClaude.ok, true);
     const parsedClaude = JSON.parse(fs.readFileSync(claudeCfg, 'utf8'));
     assert.ok(parsedClaude.mcpServers.existing, 'existing MCP server must be preserved');
     assert.deepEqual(parsedClaude.mcpServers.trim.args.slice(-2), ['--profile', 'claude']);
-    assert.ok(fs.existsSync(`${claudeCfg}.bak`), 'backup file should be created');
+    assert.ok(fs.existsSync(`${claudeCfg}.orig.bak`), 'original backup file must be created');
 
-    // 2. Install Codex TOML + verify auto-rule injected into AGENTS.md
+    // 2. Install Codex TOML -> indented [mcp_servers.other_server] MUST survive intact!
     const resCodex = runInstaller(['--target', 'codex', '--home', fakeHome, '--appdata', fakeAppData], {});
     assert.equal(resCodex.ok, true);
     const tomlAfter = fs.readFileSync(codexCfg, 'utf8');
     assert.ok(tomlAfter.includes('model = "gpt-5"'), 'existing TOML settings must be preserved');
     assert.ok(tomlAfter.includes('[mcp_servers.trim]'));
     assert.ok(tomlAfter.includes('"--profile", "chatgpt"'));
+    assert.ok(tomlAfter.includes('[mcp_servers.other_server]'), 'indented sibling MCP server must NOT be deleted');
+    assert.ok(tomlAfter.includes('other-mcp'), 'indented sibling MCP server args must NOT be deleted');
     const agentsMd = fs.readFileSync(path.join(codexDir, 'AGENTS.md'), 'utf8');
     assert.ok(agentsMd.includes('<!-- trim-mcp:start -->'), 'codex AGENTS.md should receive auto-use rule block');
 
@@ -707,21 +721,200 @@ test('install.js safely installs, auto-detects, preserves existing configs, and 
     assert.equal(resAuto.results[0].target, 'claude-code');
     assert.equal(resAuto.results[0].profile, 'claude');
 
-    // 4. Uninstall Codex cleanly removes only the marked auto-rule block and keeps user notes
+    // 4. Uninstall Codex -> indented sibling server survives AND .orig.bak still equals original pre-trim TOML!
     fs.writeFileSync(path.join(codexDir, 'AGENTS.md'), '# My Custom Rule\n\n' + agentsMd, 'utf8');
     runInstaller(['--target', 'codex', '--uninstall', '--home', fakeHome, '--appdata', fakeAppData], {});
+    const tomlAfterUn = fs.readFileSync(codexCfg, 'utf8');
+    assert.ok(!tomlAfterUn.includes('[mcp_servers.trim]'), 'trim section must be removed');
+    assert.ok(tomlAfterUn.includes('[mcp_servers.other_server]'), 'indented sibling server must survive uninstall');
+    assert.equal(fs.readFileSync(`${codexCfg}.orig.bak`, 'utf8'), origCodexToml, '.orig.bak must never be overwritten');
     const cleanedAgents = fs.readFileSync(path.join(codexDir, 'AGENTS.md'), 'utf8');
     assert.ok(cleanedAgents.includes('# My Custom Rule'), 'user custom rules must survive uninstall');
     assert.ok(!cleanedAgents.includes('<!-- trim-mcp:start -->'), 'trim rule block must be cleanly stripped');
 
-    // 5. Uninstall Claude Desktop cleanly
+    // 5. Uninstall Claude Desktop cleanly -> .orig.bak preserved
     const resUn = runInstaller(['--target', 'claude-desktop', '--uninstall', '--home', fakeHome, '--appdata', fakeAppData], {});
     assert.equal(resUn.ok, true);
     const afterUn = JSON.parse(fs.readFileSync(claudeCfg, 'utf8'));
     assert.equal(afterUn.mcpServers.trim, undefined);
     assert.ok(afterUn.mcpServers.existing, 'existing server must still remain after uninstall');
+    assert.equal(fs.readFileSync(`${claudeCfg}.orig.bak`, 'utf8'), origClaudeJson);
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test('P1 regressions: quoted Korean git diff, JSON missing-vs-null & bigints, multi-font PDF CMap & short PDF', () => {
+  // 1. Git C-quoted Korean filename diff (78+ lines) must preserve ALL +/- lines
+  const ctxLines = Array.from({ length: 40 }, (_, i) => ` const line${i} = ${i};`).join('\n');
+  const quotedKoDiff = [
+    'diff --git "a/\\355\\225\\234\\352\\270\\200.js" "b/\\355\\225\\234\\352\\270\\200.js"',
+    'index 1234567..89abcde 100644',
+    '--- "a/\\355\\225\\234\\352\\270\\200.js"',
+    '+++ "b/\\355\\225\\234\\352\\270\\200.js"',
+    '@@ -1,42 +1,42 @@',
+    ctxLines,
+    '-const oldKorean = "이전값";',
+    '+const newKorean = "변경값";',
+    ctxLines,
+  ].join('\n');
+  const koDiffRes = compressLogText(quotedKoDiff, 25);
+  assert.equal(koDiffRes.mode, 'git-diff');
+  assert.ok(koDiffRes.text.includes('-const oldKorean = "이전값";'), 'deleted line must be preserved');
+  assert.ok(koDiffRes.text.includes('+const newKorean = "변경값";'), 'added line must be preserved');
+
+  // 2. JSON with missing vs explicit null AND unsafe 64-bit integer must NOT be altered
+  const rawMixedJson = JSON.stringify([
+    { id: 1, opt: null, label: 'alpha-record-padding-text' },
+    { id: 2, label: 'beta-record-padding-text-missing-opt' },
+    { id: 3, opt: 'yes', label: 'gamma-record-padding-text' },
+    { id: 4, opt: null, label: 'delta-record-padding-text' },
+    { id: 5, opt: 'no', label: 'epsilon-record-padding-text' },
+  ], null, 2);
+  const mixedRes = compressLogText(rawMixedJson);
+  assert.equal(mixedRes.mode, 'json-unmodified', 'non-uniform missing vs null must stay unmodified');
+  assert.equal(mixedRes.text, rawMixedJson);
+
+  const rawBigIntJson = '[\n' +
+    '  {"big_id": 9007199254740993, "name": "item-one-padding-data-here"},\n' +
+    '  {"big_id": 9007199254740995, "name": "item-two-padding-data-here"},\n' +
+    '  {"big_id": 9007199254740997, "name": "item-three-padding-data-here"},\n' +
+    '  {"big_id": 9007199254740999, "name": "item-four-padding-data-here"},\n' +
+    '  {"big_id": 9007199254741001, "name": "item-five-padding-data-here"}\n' +
+    ']';
+  const bigRes = compressLogText(rawBigIntJson);
+  assert.equal(bigRes.mode, 'json-unmodified', 'unsafe 64-bit integer JSON must stay unmodified');
+  assert.ok(bigRes.text.includes('9007199254740993'), 'exact 64-bit integer literal must not be rounded');
+
+  // 3. Multi-font Korean PDF: /F1 maps <0001> -> 가, /F2 maps <0001> -> 나 (same glyph code!)
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-p1-pdf-'));
+  try {
+    const cmap1 = zlib.deflateSync(Buffer.from('begincmap\n1 beginbfchar\n<0001> <AC00>\nendbfchar\nendcmap', 'latin1'));
+    const cmap2 = zlib.deflateSync(Buffer.from('begincmap\n1 beginbfchar\n<0001> <B098>\nendbfchar\nendcmap', 'latin1'));
+    const pageStream = zlib.deflateSync(
+      Buffer.from('BT /F1 12 Tf <0001000100010001> Tj 0 -16 Td /F2 12 Tf <0001000100010001> Tj ET', 'latin1')
+    );
+    const multiFontPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Page /Resources << /Font << /F1 2 0 R /F2 3 0 R >> >> /Contents 6 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Font /ToUnicode 4 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Font /ToUnicode 5 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Length ${cmap1.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      cmap1,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`5 0 obj\n<< /Length ${cmap2.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      cmap2,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`6 0 obj\n<< /Length ${pageStream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      pageStream,
+      Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const mfPath = path.join(tmpDir, 'multifont.pdf');
+    fs.writeFileSync(mfPath, multiFontPdf);
+    const mfRes = readFileExcerpt(mfPath, '가가가가', 1200);
+    assert.ok(mfRes.text.includes('가가가가'), `expected 가가가가 in "${mfRes.text}"`);
+    assert.ok(mfRes.text.includes('나나나나'), `expected 나나나나 in "${mfRes.text}"`);
+
+    // 4. Short 2-char "OK" PDF must NOT be dropped
+    const okPath = path.join(tmpDir, 'ok.pdf');
+    fs.writeFileSync(okPath, buildMiniPdf('OK'));
+    const okRes = readFileExcerpt(okPath, '', 1200);
+    assert.equal(okRes.text, 'OK');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('P2 regressions: exact line numbers with leading blanks, range validation/cap, 251-file pagination, root guard, protocol negotiation, and storePath block', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-p2-test-'));
+  try {
+    // 1. Leading blank lines must NOT shift excerpt line numbers
+    const lines = ['', '', ...Array.from({ length: 20 }, (_, i) => `const pad${i} = "${'x'.repeat(50)}";`), 'function exactLine23Target() {', '  return "needle_at_23";', '}', ...Array.from({ length: 20 }, (_, i) => `const tail${i} = "${'y'.repeat(50)}";`)];
+    const leadFile = path.join(tmpDir, 'leading.js');
+    fs.writeFileSync(leadFile, lines.join('\n'), 'utf8');
+    const ex = readFileExcerpt(leadFile, 'exactLine23Target needle_at_23', 1000);
+    const m = ex.text.match(/\[L(\d+)-L(\d+)[^\]]*exactLine23Target\]/);
+    assert.ok(m, `expected line range header for exactLine23Target in:\n${ex.text}`);
+    assert.equal(Number(m[1]), 23, 'line number must match exact 1-based original line 23');
+
+    // 2. range fractional validation + single ultra-long line maxChars enforcement
+    assert.throws(() => readFileExcerpt(leadFile, '', 1000, { mode: 'range', startLine: 1.5, endLine: 5 }), /positive integer/);
+    const longLineFile = path.join(tmpDir, 'longline.txt');
+    fs.writeFileSync(longLineFile, 'A'.repeat(30045), 'utf8');
+    const rng = readFileExcerpt(longLineFile, '', 600, { mode: 'range', startLine: 1, endLine: 1 });
+    assert.ok(rng.outputChars <= 600, `single long line must respect maxChars=600 (got ${rng.outputChars})`);
+
+    // 3. 251-file directory reports PARTIAL SCAN and finds file #251 with offset=250
+    const bigDir = path.join(tmpDir, 'many');
+    fs.mkdirSync(bigDir);
+    for (let i = 1; i <= 250; i++) {
+      fs.writeFileSync(path.join(bigDir, `f_${String(i).padStart(3, '0')}.txt`), 'ordinary content\n', 'utf8');
+    }
+    fs.writeFileSync(path.join(bigDir, 'f_251.txt'), 'UNIQUE_251_MARKER_FOUND\n', 'utf8');
+    const page1 = searchFiles(bigDir, 'UNIQUE_251_MARKER_FOUND');
+    assert.equal(page1.truncated, true);
+    assert.equal(page1.nextOffset, 250);
+    assert.ok(page1.text.includes('PARTIAL SCAN'), 'must clearly warn about partial scan');
+    const page2 = searchFiles(bigDir, 'UNIQUE_251_MARKER_FOUND', { offset: 250 });
+    assert.equal(page2.truncated, false);
+    assert.ok(page2.text.includes('f_251.txt'), 'offset=250 should locate file #251');
+
+    // 4. Allowed-roots boundary blocks access outside root
+    const allowedDir = path.join(tmpDir, 'allowed');
+    fs.mkdirSync(allowedDir);
+    assert.throws(() => readFileExcerpt(leadFile, '', 1000, { allowedRoots: [allowedDir] }), /Access denied/);
+
+    // 5. MCP protocol negotiation + storePath injection block
+    const serverPath = path.join(__dirname, 'mcp-server.js');
+    const safeCp = path.join(tmpDir, 'safe-cp.json');
+    const injectedCp = path.join(tmpDir, 'injected-cp.json');
+    const child = spawn(process.execPath, [serverPath, '--root', allowedDir], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: safeCp },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (c) => {
+      buf += c.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const l = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (l) responses.push(JSON.parse(l));
+      }
+    });
+    const send = (obj) => child.stdin.write(`${JSON.stringify(obj)}\n`);
+    const wait = (id) =>
+      new Promise((resolve, reject) => {
+        const t0 = Date.now();
+        const iv = setInterval(() => {
+          const hit = responses.find((r) => r.id === id);
+          if (hit) { clearInterval(iv); resolve(hit); }
+          else if (Date.now() - t0 > 5000) { clearInterval(iv); reject(new Error(`Timeout id=${id}`)); }
+        }, 20);
+      });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2099-01-01', capabilities: {} } });
+      const init = await wait(1);
+      assert.equal(init.result.protocolVersion, '2025-03-26', 'unsupported protocol version must negotiate to supported version');
+
+      send({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'trim_checkpoint', arguments: { action: 'save', id: 'sec', goal: 'test', storePath: injectedCp } },
+      });
+      await wait(2);
+      assert.equal(fs.existsSync(injectedCp), false, 'injected storePath argument must be ignored');
+      assert.equal(fs.existsSync(safeCp), true, 'checkpoint must write only to server-controlled path');
+
+      send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: leadFile } } });
+      const blocked = await wait(3);
+      assert.equal(blocked.result.isError, true, '--root must reject out-of-root reads');
+    } finally {
+      child.kill();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
@@ -736,12 +929,14 @@ test('local stats telemetry tracks savings and 5-minute prompt cache warm/cold t
     const warm = getTrimStats({ statsPath, checkpointPath: cpPath, now: rec.ts + 60_000 });
     assert.equal(warm.totalCalls, 1);
     assert.equal(warm.avgSavedPct, 80);
+    assert.equal(warm.measuredSavedChars, 8000);
     assert.equal(warm.cacheHits, 1);
+    assert.equal(warm.promptCache.estimated, true);
     assert.equal(warm.promptCache.likelyWarm, true);
 
     const cold = getTrimStats({ statsPath, checkpointPath: cpPath, now: rec.ts + 6 * 60_000 });
     assert.equal(cold.promptCache.likelyWarm, false);
-    assert.ok(cold.promptCache.advice.includes('Over 5 min'));
+    assert.ok(cold.promptCache.advice.includes('>5 min'));
 
     clearTrimStats(statsPath);
     const empty = getTrimStats({ statsPath, checkpointPath: cpPath });

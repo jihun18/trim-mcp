@@ -1,6 +1,6 @@
 <div align="center">
   <img src="assets/logo.svg" width="64" height="64" alt="TRIM Token Saver Logo" />
-  <h1>trim-mcp (v2.3)</h1>
+  <h1>trim-mcp (v2.4)</h1>
   <p><strong>Zero-dependency, zero-friction automatic token saver &amp; interactive MCP App dashboard</strong></p>
   <p>Works out of the box on <strong>Claude Desktop (Free/Pro)</strong>, <strong>Claude Code</strong>, <strong>Antigravity</strong>, <strong>Gemini CLI</strong>, <strong>OpenAI Codex / ChatGPT</strong>, and <strong>Cursor</strong></p>
 </div>
@@ -10,7 +10,8 @@
 ## Why `trim-mcp`?
 
 - **Install once, saves tokens automatically** — injects MCP `initialize.instructions` (works automatically even on Claude Desktop!) plus marked global rules (`CLAUDE.md` / `GEMINI.md` / `AGENTS.md`) so the AI uses `trim_*` tools on its own without you ever reminding it.
-- **Interactive MCP App Dashboard (`ui://trim/dashboard.html`)** — see cumulative saved tokens, average reduction %, 5-minute prompt cache status (WARM/COLD), saved checkpoints, and recent trimmed operations right inside Antigravity (side pane / sidebar) or any SEP-1865 MCP Apps host — refreshing the UI costs **0 model tokens**.
+- **Interactive MCP App Dashboard (`ui://trim/dashboard.html`)** — displays local measured vs. estimated savings, local 5-minute activity timer, saved checkpoints, and recent trimmed operations inside SEP-1865 MCP Apps hosts — refreshing the UI costs **0 model tokens**.
+- **Hardened Data Fidelity & Security Boundaries** — structure-aware TOML updater (preserves indented sections and `.orig.bak`), per-font PDF `ToUnicode CMap` binding, C-quoted Korean `git diff` handling, strict uniform-schema/safe-integer JSON compaction, optional `--root` / `TRIM_ALLOWED_ROOTS` directory sandboxing, and decompression byte limits.
 - **Adaptive Platform Profiles (`--profile auto|claude|antigravity|gemini|chatgpt`)** — auto-detects the host AI both during installation (`install.js`) and during MCP `initialize.clientInfo`.
 - **Quality-preserving by design** — never runs lossy secondary LLM summaries; combines BM25 + Korean/code-aware excerpting, `outline` maps (~95% smaller), lossless `range` reads, lossless JSON array compaction, and ~100-token cross-chat checkpoints.
 - **Native Korean & Binary Document Parser** — zero npm dependencies; parses **PDF (including Korean `ToUnicode CMap` CIDFonts), DOCX, HWPX, HWP, and EUC-KR/CP949** text files with `mtime` caching and atomic file writes.
@@ -57,7 +58,7 @@ bash "$HOME/.trim-mcp-src/install.sh" --target auto
 
 **Model-visible Tools (6):**
 1. **`trim_read_excerpt`** — `path`, `query?`, `mode?` (`excerpt` | `outline` | `range`), `startLine?`, `endLine?`, `maxChars?`
-2. **`trim_search_files`** — `dir`, `query?`, `mode?` (`search` | `tree`), `extensions?`, `maxResults?`, `maxChars?`
+2. **`trim_search_files`** — `dir`, `query?`, `mode?` (`search` | `tree`), `extensions?`, `maxResults?`, `maxFiles?`, `offset?`, `maxChars?` (reports partial scan & next `offset` when directory exceeds `maxFiles`)
 3. **`trim_compress_log`** — `text`, `maxLines?` (strips ANSI, folds `node_modules` frames, keeps test summaries, collapses noisy lockfiles/context in `git diff` while keeping all code hunks, and losslessly compacts JSON arrays)
 4. **`trim_budget_check`** — `prompt`, `concise?` (includes 5-min prompt cache advice)
 5. **`trim_checkpoint`** — `action` (`save` | `load` | `list` | `delete`), `id?`, `goal?`, `decisions?`, `files?`, `next?`, `notes?`
