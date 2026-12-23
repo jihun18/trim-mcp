@@ -3845,6 +3845,121 @@ function getTrimStats(options = {}) {
   };
 }
 
+const INSTRUCTION_FILENAMES = new Set([
+  'claude.md',
+  'claude.local.md',
+  'agents.md',
+  'agents.override.md',
+  'gemini.md',
+  '.cursorrules',
+]);
+
+function isInstructionFileRel(relPosix) {
+  const lower = relPosix.toLowerCase();
+  const base = path.posix.basename(lower);
+  if (INSTRUCTION_FILENAMES.has(base)) return true;
+  if (lower === '.github/copilot-instructions.md') return true;
+  if (/^\.github\/instructions\/[^/]+\.instructions\.md$/.test(lower)) return true;
+  if (/^(?:.+\/)?\.claude\/rules\/.+\.md$/.test(lower)) return true;
+  if (/^(?:.+\/)?\.cursor\/rules\/.+\.(?:md|mdc)$/.test(lower)) return true;
+  if (/^(?:.+\/)?\.gemini\/rules\/.+\.md$/.test(lower)) return true;
+  return false;
+}
+
+const AUDIT_SKIP_DIRS = new Set([
+  'node_modules', '.git', 'dist', 'build', 'out', 'coverage', '.next', '.nuxt', '.svelte-kit',
+  'target', 'vendor', '__pycache__', '.venv', 'venv', '.tox', '.cache',
+]);
+
+/**
+ * Audit discovered AI instruction/rule files under a specified project directory.
+ * Totals strictly reflect discovered files (host-loaded subset cannot be verified locally).
+ */
+function auditInstructionFiles(projectDir, options = {}) {
+  if (!projectDir || !String(projectDir).trim()) {
+    throw new Error('Project directory is required.');
+  }
+  const rootDir = path.resolve(String(projectDir).trim());
+  assertPathAllowed(rootDir, options.allowedRoots);
+  if (!fs.existsSync(rootDir) || !fs.statSync(rootDir).isDirectory()) {
+    throw new Error(`Project directory not found: ${rootDir}`);
+  }
+
+  const maxDepth = Math.max(1, Math.min(8, Number(options.maxDepth) || 4));
+  const maxEntriesVisited = Math.max(50, Math.min(5000, Number(options.maxEntries) || 1500));
+  const maxFileBytes = 2 * 1024 * 1024;
+
+  const files = [];
+  let visited = 0;
+  let truncated = false;
+
+  const walk = (absDir, relPrefix, depth) => {
+    if (truncated || depth > maxDepth) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(absDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const ent of entries) {
+      if (visited >= maxEntriesVisited) {
+        truncated = true;
+        return;
+      }
+      visited += 1;
+      if (ent.isSymbolicLink()) continue;
+      const relPosix = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+      const fullPath = path.join(absDir, ent.name);
+      if (ent.isDirectory()) {
+        if (AUDIT_SKIP_DIRS.has(ent.name)) continue;
+        walk(fullPath, relPosix, depth + 1);
+      } else if (ent.isFile() && isInstructionFileRel(relPosix)) {
+        try {
+          const st = fs.statSync(fullPath);
+          if (st.size > maxFileBytes) continue;
+          const text = fs.readFileSync(fullPath, 'utf8');
+          const estTokens = estimateTokens(text);
+          const lineCount = text.length === 0 ? 0 : text.replace(/\r\n/g, '\n').split('\n').length;
+          files.push({
+            path: relPosix,
+            bytes: st.size,
+            chars: text.length,
+            lines: lineCount,
+            estTokens,
+          });
+        } catch {
+          // Ignore unreadable files
+        }
+      }
+    }
+  };
+
+  walk(rootDir, '', 0);
+  files.sort((a, b) => b.estTokens - a.estTokens || a.path.localeCompare(b.path));
+
+  let totalBytes = 0;
+  let totalChars = 0;
+  let totalEstTokens = 0;
+  for (const f of files) {
+    totalBytes += f.bytes;
+    totalChars += f.chars;
+    totalEstTokens += f.estTokens;
+  }
+
+  return {
+    root: rootDir,
+    basis: 'discovered-files',
+    note: 'Sum reflects discovered instruction files in project; actual host-loaded files may differ.',
+    fileCount: files.length,
+    totalBytes,
+    totalChars,
+    totalEstTokens,
+    truncated,
+    files,
+  };
+}
+
 function clearTrimStats(customPath) {
   const statsPath = getStatsFilePath(customPath);
   if (fs.existsSync(statsPath)) {
@@ -3874,6 +3989,7 @@ module.exports = {
   atomicWriteFileSync,
   recordTrimStat,
   getTrimStats,
+  auditInstructionFiles,
   clearTrimStats,
   clearFileCache,
 };

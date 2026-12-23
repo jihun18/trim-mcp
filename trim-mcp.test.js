@@ -22,6 +22,7 @@ const {
   manageCheckpoint,
   recordTrimStat,
   getTrimStats,
+  auditInstructionFiles,
   clearTrimStats,
   clearFileCache,
 } = require('./trim-core');
@@ -464,7 +465,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.10.1');
+    assert.equal(initRes.result.serverInfo.version, '2.11.0');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -4568,6 +4569,110 @@ test('v2.10.1 pytest xpassed/xfailed preservation and concise page/symbol/refId 
     }
   } finally {
     clearLogCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.11.0 dashboard instruction-file audit: lists discovered project rule files sorted by estTokens with discovered-only total and enforces --root guard over MCP', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v2110-test-'));
+  try {
+    const projDir = path.join(tmpDir, 'my-project');
+    const outsideDir = path.join(tmpDir, 'outside');
+    fs.mkdirSync(path.join(projDir, 'packages', 'api'), { recursive: true });
+    fs.mkdirSync(path.join(projDir, '.cursor', 'rules'), { recursive: true });
+    fs.mkdirSync(path.join(projDir, '.github'), { recursive: true });
+    fs.mkdirSync(path.join(projDir, 'node_modules', 'dep'), { recursive: true });
+    fs.mkdirSync(path.join(projDir, 'docs'), { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+
+    fs.writeFileSync(path.join(projDir, 'CLAUDE.md'), '# Project Rules\n' + 'Always follow strict type safety and write unit tests.\n'.repeat(40), 'utf8');
+    fs.writeFileSync(path.join(projDir, 'packages', 'api', 'AGENTS.md'), '# API Agent\nKeep endpoints idempotent.\n'.repeat(10), 'utf8');
+    fs.writeFileSync(path.join(projDir, '.cursor', 'rules', 'style.mdc'), 'Use 2-space indent.\n', 'utf8');
+    fs.writeFileSync(path.join(projDir, '.github', 'copilot-instructions.md'), 'Prefer pure functions.\n', 'utf8');
+    fs.writeFileSync(path.join(projDir, 'node_modules', 'dep', 'CLAUDE.md'), 'Must be ignored\n'.repeat(100), 'utf8');
+    fs.writeFileSync(path.join(projDir, 'docs', 'guide.md'), 'Regular docs must not be treated as instruction file\n'.repeat(50), 'utf8');
+
+    // 1. Unit audit assertions
+    const audit = auditInstructionFiles(projDir);
+    assert.equal(audit.basis, 'discovered-files');
+    assert.equal(audit.fileCount, 4);
+    assert.deepEqual(audit.files.map((f) => f.path), [
+      'CLAUDE.md',
+      'packages/api/AGENTS.md',
+      '.cursor/rules/style.mdc',
+      '.github/copilot-instructions.md',
+    ]);
+    assert.ok(audit.files[0].estTokens > audit.files[1].estTokens, 'must be sorted largest estTokens first');
+    const sumTokens = audit.files.reduce((a, f) => a + f.estTokens, 0);
+    assert.equal(audit.totalEstTokens, sumTokens);
+    assert.throws(() => auditInstructionFiles(outsideDir, { allowedRoots: [projDir] }), /outside allowed roots/i);
+
+    // 2. Live MCP stdio E2E with --root boundary
+    const cpFile = path.join(tmpDir, 'cp.json');
+    const statsFile = path.join(tmpDir, 'stats.jsonl');
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js'), '--root', projDir], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: cpFile, TRIM_STATS_FILE: statsFile },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (msg) => child.stdin.write(`${JSON.stringify(msg)}\n`);
+    const waitForId = (id) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const t = setInterval(() => {
+          const found = responses.find((r) => r.id === id);
+          if (found) { clearInterval(t); resolve(found); }
+          else if (Date.now() - start > 5000) { clearInterval(t); reject(new Error(`Timeout id=${id}`)); }
+        }, 15);
+      });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'codex', version: '1.0' } } });
+      await waitForId(1);
+
+      // Exact 6 model-visible tools still unchanged
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+      const listRes = await waitForId(2);
+      const modelTools = listRes.result.tools.filter((t) => !(t._meta && t._meta.ui && Array.isArray(t._meta.ui.visibility) && !t._meta.ui.visibility.includes('model')));
+      assert.equal(modelTools.length, 6);
+
+      // Without dir -> no instructionAudit attached
+      send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trim_dashboard', arguments: {} } });
+      const noDirRes = (await waitForId(3)).result;
+      assert.equal(noDirRes.structuredContent.instructionAudit, undefined);
+
+      // With dir -> lists discovered instruction files & discovered-only sum in both text and structuredContent
+      send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'trim_dashboard', arguments: { dir: projDir } } });
+      const withDirRes = (await waitForId(4)).result;
+      assert.equal(withDirRes.isError, undefined);
+      assert.equal(withDirRes.structuredContent.instructionAudit.fileCount, 4);
+      assert.equal(withDirRes.structuredContent.instructionAudit.basis, 'discovered-files');
+      const summaryText = withDirRes.content[0].text;
+      assert.ok(summaryText.includes('sum of discovered files only'), summaryText);
+      assert.ok(summaryText.includes('CLAUDE.md') && summaryText.includes('packages/api/AGENTS.md'), summaryText);
+
+      // App refresh preserves audited dir cleanly
+      send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'trim_app_refresh', arguments: {} } });
+      const refreshRes = (await waitForId(5)).result;
+      assert.equal(refreshRes.structuredContent.instructionAudit.fileCount, 4);
+
+      // Outside --root is blocked cleanly
+      send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'trim_dashboard', arguments: { dir: outsideDir } } });
+      const blockedRes = (await waitForId(6)).result;
+      assert.equal(blockedRes.isError, true);
+    } finally {
+      child.kill();
+    }
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

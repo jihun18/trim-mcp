@@ -1,6 +1,6 @@
 <div align="center">
   <img src="assets/trim-mcp-logo.svg" width="72" height="72" alt="TRIM Token Saver Logo" />
-  <h1>trim-mcp (v2.10)</h1>
+  <h1>trim-mcp (v2.11)</h1>
   <p><strong>Zero-dependency, zero-friction automatic token saver &amp; interactive MCP App dashboard</strong></p>
   <p>Works out of the box on <strong>Claude Desktop (Free/Pro)</strong>, <strong>Claude Code</strong>, <strong>Antigravity</strong>, <strong>Gemini CLI</strong>, <strong>OpenAI Codex / ChatGPT</strong>, and <strong>Cursor</strong></p>
 </div>
@@ -62,7 +62,7 @@ bash "$HOME/.trim-mcp-src/install.sh" --target auto
 3. **`trim_compress_log`** — `text?`, `maxLines?`, `refId?`, `startLine?`, `endLine?`, `charOffset?`, `maxChars?` (compresses logs, `git diff`, JSON arrays, and `tsc`/`eslint`/`pytest` output while caching raw text in-memory under a bounded session `refId` for exact LF/CRLF/ANSI line-range and long-line continuation re-reads)
 4. **`trim_budget_check`** — `prompt`, `concise?` (includes 5-min prompt cache advice)
 5. **`trim_checkpoint`** — `action` (`save` | `load` | `list` | `delete`), `id?`, `goal?`, `decisions?`, `files?`, `next?`, `notes?`
-6. **`trim_dashboard`** — opens the live MCP App UI (`ui://trim/dashboard.html`)
+6. **`trim_dashboard`** — `dir?` (opens the live MCP App UI `ui://trim/dashboard.html`; when `dir` is provided, lists discovered project instruction files such as `CLAUDE.md`/`AGENTS.md`/`GEMINI.md` and their per-file & discovered-total estimated tokens)
 
 **App-only Zero-Token Tools (`visibility: ["app"]`):** `trim_app_refresh`, `trim_app_delete_checkpoint`, `trim_app_clear_stats`  
 **Prompts:** `trim-dashboard`, `trim-handoff`

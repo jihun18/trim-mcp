@@ -23,6 +23,7 @@ const {
   manageCheckpoint,
   recordTrimStat,
   getTrimStats,
+  auditInstructionFiles,
   clearTrimStats,
 } = require('./trim-core');
 const {
@@ -60,8 +61,10 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.10.1',
+  version: '2.11.0',
 };
+
+let lastDashboardAuditDir = null;
 
 const DASHBOARD_URI = 'ui://trim/dashboard.html';
 const DASHBOARD_HTML_PATH = process.env.TRIM_APP_HTML || path.join(__dirname, 'ui', 'dashboard.html');
@@ -94,24 +97,46 @@ function formatHumanWarningHint(warningStr) {
   return uniq.length > 0 ? `\n\n[Note: ${uniq.join(' ')}]` : '';
 }
 
-function buildDashboardPayload() {
+function buildDashboardPayload(auditDir = null) {
   const stats = getTrimStats();
-  return {
+  const payload = {
     version: SERVER_INFO.version,
     profile: activeProfile.name,
     profileLabel: activeProfile.label,
     ...stats,
   };
+  const targetDir = auditDir !== undefined && auditDir !== null && String(auditDir).trim() !== ''
+    ? String(auditDir).trim()
+    : lastDashboardAuditDir;
+  if (targetDir) {
+    payload.instructionAudit = auditInstructionFiles(targetDir, { allowedRoots: cliAllowedRoots });
+    lastDashboardAuditDir = payload.instructionAudit.root;
+  }
+  return payload;
 }
 
 function buildDashboardSummaryText(payload) {
   const pc = payload.promptCache || {};
-  return [
+  const lines = [
     `[TRIM Dashboard · v${payload.version} · profile=${payload.profile}]`,
     `Saved: ~${payload.totalSavedTokens.toLocaleString()} tokens (${payload.avgSavedPct}% avg across ${payload.totalCalls} calls, ${payload.cacheHits} file cache hits)`,
     `Checkpoints: ${payload.checkpoints.length}`,
     `5-min Cache: ${pc.advice || 'idle'}`,
-  ].join('\n');
+  ];
+  const audit = payload.instructionAudit;
+  if (audit) {
+    lines.push(
+      `Instruction Files (discovered in ${audit.root} · sum of discovered files only): ${audit.fileCount} files, ~${audit.totalEstTokens.toLocaleString()} est. tokens${audit.truncated ? ' (scan truncated)' : ''}`
+    );
+    const shown = audit.files.slice(0, 10);
+    for (const f of shown) {
+      lines.push(`  - ${f.path}: ~${f.estTokens.toLocaleString()} est. tokens (${f.chars.toLocaleString()} chars, ${f.lines} lines)`);
+    }
+    if (audit.files.length > shown.length) {
+      lines.push(`  ... (+${audit.files.length - shown.length} more files)`);
+    }
+  }
+  return lines.join('\n');
 }
 
 function buildToolsForProfile(profile) {
@@ -224,7 +249,12 @@ function buildToolsForProfile(profile) {
       description: d.trim_dashboard,
       inputSchema: {
         type: 'object',
-        properties: {},
+        properties: {
+          dir: {
+            type: 'string',
+            description: 'Optional project directory to list discovered instruction files (CLAUDE.md, AGENTS.md, GEMINI.md, etc.) and their estimated tokens.',
+          },
+        },
       },
       _meta: {
         ui: { resourceUri: DASHBOARD_URI },
@@ -608,7 +638,7 @@ function handleRequest(req) {
             ? `<trim_checkpoint action="${res.action}">\n${res.text}\n</trim_checkpoint>`
             : res.text;
       } else if (toolName === 'trim_dashboard' || toolName === 'trim_app_refresh') {
-        structuredContent = buildDashboardPayload();
+        structuredContent = buildDashboardPayload(args.dir);
         textResult = buildDashboardSummaryText(structuredContent);
       } else if (toolName === 'trim_app_delete_checkpoint') {
         manageCheckpoint({ action: 'delete', id: args.id });

@@ -235,6 +235,14 @@
     <div class="card" id="toolBars"><div class="empty">No tool calls recorded yet.</div></div>
   </div>
 
+  <div class="section" id="auditSection" style="display:none;">
+    <div class="section-title">
+      <span>Instruction Files (Discovered · est. tokens)</span>
+      <span class="row-sub" id="auditSummary"></span>
+    </div>
+    <div class="list" id="auditList"></div>
+  </div>
+
   <div class="section">
     <div class="section-title"><span>Saved Checkpoints</span></div>
     <div class="list" id="cpList"><div class="empty">No checkpoints saved yet.</div></div>
@@ -366,6 +374,32 @@
           '<div style="text-align:right;font-weight:600">' + fmtNum(v.savedTokens) + ' tok</div>' +
         '</div>';
       }).join('');
+    }
+
+    // Discovered instruction files (optional, shown when a project dir was audited)
+    const auditSec = document.getElementById('auditSection');
+    const audit = data.instructionAudit;
+    if (audit && typeof audit === 'object') {
+      auditSec.style.display = 'block';
+      document.getElementById('auditSummary').textContent =
+        audit.fileCount + ' discovered · ~' + fmtNum(audit.totalEstTokens) + ' est. tok (discovered files only)';
+      const auditFiles = Array.isArray(audit.files) ? audit.files : [];
+      const auditList = document.getElementById('auditList');
+      if (auditFiles.length === 0) {
+        auditList.innerHTML = '<div class="empty">No instruction files discovered in ' + esc(audit.root || 'project') + '.</div>';
+      } else {
+        auditList.innerHTML = auditFiles.map((f) => (
+          '<div class="row">' +
+            '<div class="row-main">' +
+              '<div class="row-title">' + esc(f.path) + '</div>' +
+              '<div class="row-sub">' + fmtNum(f.chars) + ' chars · ' + fmtNum(f.lines) + ' lines</div>' +
+            '</div>' +
+            '<span class="badge">~' + fmtNum(f.estTokens) + ' est. tok</span>' +
+          '</div>'
+        )).join('');
+      }
+    } else {
+      auditSec.style.display = 'none';
     }
 
     // Checkpoints
