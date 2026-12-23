@@ -464,7 +464,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.8.0');
+    assert.equal(initRes.result.serverInfo.version, '2.8.1');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -3831,6 +3831,129 @@ test('v2.8.0 symbol mode: direct JS/TS function & class declaration reading, TS 
       const missMcp = await waitForId(6);
       assert.equal(missMcp.result.isError, true);
       assert.ok(missMcp.result.content[0].text.includes('OrderService'), missMcp.result.content[0].text);
+    } finally {
+      child.kill();
+    }
+  } finally {
+    clearFileCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.8.1 symbol regressions: regex after control-flow parens/blocks (if/while/for/}) and TS return-typed functions with trailing semicolon via MCP', async () => {
+  clearFileCache();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v281-test-'));
+  try {
+    const jsRegexCode = [
+      'function checkBraces(s) {',
+      '  if (true) /}/.test("}");',
+      '  while (false) /}/.test(s);',
+      '  for (let i = 0; i < 0; i++) /}/.test(s);',
+      '  if (s) { s = s.trim(); } /}/.test(s);',
+      '  const ratio = (10 + 2) / 3;',
+      '  return ratio + 1;',
+      '}',
+    ].join('\n');
+
+    const tsSemiCode = [
+      'function first(): number {',
+      '  return 42;',
+      '};',
+      '',
+      'function second(): { ok: boolean } {',
+      '  return { ok: true };',
+      '};',
+      '',
+      'function third(x: unknown): x is { id: string } {',
+      '  return typeof x === "object" && x !== null;',
+      '};',
+      '',
+      'function fourth(): { a: number };',
+      'function fourth(): { a: number } {',
+      '  return { a: 1 };',
+      '};',
+    ].join('\n');
+
+    const jsPath = path.join(tmpDir, 'regex-trap.js');
+    const tsPath = path.join(tmpDir, 'semi-return.ts');
+    fs.writeFileSync(jsPath, jsRegexCode, 'utf8');
+    fs.writeFileSync(tsPath, tsSemiCode, 'utf8');
+
+    // 1. Unit assertions
+    const rJs = readFileExcerpt(jsPath, '', 4000, { symbol: 'checkBraces' });
+    assert.equal(rJs.startLine, 1);
+    assert.equal(rJs.endLine, 8, 'must not truncate at } inside regex after if/while/for/block');
+    assert.ok(rJs.text.includes('7:   return ratio + 1;'), rJs.text);
+    assert.ok(rJs.text.includes('8: }'), rJs.text);
+
+    const rFirst = readFileExcerpt(tsPath, '', 4000, { symbol: 'first' });
+    assert.equal(rFirst.startLine, 1);
+    assert.equal(rFirst.endLine, 3);
+    assert.ok(rFirst.text.includes('2:   return 42;'));
+
+    const rSecond = readFileExcerpt(tsPath, '', 4000, { symbol: 'second' });
+    assert.equal(rSecond.startLine, 5);
+    assert.equal(rSecond.endLine, 7);
+    assert.ok(rSecond.text.includes('6:   return { ok: true };'));
+
+    const rThird = readFileExcerpt(tsPath, '', 4000, { symbol: 'third' });
+    assert.equal(rThird.startLine, 9);
+    assert.equal(rThird.endLine, 11);
+
+    const rFourth = readFileExcerpt(tsPath, '', 4000, { symbol: 'fourth' });
+    assert.equal(rFourth.startLine, 13, 'overload with inline object return type + ; must fold into implementation');
+    assert.equal(rFourth.endLine, 16);
+
+    // 2. Live MCP stdio E2E verification for both regressions
+    const cpFile = path.join(tmpDir, 'cp.json');
+    const statsFile = path.join(tmpDir, 'stats.jsonl');
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: cpFile, TRIM_STATS_FILE: statsFile },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (msg) => child.stdin.write(`${JSON.stringify(msg)}\n`);
+    const waitForId = (id) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const t = setInterval(() => {
+          const found = responses.find((r) => r.id === id);
+          if (found) { clearInterval(t); resolve(found); }
+          else if (Date.now() - start > 5000) { clearInterval(t); reject(new Error(`Timeout id=${id}`)); }
+        }, 15);
+      });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'codex', version: '1.0' } } });
+      await waitForId(1);
+
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: jsPath, symbol: 'checkBraces' } } });
+      const mcpJs = (await waitForId(2)).result;
+      assert.equal(mcpJs.isError, undefined);
+      const mcpJsText = mcpJs.content[0].text;
+      assert.ok(mcpJsText.includes('function checkBraces · L1-L8/8'), mcpJsText);
+      assert.ok(mcpJsText.includes('7:   return ratio + 1;'), mcpJsText);
+
+      send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: tsPath, symbol: 'first' } } });
+      const mcpTs = (await waitForId(3)).result;
+      assert.equal(mcpTs.isError, undefined);
+      const mcpTsText = mcpTs.content[0].text;
+      assert.ok(mcpTsText.includes('function first · L1-L3/16'), mcpTsText);
+      assert.ok(mcpTsText.includes('2:   return 42;'), mcpTsText);
+
+      send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: tsPath, symbol: 'second' } } });
+      const mcpTs2 = (await waitForId(4)).result;
+      assert.equal(mcpTs2.isError, undefined);
+      assert.ok(mcpTs2.content[0].text.includes('function second · L5-L7/16'), mcpTs2.content[0].text);
     } finally {
       child.kill();
     }

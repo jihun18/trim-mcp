@@ -794,6 +794,13 @@ const JS_DECL_DISALLOW_PREV = new Set([
 
 const JS_DECL_MODIFIERS = new Set(['export', 'default', 'async', 'abstract', 'declare']);
 
+const JS_CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+
+const JS_EXPR_BRACE_PREV = new Set([
+  '=', '(', '[', ',', ':', '?', '+', '-', '*', '/', '%', '!', '&', '|', '&&', '||', '??',
+  'return', 'throw', 'yield', 'await', 'in', 'of', 'typeof', 'void', 'delete', 'new', 'case',
+]);
+
 /**
  * Lightweight zero-dependency JS/TS lexer that skips comments, strings, nested template literals,
  * and regex literals so braces/keywords inside literals never corrupt declaration scanning.
@@ -806,6 +813,8 @@ function tokenizeJsTs(sourceText) {
   let line = 1;
   let braceDepth = 0;
   const templateBraceStack = [];
+  const parenControlStack = [];
+  const braceBlockStack = [];
   let hadNewline = false;
 
   const isIdentStart = (ch) => /[A-Za-z_$\u00A0-\uFFFF]/.test(ch);
@@ -815,7 +824,9 @@ function tokenizeJsTs(sourceText) {
     if (tokens.length === 0) return true;
     const prev = tokens[tokens.length - 1];
     if (prev.type === 'punct') {
-      return prev.value !== ')' && prev.value !== ']' && prev.value !== '}' && prev.value !== '++' && prev.value !== '--';
+      if (prev.value === ')') return Boolean(prev.isControlParen);
+      if (prev.value === '}') return Boolean(prev.isStatementBlockClose);
+      return prev.value !== ']' && prev.value !== '++' && prev.value !== '--';
     }
     if (prev.type === 'ident') {
       return JS_REGEX_PREFIX_KEYWORDS.has(prev.value);
@@ -977,8 +988,31 @@ function tokenizeJsTs(sourceText) {
       continue;
     }
 
-    // Braces (handle template interpolation closing brace)
+    // Parentheses (track whether matching `)` closes a control-statement header like `if (...)` where `/` starts a regex)
+    if (ch === '(') {
+      const prev = tokens.length > 0 ? tokens[tokens.length - 1] : null;
+      const beforePrev = tokens.length > 1 ? tokens[tokens.length - 2] : null;
+      const isMemberProp = beforePrev && beforePrev.type === 'punct' && (beforePrev.value === '.' || beforePrev.value === '?.');
+      const isControlHeader = Boolean(prev && prev.type === 'ident' && !isMemberProp && JS_CONTROL_PAREN_KEYWORDS.has(prev.value));
+      parenControlStack.push(isControlHeader);
+      tokens.push({ type: 'punct', value: '(', line, hadNewlineBefore: hadNewline });
+      hadNewline = false;
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      const isControlParen = parenControlStack.length > 0 ? parenControlStack.pop() : false;
+      tokens.push({ type: 'punct', value: ')', line, hadNewlineBefore: hadNewline, isControlParen });
+      hadNewline = false;
+      i += 1;
+      continue;
+    }
+
+    // Braces (handle template interpolation closing brace and statement-block vs expression-object braces)
     if (ch === '{') {
+      const prev = tokens.length > 0 ? tokens[tokens.length - 1] : null;
+      const isExprObj = Boolean(prev && JS_EXPR_BRACE_PREV.has(prev.value));
+      braceBlockStack.push(!isExprObj);
       braceDepth += 1;
       tokens.push({ type: 'punct', value: '{', line, hadNewlineBefore: hadNewline });
       hadNewline = false;
@@ -995,7 +1029,8 @@ function tokenizeJsTs(sourceText) {
         scanTemplateSegment(line);
         continue;
       }
-      tokens.push({ type: 'punct', value: '}', line, hadNewlineBefore: hadNewline });
+      const isStatementBlockClose = braceBlockStack.length > 0 ? braceBlockStack.pop() : true;
+      tokens.push({ type: 'punct', value: '}', line, hadNewlineBefore: hadNewline, isStatementBlockClose });
       hadNewline = false;
       i += 1;
       continue;
@@ -1181,9 +1216,19 @@ function extractJsTsSymbolDeclarations(sourceText) {
               if (t.value === '{') {
                 const closeIdx = findMatchingToken(tokens, j, '{', '}');
                 if (closeIdx === -1) break;
+                const prevBeforeBrace = j > 0 ? tokens[j - 1] : null;
                 const afterClose = closeIdx + 1 < tokens.length ? tokens[closeIdx + 1] : null;
-                // Distinguish inline object return type `): { a: number } {` / `| null` / `[]` / `;` from real function body
+                const canBeInlineObjectType = Boolean(
+                  prevBeforeBrace &&
+                  (
+                    (prevBeforeBrace.type === 'punct' && (prevBeforeBrace.value === ':' || prevBeforeBrace.value === '|' || prevBeforeBrace.value === '&' || prevBeforeBrace.value === '=>')) ||
+                    (prevBeforeBrace.type === 'ident' && (prevBeforeBrace.value === 'is' || prevBeforeBrace.value === 'readonly'))
+                  )
+                );
+                // Only skip `{ ... }` as an inline object return type when `{` is in a type-expecting position
+                // (never misclassify `function first(): number { ... };` with a trailing semicolon!)
                 if (
+                  canBeInlineObjectType &&
                   afterClose &&
                   afterClose.type === 'punct' &&
                   (afterClose.value === '{' || afterClose.value === '|' || afterClose.value === '&' ||
