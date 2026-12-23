@@ -2,166 +2,929 @@
 
 const fs = require('fs');
 const path = require('path');
-const { extractDocumentText, isSupportedDocumentExt } = require('./doc-parser');
+const {
+  TEXT_EXTENSIONS,
+  DOC_EXTENSIONS,
+  normalizeExt,
+  isSupportedDocumentExt,
+  isBinaryDocumentExt,
+  extractDocumentText,
+} = require('./doc-parser');
 
 const STOPWORDS = new Set([
   'the', 'and', 'for', 'with', 'that', 'this', 'from', 'have', 'what', 'how', 'are', 'was',
-  '이거', '이것', '문서', '파일', '내용', '알려줘', '해줘', '설명해', '분석해', '요약해', '검토해', '대해', '에서', '으로', '하는', '있는',
+  'were', 'been', 'will', 'would', 'could', 'should', 'into', 'about', 'there', 'their', 'then',
+  'than', 'when', 'where', 'which', 'while', 'does', 'dont', 'just', 'only', 'also', 'very',
+  '이거', '이것', '그거', '그것', '문서', '파일', '내용', '알려줘', '해줘', '설명해', '분석해',
+  '요약해', '검토해', '대해', '에서', '으로', '하는', '있는', '없는', '어떻게', '무엇', '어떤', '관련',
 ]);
 
-function extractQueryTerms(query) {
-  const raw = String(query || '').toLowerCase();
-  const tokens = raw.match(/[가-힣]{2,}|[a-z0-9_.-]{2,}/g) || [];
-  const unique = [];
-  const seen = new Set();
-  for (const t of tokens) {
-    if (STOPWORDS.has(t) || seen.has(t)) continue;
-    seen.add(t);
-    unique.push(t);
-    if (unique.length >= 24) break;
+const CODE_EXTENSIONS = new Set([
+  '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.py', '.java', '.cs', '.c', '.cpp', '.h', '.hpp',
+  '.go', '.rs', '.rb', '.php', '.swift', '.kt', '.sql', '.css', '.scss', '.sh', '.bash', '.ps1',
+]);
+
+const MARKDOWN_EXTENSIONS = new Set(['.md', '.markdown']);
+
+const IGNORE_DIRS = new Set([
+  '.git', 'node_modules', 'dist', 'build', '.next', '.nuxt', 'out', 'coverage',
+  '__pycache__', '.venv', 'venv', 'target', 'bin', 'obj', '.gradle', '.idea',
+  '.vscode', '.cache', '.turbo', '.parcel-cache', 'vendor',
+]);
+
+// Light Korean particle/ending stripper (preserves stems of length >= 2)
+const KO_SUFFIX_RE = /(으로부터|에서부터|으로써|으로서|에서는|에서도|에게는|한테서|이라고|처럼|만큼|보다|까지|부터|에서|에게|한테|으로|로는|와는|과는|이랑|하고|들은|들이|들을|들의|은|는|이|가|을|를|의|에|로|과|와|도|만|께|들)$/;
+
+// In-memory LRU file cache keyed by resolved path + mtimeMs + size
+const FILE_CACHE_MAX = 32;
+const fileCache = new Map();
+
+function stripKoreanSuffix(word) {
+  let w = word;
+  for (let i = 0; i < 2; i++) {
+    const stripped = w.replace(KO_SUFFIX_RE, '');
+    if (stripped.length >= 2 && stripped !== w) {
+      w = stripped;
+    } else {
+      break;
+    }
   }
-  return unique;
+  return w;
 }
 
 /**
- * 1. LongLLMLingua-inspired query-aware excerpt selection (zero external deps)
+ * Split identifiers (camelCase, PascalCase, snake_case, kebab-case) and stem Korean terms.
+ * Returns { exact: string[], bigrams: string[] } for BM25 scoring.
  */
-function selectRelevantExcerpt(text, query, maxChars = 4800) {
-  const clean = String(text || '').replace(/\u0000/g, '').trim();
-  const limit = Math.max(600, Math.min(20000, Number(maxChars) || 4800));
-  if (clean.length <= limit) {
-    return { text: clean, sliced: false, originalChars: clean.length, outputChars: clean.length, savedPct: 0 };
-  }
+function tokenizeText(text, includeBigrams = false) {
+  const raw = String(text || '');
+  const matches = raw.match(/[가-힣]{2,}|[A-Za-z][A-Za-z0-9_.-]{1,}|[0-9]{2,}/g) || [];
+  const exact = [];
+  const bigrams = [];
 
-  const paragraphs = clean.split(/\n{2,}/);
-  const chunks = [];
-  let buf = '';
-  for (const para of paragraphs) {
-    if (buf && buf.length + para.length + 2 > 680) {
-      chunks.push(buf.trim());
-      buf = para;
-    } else {
-      buf = buf ? `${buf}\n\n${para}` : para;
-    }
-    while (buf.length > 900) {
-      chunks.push(buf.slice(0, 680).trim());
-      buf = buf.slice(680);
-    }
-  }
-  if (buf.trim()) chunks.push(buf.trim());
-
-  const terms = extractQueryTerms(query);
-  const scored = chunks.map((chunk, idx) => {
-    const low = chunk.toLowerCase();
-    let score = 0;
-    let distinctHits = 0;
-    for (const term of terms) {
-      if (low.includes(term)) {
-        distinctHits += 1;
-        let pos = 0;
-        let cnt = 0;
-        while (cnt < 4 && (pos = low.indexOf(term, pos)) !== -1) {
-          cnt += 1;
-          pos += term.length;
+  for (const token of matches) {
+    if (/^[가-힣]+$/.test(token)) {
+      const stem = stripKoreanSuffix(token);
+      if (!STOPWORDS.has(stem) && !STOPWORDS.has(token)) {
+        exact.push(stem);
+        if (stem !== token) exact.push(token);
+        if (includeBigrams && stem.length >= 4) {
+          for (let i = 0; i < stem.length - 1; i++) {
+            bigrams.push(stem.slice(i, i + 2));
+          }
         }
-        score += 2 + cnt;
+      }
+    } else {
+      const lower = token.toLowerCase();
+      if (!STOPWORDS.has(lower)) exact.push(lower);
+      // Split camelCase / PascalCase / snake_case / kebab-case / dot-case
+      const parts = token
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+        .split(/[_\-.\s]+/);
+      if (parts.length > 1) {
+        for (const p of parts) {
+          const pl = p.toLowerCase();
+          if (pl.length >= 2 && !STOPWORDS.has(pl) && pl !== lower) {
+            exact.push(pl);
+          }
+        }
       }
     }
-    score += distinctHits * 2.5;
+  }
+  return { exact, bigrams };
+}
+
+function extractQueryTerms(query) {
+  const { exact, bigrams } = tokenizeText(query, true);
+  const uniqueExact = [];
+  const seenExact = new Set();
+  for (const t of exact) {
+    if (seenExact.has(t)) continue;
+    seenExact.add(t);
+    uniqueExact.push(t);
+    if (uniqueExact.length >= 32) break;
+  }
+  const uniqueBigrams = [];
+  const seenBi = new Set();
+  for (const b of bigrams) {
+    if (seenExact.has(b) || seenBi.has(b)) continue;
+    seenBi.add(b);
+    uniqueBigrams.push(b);
+    if (uniqueBigrams.length >= 24) break;
+  }
+  return { exact: uniqueExact, bigrams: uniqueBigrams };
+}
+
+// Detect code symbol declarations for code-aware chunking & outlines
+const CODE_SYMBOL_PATTERNS = [
+  /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/,
+  /^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)/,
+  /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/,
+  /^\s*(?:export\s+)?(?:interface|type|enum)\s+([A-Za-z_$][\w$]*)/,
+  /^\s*(?:async\s+)?def\s+([A-Za-z_][\w]*)\s*\(/,
+  /^\s*(?:pub\s+)?(?:async\s+)?(?:fn|func|struct|trait|impl|enum)\s+([A-Za-z_][\w]*)/,
+  /^\s*(?:public|private|protected|internal|static|\s)*\s*(?:class|interface|struct|enum|record)\s+([A-Za-z_][\w]*)/,
+  /^\s*(?:CREATE|ALTER)\s+(?:OR\s+REPLACE\s+)?(?:TABLE|VIEW|FUNCTION|PROCEDURE|INDEX)\s+([A-Za-z_][\w."`]*)/i,
+  /^\s*function\s+([A-Za-z_-][\w-]*)\s*\{/,
+];
+
+function detectCodeSymbol(line) {
+  for (const re of CODE_SYMBOL_PATTERNS) {
+    const m = line.match(re);
+    if (m && m[1]) return m[1];
+  }
+  return null;
+}
+
+const HEADING_RE = /^(#{1,6})\s+(.+?)\s*#*$/;
+const KO_ARTICLE_RE = /^(제\s*\d+\s*[조장절항관]|【[^】]+】|\[[^\]]{2,30}\])\s*(.*)$/;
+
+function detectDocHeading(line) {
+  const trimmed = line.trim();
+  const md = trimmed.match(HEADING_RE);
+  if (md) return { level: md[1].length, title: md[2].trim() };
+  const ko = trimmed.match(KO_ARTICLE_RE);
+  if (ko) return { level: 2, title: trimmed.slice(0, 80) };
+  return null;
+}
+
+function buildCodeChunks(text) {
+  const lines = text.split('\n');
+  const rawSections = [];
+  let curStart = 1;
+  let curSymbol = '';
+  let curLines = [];
+
+  const flush = () => {
+    if (curLines.length === 0) return;
+    rawSections.push({
+      startLine: curStart,
+      endLine: curStart + curLines.length - 1,
+      label: curSymbol,
+      text: curLines.join('\n'),
+    });
+    curLines = [];
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const lineNo = i + 1;
+    const sym = detectCodeSymbol(line);
+    const isTopLevelBoundary = sym && /^\s{0,2}\S/.test(line);
+
+    if (isTopLevelBoundary && curLines.length >= 6) {
+      flush();
+      curStart = lineNo;
+      curSymbol = sym;
+    } else if (sym && !curSymbol) {
+      curSymbol = sym;
+    }
+    curLines.push(line);
+
+    // Prevent oversized single chunks so excerpting remains granular
+    if (curLines.length >= 55 || curLines.join('\n').length >= 1800) {
+      flush();
+      curStart = lineNo + 1;
+      curSymbol = '';
+    }
+  }
+  flush();
+
+  return rawSections.filter((s) => s.text.trim().length > 0);
+}
+
+function buildTextChunks(text, isMarkdown = false) {
+  const lines = text.split('\n');
+  const chunks = [];
+  const headingStack = [];
+  let curStart = 1;
+  let curLines = [];
+  let curSection = '';
+
+  const currentBreadcrumb = () => headingStack.map((h) => h.title).join(' > ');
+
+  const flush = () => {
+    const body = curLines.join('\n').trim();
+    if (!body) {
+      curLines = [];
+      return;
+    }
+    chunks.push({
+      startLine: curStart,
+      endLine: curStart + curLines.length - 1,
+      label: curSection,
+      text: body,
+    });
+    curLines = [];
+  };
+
+  let bufLen = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const lineNo = i + 1;
+    const heading = detectDocHeading(line);
+
+    if (heading && (isMarkdown || heading.level <= 3)) {
+      if (curLines.length > 0) {
+        flush();
+        bufLen = 0;
+      }
+      while (headingStack.length > 0 && headingStack[headingStack.length - 1].level >= heading.level) {
+        headingStack.pop();
+      }
+      headingStack.push(heading);
+      curSection = currentBreadcrumb();
+      curStart = lineNo;
+      curLines.push(line);
+      bufLen += line.length + 1;
+      continue;
+    }
+
+    const isBlank = line.trim() === '';
+    if (isBlank && bufLen >= 520) {
+      flush();
+      bufLen = 0;
+      curStart = lineNo + 1;
+      curSection = currentBreadcrumb();
+      continue;
+    }
+
+    if (curLines.length === 0) {
+      curStart = lineNo;
+      curSection = currentBreadcrumb();
+    }
+
+    curLines.push(line);
+    bufLen += line.length + 1;
+
+    if (bufLen >= 920) {
+      flush();
+      bufLen = 0;
+      curStart = lineNo + 1;
+      curSection = currentBreadcrumb();
+    }
+  }
+  flush();
+  return chunks;
+}
+
+/**
+ * Extract compact structure outline (code symbols or document headings + line ranges).
+ */
+function buildOutline(text, ext = '', maxChars = 4800) {
+  const clean = String(text || '').replace(/\r\n/g, '\n');
+  const lines = clean.split('\n');
+  const e = normalizeExt(ext);
+  const isCode = CODE_EXTENSIONS.has(e);
+  const items = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (isCode) {
+      const sym = detectCodeSymbol(line);
+      if (sym) {
+        const preview = line.trim().slice(0, 100);
+        items.push(`L${i + 1}: ${preview}`);
+      }
+    } else {
+      const heading = detectDocHeading(line);
+      if (heading) {
+        const indent = '  '.repeat(Math.max(0, heading.level - 1));
+        items.push(`L${i + 1}: ${indent}${heading.title}`);
+      }
+    }
+  }
+
+  let body = '';
+  if (items.length > 0) {
+    body = items.join('\n');
+  } else {
+    // Fallback: first non-empty line of each ~40-line block
+    const step = Math.max(20, Math.floor(lines.length / 25));
+    const sampled = [];
+    for (let i = 0; i < lines.length; i += step) {
+      const snippet = lines[i].trim().slice(0, 90);
+      if (snippet) sampled.push(`L${i + 1}: ${snippet}`);
+    }
+    body = sampled.join('\n');
+  }
+
+  const limit = Math.max(600, Math.min(20000, Number(maxChars) || 4800));
+  const out = body.length > limit ? body.slice(0, limit) + '\n... (outline truncated)' : body;
+  const savedPct = clean.length > 0 ? Math.max(0, Math.round((1 - out.length / clean.length) * 100)) : 0;
+
+  return {
+    text: out,
+    sliced: true,
+    totalLines: lines.length,
+    outlineItems: items.length,
+    originalChars: clean.length,
+    outputChars: out.length,
+    savedPct,
+  };
+}
+
+/**
+ * Lossless line-range reader (with line numbers) for accurate follow-up edits.
+ */
+function readLineRange(text, startLine = 1, endLine = 100, maxChars = 12000) {
+  const clean = String(text || '').replace(/\r\n/g, '\n');
+  const lines = clean.split('\n');
+  const totalLines = lines.length;
+  const s = Math.max(1, Math.min(totalLines, Number(startLine) || 1));
+  const e = Math.max(s, Math.min(totalLines, Number(endLine) || Math.min(totalLines, s + 99)));
+  const limit = Math.max(600, Math.min(24000, Number(maxChars) || 12000));
+
+  const numbered = [];
+  let used = 0;
+  let actualEnd = s - 1;
+  for (let i = s; i <= e; i++) {
+    const formatted = `${i}: ${lines[i - 1]}`;
+    if (used + formatted.length + 1 > limit && numbered.length > 0) {
+      numbered.push(`... (truncated at L${i - 1} due to maxChars=${limit})`);
+      break;
+    }
+    numbered.push(formatted);
+    used += formatted.length + 1;
+    actualEnd = i;
+  }
+
+  const out = numbered.join('\n');
+  const savedPct = clean.length > 0 ? Math.max(0, Math.round((1 - out.length / clean.length) * 100)) : 0;
+  return {
+    text: out,
+    sliced: s > 1 || actualEnd < totalLines,
+    startLine: s,
+    endLine: actualEnd,
+    totalLines,
+    originalChars: clean.length,
+    outputChars: out.length,
+    savedPct,
+  };
+}
+
+/**
+ * 1. BM25 + LongLLMLingua-inspired query-aware excerpt selection (zero external deps)
+ */
+function selectRelevantExcerpt(text, query, maxChars = 4800, options = {}) {
+  const clean = String(text || '').replace(/\u0000/g, '').replace(/\r\n/g, '\n').trim();
+  const limit = Math.max(600, Math.min(20000, Number(maxChars) || 4800));
+  const ext = normalizeExt(options.ext || '');
+  const isCode = CODE_EXTENSIONS.has(ext);
+  const isMarkdown = MARKDOWN_EXTENSIONS.has(ext);
+  const includeLineHeaders = options.includeLineHeaders !== undefined ? Boolean(options.includeLineHeaders) : isCode;
+
+  if (clean.length <= limit) {
+    return {
+      text: clean,
+      sliced: false,
+      originalChars: clean.length,
+      outputChars: clean.length,
+      savedPct: 0,
+      totalLines: clean ? clean.split('\n').length : 0,
+    };
+  }
+
+  const chunks = isCode ? buildCodeChunks(clean) : buildTextChunks(clean, isMarkdown);
+  if (chunks.length === 0) {
+    const sliced = clean.slice(0, limit);
+    return {
+      text: sliced,
+      sliced: true,
+      originalChars: clean.length,
+      outputChars: sliced.length,
+      savedPct: Math.max(0, Math.round((1 - sliced.length / clean.length) * 100)),
+      totalLines: clean.split('\n').length,
+    };
+  }
+
+  const qTerms = extractQueryTerms(query);
+  const rawQueryLower = String(query || '').trim().toLowerCase();
+
+  // Precompute per-chunk term frequency maps for BM25
+  const chunkTokenInfo = chunks.map((c) => {
+    const combined = c.label ? `${c.label}\n${c.text}` : c.text;
+    const { exact, bigrams } = tokenizeText(combined, true);
+    const tf = new Map();
+    for (const t of exact) tf.set(t, (tf.get(t) || 0) + 1);
+    const biSet = new Set(bigrams);
+    return { tf, biSet, len: Math.max(1, exact.length), lower: combined.toLowerCase() };
+  });
+
+  const N = chunks.length;
+  const avgLen = chunkTokenInfo.reduce((acc, c) => acc + c.len, 0) / Math.max(1, N);
+
+  // Document frequency for each query term
+  const dfMap = new Map();
+  for (const term of qTerms.exact) {
+    let df = 0;
+    for (const info of chunkTokenInfo) {
+      if (info.tf.has(term) || info.lower.includes(term)) df += 1;
+    }
+    dfMap.set(term, df);
+  }
+
+  const k1 = 1.5;
+  const b = 0.75;
+
+  const scored = chunks.map((chunk, idx) => {
+    const info = chunkTokenInfo[idx];
+    let score = 0;
+    let distinctHits = 0;
+
+    for (const term of qTerms.exact) {
+      let tf = info.tf.get(term) || 0;
+      if (tf === 0 && term.length >= 3 && info.lower.includes(term)) {
+        tf = 0.6; // Substring fallback for compound identifiers/words
+      }
+      if (tf > 0) {
+        distinctHits += 1;
+        const df = dfMap.get(term) || 0;
+        const idf = Math.log(1 + (N - df + 0.5) / (df + 0.5));
+        const bm25 = idf * ((tf * (k1 + 1)) / (tf + k1 * (1 - b + b * (info.len / avgLen))));
+        score += bm25;
+      }
+    }
+
+    // Coverage bonus: hitting multiple distinct query terms strongly favors precision
+    if (qTerms.exact.length > 1 && distinctHits > 0) {
+      score += (distinctHits / qTerms.exact.length) * 3.0;
+    }
+
+    // Exact phrase bonus
+    if (rawQueryLower.length >= 4 && rawQueryLower.length <= 80 && info.lower.includes(rawQueryLower)) {
+      score += 4.0;
+    }
+
+    // Korean bigram fallback (gentle weight so exact stems dominate)
+    if (qTerms.bigrams.length > 0) {
+      let biHits = 0;
+      for (const bi of qTerms.bigrams) {
+        if (info.biSet.has(bi)) biHits += 1;
+      }
+      score += biHits * 0.35;
+    }
+
+    // Slight boost if label/heading/symbol itself matches a query term
+    if (chunk.label) {
+      const labelLow = chunk.label.toLowerCase();
+      for (const term of qTerms.exact) {
+        if (labelLow.includes(term)) {
+          score += 1.2;
+          break;
+        }
+      }
+    }
+
     return { idx, chunk, score };
   });
 
-  const selectedIdx = new Set([0]);
-  let usedChars = chunks[0].length;
-  const hasAnyHit = scored.some((s, i) => i > 0 && s.score > 0);
+  const formatChunk = (c) => {
+    if (includeLineHeaders) {
+      const tag = c.label ? `[L${c.startLine}-L${c.endLine} · ${c.label}]` : `[L${c.startLine}-L${c.endLine}]`;
+      return `${tag}\n${c.text}`;
+    }
+    if (c.label) {
+      return `[${c.label} · L${c.startLine}-L${c.endLine}]\n${c.text}`;
+    }
+    return c.text;
+  };
+
+  const formattedChunks = chunks.map(formatChunk);
+  const selectedIdx = new Set();
+  let usedChars = 0;
+  const hasAnyHit = scored.some((s) => s.score > 0);
 
   if (hasAnyHit) {
-    const ranked = scored.slice(1).sort((a, b) => b.score - a.score || a.idx - b.idx);
+    // Prioritize highest-scoring chunks FIRST so intro boilerplate never crowds out the actual answer
+    const ranked = [...scored].sort((a, b) => b.score - a.score || a.idx - b.idx);
     for (const item of ranked) {
       if (item.score <= 0) break;
-      if (usedChars + item.chunk.length + 14 > limit) continue;
+      const chunkLen = formattedChunks[item.idx].length + 28;
+      if (usedChars + chunkLen > limit) {
+        // Ensure at least the top-1 matched chunk is always included
+        if (selectedIdx.size === 0) {
+          selectedIdx.add(item.idx);
+          usedChars += chunkLen;
+        }
+        continue;
+      }
       selectedIdx.add(item.idx);
-      usedChars += item.chunk.length + 14;
+      usedChars += chunkLen;
+    }
+    // Include document intro (chunk 0) only if budget still allows
+    if (!selectedIdx.has(0) && usedChars + formattedChunks[0].length + 28 <= limit) {
+      selectedIdx.add(0);
+      usedChars += formattedChunks[0].length + 28;
     }
   } else {
+    selectedIdx.add(0);
+    usedChars = formattedChunks[0].length;
     const lastIdx = chunks.length - 1;
     const sampleOrder = [lastIdx];
     const step = Math.max(1, Math.floor(chunks.length / 5));
     for (let i = step; i < lastIdx; i += step) sampleOrder.push(i);
     for (const idx of sampleOrder) {
       if (selectedIdx.has(idx)) continue;
-      if (usedChars + chunks[idx].length + 14 > limit) continue;
+      const chunkLen = formattedChunks[idx].length + 28;
+      if (usedChars + chunkLen > limit) continue;
       selectedIdx.add(idx);
-      usedChars += chunks[idx].length + 14;
+      usedChars += chunkLen;
     }
   }
 
   const ordered = [...selectedIdx].sort((a, b) => a - b);
   const joined = [];
   for (let i = 0; i < ordered.length; i++) {
-    if (i > 0 && ordered[i] > ordered[i - 1] + 1) joined.push('...[omitted]...');
-    joined.push(chunks[ordered[i]]);
+    if (i > 0 && ordered[i] > ordered[i - 1] + 1) {
+      const skippedStart = chunks[ordered[i - 1] + 1].startLine;
+      const skippedEnd = chunks[ordered[i] - 1].endLine;
+      const skippedLabels = [];
+      for (let k = ordered[i - 1] + 1; k < ordered[i]; k++) {
+        if (chunks[k].label && !skippedLabels.includes(chunks[k].label)) {
+          skippedLabels.push(chunks[k].label);
+          if (skippedLabels.length >= 4) break;
+        }
+      }
+      const labelHint = skippedLabels.length > 0 ? `: ${skippedLabels.join(', ')}` : '';
+      joined.push(`...[omitted L${skippedStart}-L${skippedEnd}${labelHint}]...`);
+    }
+    joined.push(formattedChunks[ordered[i]]);
   }
+
   const out = joined.join('\n\n');
   const savedPct = clean.length > 0 ? Math.max(0, Math.round((1 - out.length / clean.length) * 100)) : 0;
-  return { text: out, sliced: true, originalChars: clean.length, outputChars: out.length, savedPct };
+  return {
+    text: out,
+    sliced: true,
+    originalChars: clean.length,
+    outputChars: out.length,
+    savedPct,
+    totalLines: clean.split('\n').length,
+  };
 }
 
-function readFileExcerpt(filePath, query = '', maxChars = 4800) {
+/**
+ * Load & parse a local file with mtime+size LRU caching.
+ */
+function loadFileTextCached(filePath) {
   const resolved = path.resolve(String(filePath || '').trim());
-  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+  if (!fs.existsSync(resolved)) {
     throw new Error(`File not found: ${resolved}`);
   }
+  const stat = fs.statSync(resolved);
+  if (!stat.isFile()) {
+    throw new Error(`Not a file: ${resolved}`);
+  }
+
+  const cacheKey = `${resolved}|${stat.mtimeMs}|${stat.size}`;
+  if (fileCache.has(cacheKey)) {
+    const hit = fileCache.get(cacheKey);
+    // Refresh LRU order
+    fileCache.delete(cacheKey);
+    fileCache.set(cacheKey, hit);
+    return { ...hit, cached: true };
+  }
+
   const name = path.basename(resolved);
+  const ext = normalizeExt(name);
   let rawText = '';
-  let format = path.extname(name).replace(/^\./, '').toLowerCase() || 'txt';
-  if (isSupportedDocumentExt(name)) {
-    const parsed = extractDocumentText(resolved, 200000);
+  let format = ext.replace(/^\./, '') || 'txt';
+
+  if (isBinaryDocumentExt(ext)) {
+    const buf = fs.readFileSync(resolved);
+    const parsed = extractDocumentText(buf, name, { maxChars: 2_000_000 });
     rawText = parsed && parsed.text ? parsed.text : '';
     format = (parsed && parsed.format) || format;
   } else {
     rawText = fs.readFileSync(resolved, 'utf8');
   }
-  const res = selectRelevantExcerpt(rawText, query, maxChars);
-  return { file: name, path: resolved, format, ...res };
+
+  const entry = { file: name, path: resolved, ext, format, rawText, size: stat.size };
+  fileCache.set(cacheKey, entry);
+  if (fileCache.size > FILE_CACHE_MAX) {
+    const oldestKey = fileCache.keys().next().value;
+    fileCache.delete(oldestKey);
+  }
+  return { ...entry, cached: false };
+}
+
+function clearFileCache() {
+  fileCache.clear();
+}
+
+function readFileExcerpt(filePath, query = '', maxChars = 4800, options = {}) {
+  const loaded = loadFileTextCached(filePath);
+  const mode = String(options.mode || 'excerpt').toLowerCase();
+
+  if (mode === 'outline') {
+    const res = buildOutline(loaded.rawText, loaded.ext, maxChars);
+    return { file: loaded.file, path: loaded.path, format: loaded.format, mode: 'outline', cached: loaded.cached, ...res };
+  }
+  if (mode === 'range') {
+    const res = readLineRange(loaded.rawText, options.startLine, options.endLine, maxChars);
+    return { file: loaded.file, path: loaded.path, format: loaded.format, mode: 'range', cached: loaded.cached, ...res };
+  }
+
+  const res = selectRelevantExcerpt(loaded.rawText, query, maxChars, {
+    ext: loaded.ext,
+    includeLineHeaders: options.includeLineHeaders,
+  });
+  return { file: loaded.file, path: loaded.path, format: loaded.format, mode: 'excerpt', cached: loaded.cached, ...res };
 }
 
 /**
- * 5. Large log / terminal output compressor (dedupes noise, keeps errors/warnings + head/tail)
+ * 2. Fast local directory search / tree outline (prevents reading dozens of files into context)
  */
-const ERROR_LINE_RE = /(error|exception|fail|failed|fatal|panic|traceback|typeerror|referenceerror|syntaxerror|enoent|econn|warn|warning|assert|at\s+\S+:\d+)/i;
+function collectSearchableFiles(rootDir, opts = {}) {
+  const maxFiles = Math.max(10, Math.min(1000, Number(opts.maxFiles) || 250));
+  const maxFileBytes = Number(opts.maxFileBytes) || 5 * 1024 * 1024;
+  const extFilter = Array.isArray(opts.extensions) && opts.extensions.length > 0
+    ? new Set(opts.extensions.map((e) => normalizeExt(e.startsWith('.') ? e : `.${e}`)))
+    : null;
+
+  const files = [];
+  const stack = [rootDir];
+
+  while (stack.length > 0 && files.length < maxFiles) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+
+    for (const ent of entries) {
+      if (files.length >= maxFiles) break;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (IGNORE_DIRS.has(ent.name) || ent.name.startsWith('.')) continue;
+        stack.push(full);
+      } else if (ent.isFile()) {
+        const ext = normalizeExt(ent.name);
+        if (extFilter && !extFilter.has(ext)) continue;
+        if (!extFilter && !isSupportedDocumentExt(ext)) continue;
+        try {
+          const st = fs.statSync(full);
+          if (st.size > maxFileBytes) continue;
+          files.push({ full, rel: path.relative(rootDir, full).replace(/\\/g, '/'), ext, size: st.size });
+        } catch {
+          // Skip unreadable file
+        }
+      }
+    }
+  }
+  return files;
+}
+
+function searchFiles(dirPath, query = '', options = {}) {
+  const rootDir = path.resolve(String(dirPath || '').trim());
+  if (!fs.existsSync(rootDir) || !fs.statSync(rootDir).isDirectory()) {
+    throw new Error(`Directory not found: ${rootDir}`);
+  }
+
+  const mode = String(options.mode || (query && String(query).trim() ? 'search' : 'tree')).toLowerCase();
+  const maxChars = Math.max(600, Math.min(20000, Number(options.maxChars) || 4500));
+  const maxResults = Math.max(1, Math.min(50, Number(options.maxResults) || 15));
+  const files = collectSearchableFiles(rootDir, options);
+
+  if (mode === 'tree') {
+    const lines = files.map((f) => {
+      const kb = f.size >= 1024 ? `${(f.size / 1024).toFixed(1)}KB` : `${f.size}B`;
+      return `${f.rel} (${kb})`;
+    });
+    let out = lines.join('\n');
+    if (out.length > maxChars) out = out.slice(0, maxChars) + '\n... (file list truncated)';
+    return {
+      root: rootDir,
+      mode: 'tree',
+      scannedFiles: files.length,
+      matchedFiles: files.length,
+      text: out,
+    };
+  }
+
+  const qTerms = extractQueryTerms(query);
+  const rawQueryLower = String(query || '').trim().toLowerCase();
+  if (qTerms.exact.length === 0 && !rawQueryLower) {
+    throw new Error('query is required when mode="search"');
+  }
+
+  const fileMatches = [];
+  for (const f of files) {
+    let loaded;
+    try {
+      loaded = loadFileTextCached(f.full);
+    } catch {
+      continue;
+    }
+    const text = loaded.rawText.replace(/\r\n/g, '\n');
+    const lines = text.split('\n');
+    const lowerText = text.toLowerCase();
+
+    let score = 0;
+    let distinctHits = 0;
+    const relLow = f.rel.toLowerCase();
+
+    for (const term of qTerms.exact) {
+      let matched = false;
+      if (relLow.includes(term)) {
+        score += 3.0;
+        matched = true;
+      }
+      if (lowerText.includes(term)) {
+        score += 2.0;
+        matched = true;
+      }
+      if (matched) distinctHits += 1;
+    }
+    if (rawQueryLower.length >= 3 && lowerText.includes(rawQueryLower)) {
+      score += 4.0;
+    }
+    if (score <= 0) continue;
+
+    if (qTerms.exact.length > 1) {
+      score += (distinctHits / qTerms.exact.length) * 3.5;
+    }
+
+    // Collect top matching lines (up to 3 snippets per file)
+    const lineHits = [];
+    for (let i = 0; i < lines.length; i++) {
+      const lineLow = lines[i].toLowerCase();
+      let lineScore = 0;
+      for (const term of qTerms.exact) {
+        if (lineLow.includes(term)) lineScore += 1;
+      }
+      if (rawQueryLower.length >= 3 && lineLow.includes(rawQueryLower)) lineScore += 2;
+      if (lineScore > 0) {
+        lineHits.push({ lineNo: i + 1, lineScore, text: lines[i].trim().slice(0, 140) });
+      }
+    }
+    lineHits.sort((a, b) => b.lineScore - a.lineScore || a.lineNo - b.lineNo);
+    const topLines = lineHits.slice(0, 3).sort((a, b) => a.lineNo - b.lineNo);
+
+    fileMatches.push({ rel: f.rel, score, totalLines: lines.length, topLines });
+  }
+
+  fileMatches.sort((a, b) => b.score - a.score || a.rel.localeCompare(b.rel));
+  const topFiles = fileMatches.slice(0, maxResults);
+
+  const blocks = [];
+  let used = 0;
+  for (const m of topFiles) {
+    const header = `${m.rel} (${m.totalLines} lines)`;
+    const snippets = m.topLines.map((l) => `  L${l.lineNo}: ${l.text}`).join('\n');
+    const block = snippets ? `${header}\n${snippets}` : header;
+    if (used + block.length + 2 > maxChars && blocks.length > 0) break;
+    blocks.push(block);
+    used += block.length + 2;
+  }
+
+  return {
+    root: rootDir,
+    mode: 'search',
+    scannedFiles: files.length,
+    matchedFiles: fileMatches.length,
+    returnedFiles: blocks.length,
+    text: blocks.length > 0 ? blocks.join('\n\n') : '(No matching files found)',
+  };
+}
+
+/**
+ * 3. Log / terminal / structured JSON compressor
+ *    - Lossless JSON array compaction (columnar dictionary format)
+ *    - ANSI color code stripping
+ *    - Deduplication + error/warning/test-summary preservation + node_modules frame folding
+ */
+const ANSI_RE = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
+const ERROR_LINE_RE = /(error|exception|fail|failed|failing|fatal|panic|traceback|typeerror|referenceerror|syntaxerror|rangeerror|enoent|econn|warn|warning|assert|exit\s+code|at\s+\S+:\d+)/i;
+const SUMMARY_LINE_RE = /(^\s*(?:tests?|suites?|pass(?:ed)?|fail(?:ed)?|skipped|cancelled|duration|total|ok|not ok)\b|[✔✓✗✖✘]|passed.*failed|failed.*passed|\d+\s+passing|\d+\s+failing)/i;
+const INTERNAL_FRAME_RE = /^\s*at\s+.*(?:node_modules|node:internal)/i;
+
+function tryCompactJson(rawText) {
+  const trimmed = rawText.trim();
+  if (!trimmed.startsWith('[') && !trimmed.startsWith('{')) return null;
+  if (trimmed.length < 300) return null;
+
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+
+  let rows = null;
+  let wrapperKey = null;
+  if (Array.isArray(parsed)) {
+    rows = parsed;
+  } else if (parsed && typeof parsed === 'object') {
+    // Handle common { items: [...] } / { data: [...] } / { results: [...] } wrappers
+    const keys = Object.keys(parsed);
+    const arrKey = keys.find((k) => Array.isArray(parsed[k]) && parsed[k].length >= 3);
+    if (arrKey && keys.length <= 5) {
+      rows = parsed[arrKey];
+      wrapperKey = arrKey;
+    }
+  }
+
+  if (!rows || rows.length < 3) return null;
+  if (!rows.every((r) => r && typeof r === 'object' && !Array.isArray(r))) return null;
+
+  const keySet = [];
+  const seen = new Set();
+  for (const r of rows) {
+    for (const k of Object.keys(r)) {
+      if (!seen.has(k)) {
+        seen.add(k);
+        keySet.push(k);
+      }
+    }
+  }
+  if (keySet.length === 0) return null;
+
+  const matrix = rows.map((r) => keySet.map((k) => (k in r ? r[k] : null)));
+  const compactObj = wrapperKey
+    ? {
+        ...Object.fromEntries(Object.entries(parsed).filter(([k]) => k !== wrapperKey)),
+        [wrapperKey]: { _schema: keySet, _rows: matrix },
+      }
+    : { _schema: keySet, _rows: matrix };
+
+  const out = JSON.stringify(compactObj);
+  if (out.length >= trimmed.length) return null;
+
+  const savedPct = Math.max(0, Math.round((1 - out.length / trimmed.length) * 100));
+  return {
+    text: out,
+    originalLines: trimmed.split('\n').length,
+    outputLines: 1,
+    savedPct,
+    mode: 'lossless-json',
+  };
+}
 
 function compressLogText(logText, maxLines = 80) {
-  const raw = String(logText || '').replace(/\r\n/g, '\n');
+  const rawInput = String(logText || '');
+  const jsonCompact = tryCompactJson(rawInput);
+  if (jsonCompact) return jsonCompact;
+
+  const raw = rawInput.replace(ANSI_RE, '').replace(/\r\n/g, '\n');
   const lines = raw.split('\n');
   const limit = Math.max(20, Math.min(300, Number(maxLines) || 80));
   if (lines.length <= limit) {
-    return { text: raw, originalLines: lines.length, outputLines: lines.length, savedPct: 0 };
+    const savedPct = rawInput.length > raw.length
+      ? Math.max(0, Math.round((1 - raw.length / rawInput.length) * 100))
+      : 0;
+    return { text: raw, originalLines: lines.length, outputLines: lines.length, savedPct, mode: 'log' };
   }
 
-  // Deduplicate consecutive identical/near-identical lines
+  // Deduplicate consecutive identical/near-identical lines + fold consecutive internal stack frames
   const deduped = [];
   let prevNorm = '';
   let repeatCount = 0;
+  let internalFrameCount = 0;
+
+  const flushRepeats = () => {
+    if (repeatCount > 0) {
+      deduped.push(`  ... (repeated ${repeatCount} more times)`);
+      repeatCount = 0;
+    }
+  };
+  const flushInternalFrames = () => {
+    if (internalFrameCount > 0) {
+      deduped.push(`    ... (${internalFrameCount} internal/node_modules stack frames folded)`);
+      internalFrameCount = 0;
+    }
+  };
+
   for (const line of lines) {
+    if (INTERNAL_FRAME_RE.test(line)) {
+      flushRepeats();
+      internalFrameCount += 1;
+      prevNorm = '';
+      continue;
+    }
+    flushInternalFrames();
+
     const norm = line.replace(/\d{2}:\d{2}:\d{2}(\.\d+)?/g, '<TIME>').replace(/\b\d+\b/g, '<N>').trim();
     if (norm && norm === prevNorm) {
       repeatCount += 1;
       continue;
     }
-    if (repeatCount > 0) {
-      deduped.push(`  ... (repeated ${repeatCount} more times)`);
-      repeatCount = 0;
-    }
+    flushRepeats();
     deduped.push(line);
     prevNorm = norm;
   }
-  if (repeatCount > 0) deduped.push(`  ... (repeated ${repeatCount} more times)`);
+  flushInternalFrames();
+  flushRepeats();
 
   if (deduped.length <= limit) {
     const out = deduped.join('\n');
-    const savedPct = Math.max(0, Math.round((1 - out.length / Math.max(1, raw.length)) * 100));
-    return { text: out, originalLines: lines.length, outputLines: deduped.length, savedPct };
+    const savedPct = Math.max(0, Math.round((1 - out.length / Math.max(1, rawInput.length)) * 100));
+    return { text: out, originalLines: lines.length, outputLines: deduped.length, savedPct, mode: 'log' };
   }
 
   const headCount = Math.min(12, Math.floor(limit * 0.2));
@@ -172,7 +935,7 @@ function compressLogText(logText, maxLines = 80) {
 
   for (let i = headCount; i < deduped.length - tailCount; i++) {
     if (keepIdx.size >= limit) break;
-    if (ERROR_LINE_RE.test(deduped[i])) {
+    if (ERROR_LINE_RE.test(deduped[i]) || SUMMARY_LINE_RE.test(deduped[i])) {
       if (i > 0) keepIdx.add(i - 1);
       keepIdx.add(i);
       if (i + 1 < deduped.length) keepIdx.add(i + 1);
@@ -188,16 +951,25 @@ function compressLogText(logText, maxLines = 80) {
     outLines.push(deduped[sorted[i]]);
   }
   const out = outLines.join('\n');
-  const savedPct = Math.max(0, Math.round((1 - out.length / Math.max(1, raw.length)) * 100));
-  return { text: out, originalLines: lines.length, outputLines: outLines.length, savedPct };
+  const savedPct = Math.max(0, Math.round((1 - out.length / Math.max(1, rawInput.length)) * 100));
+  return { text: out, originalLines: lines.length, outputLines: outLines.length, savedPct, mode: 'log' };
 }
 
 /**
- * 2-4. Plan-and-Budget (ICLR 2026) + TALE (ACL 2025) + CONCISON (AACL 2026)
+ * 4. Plan-and-Budget (ICLR 2026) + TALE (ACL 2025) + CONCISON (AACL 2026)
+ *    with strict quality-preservation guardrails.
  */
 const LITE_RE = /(번역|영어로|한국어로|translate|오타|맞춤법|요약|summarize|tldr|json|csv|뜻이\s*뭐|단축키)/i;
 const PRO_RE = /(아키텍처|시스템\s*설계|디버깅|메모리\s*누수|데드락|race\s*condition|전체\s*리팩토링|성능\s*최적화|보안\s*감사|알고리즘\s*최적화|architecture|deadlock|refactor)/i;
 const DETAIL_RE = /(자세히|상세히|길게|전부|빠짐없이|구체적으로|detailed|in-depth|comprehensive)/i;
+
+function estimateTokens(text) {
+  const s = String(text || '');
+  if (!s) return 0;
+  const koChars = (s.match(/[가-힣]/g) || []).length;
+  const otherChars = s.length - koChars;
+  return Math.max(1, Math.round(koChars * 0.75 + otherChars * 0.28));
+}
 
 function evaluateBudget(prompt, concise = false) {
   const text = String(prompt || '').trim();
@@ -215,23 +987,37 @@ function evaluateBudget(prompt, concise = false) {
 
   let guidance = '';
   if (tier === 'lite') {
-    const words = wantsDetail ? '' : ' Target ~150-300 words.';
-    guidance = `Token budget: LOW (TALE/CONCISON).${words} Skip planning overhead and repeated self-checking; answer directly and stop as soon as the goal is met.`;
+    const words = wantsDetail ? '' : ' Target ~120-250 words.';
+    guidance = `Token budget: LOW (TALE/CONCISON).${words} Skip planning overhead and repeated self-checking; answer directly without cutting factual accuracy.`;
   } else if (tier === 'pro') {
-    guidance = 'Token budget: HIGH (Plan-and-Budget). Decompose into brief sub-steps, pass trivial parts with minimal tokens, concentrate deep reasoning on core bottlenecks and edge cases, and avoid circular re-verification.';
+    guidance = 'Token budget: HIGH (Plan-and-Budget). Decompose into brief sub-steps, pass trivial parts tersely, concentrate full reasoning depth on core bottlenecks and edge cases, and avoid circular re-verification.';
   } else {
-    const words = wantsDetail ? '' : ' Target ~350-700 words.';
-    guidance = `Token budget: MEDIUM (TALE/CONCISON).${words} Be structured and accurate without redundant re-checking or repetitive closing summaries.`;
+    const words = wantsDetail ? '' : ' Target ~300-600 words.';
+    guidance = `Token budget: MEDIUM (TALE/CONCISON).${words} Keep full technical precision and completeness while removing filler and repetitive closing summaries.`;
   }
   if (concise) {
-    guidance += ' [Concise Mode: Skip greetings, filler, and repetitive summaries; lead with the answer or essential code.]';
+    guidance += ' [Concise Mode: Strip greetings/filler only; NEVER omit required logic, code, or key details.]';
   }
-  return { score, recommendedTier: tier, recommendedEffort: effort, guidance };
+  return {
+    score,
+    recommendedTier: tier,
+    recommendedEffort: effort,
+    estimatedInputTokens: estimateTokens(text),
+    qualityGuardrail: 'Trim filler & irrelevant input only; preserve reasoning depth, accuracy, and deliverable completeness.',
+    guidance,
+  };
 }
 
 module.exports = {
+  tokenizeText,
+  extractQueryTerms,
+  buildOutline,
+  readLineRange,
   selectRelevantExcerpt,
   readFileExcerpt,
+  searchFiles,
   compressLogText,
   evaluateBudget,
+  estimateTokens,
+  clearFileCache,
 };

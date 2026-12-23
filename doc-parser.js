@@ -13,9 +13,22 @@ const TEXT_EXTENSIONS = new Set([
 
 const DOC_EXTENSIONS = new Set(['.pdf', '.docx', '.hwp', '.hwpx']);
 
-function isSupportedDocumentExt(ext) {
-  const e = String(ext || '').toLowerCase();
+function normalizeExt(extOrFile) {
+  const s = String(extOrFile || '').trim().toLowerCase();
+  if (!s) return '';
+  if (s.startsWith('.') && !s.includes('/') && !s.includes('\\') && s.indexOf('.', 1) === -1) {
+    return s;
+  }
+  return path.extname(s).toLowerCase();
+}
+
+function isSupportedDocumentExt(extOrFile) {
+  const e = normalizeExt(extOrFile);
   return TEXT_EXTENSIONS.has(e) || DOC_EXTENSIONS.has(e);
+}
+
+function isBinaryDocumentExt(extOrFile) {
+  return DOC_EXTENSIONS.has(normalizeExt(extOrFile));
 }
 
 function decodeXmlEntities(str) {
@@ -424,17 +437,18 @@ function sanitizeExtractedText(str) {
 
 function isReadablePdfText(str) {
   const compact = String(str || '').replace(/\s+/g, '');
-  if (compact.length < 12) return false;
+  if (compact.length < 4) return false;
   // Count standard printable ASCII, Korean Hangul, CJK, and common punctuation
   const readable = (compact.match(/[A-Za-z0-9\uAC00-\uD7A3\u3131-\u318E\u4E00-\u9FFF.,!?;:()[\]{}'"`~@#$%^&*+=_\-/<>\\|]/g) || []).length;
   return readable / compact.length >= 0.72;
 }
 
 /**
- * Extract readable text from an uploaded buffer based on filename extension.
+ * Extract readable text from a buffer based on filename extension.
+ * Pass { maxChars: 0 } or a higher limit when the caller performs its own excerpting.
  */
-function extractDocumentText(buf, fileName = '') {
-  const ext = path.extname(String(fileName || '')).toLowerCase();
+function extractDocumentText(buf, fileName = '', options = {}) {
+  const ext = normalizeExt(fileName);
   let text = '';
   let format = ext.replace(/^\./, '') || 'text';
 
@@ -454,8 +468,10 @@ function extractDocumentText(buf, fileName = '') {
   }
 
   text = sanitizeExtractedText(text);
-  const truncated = text.length > MAX_EXTRACTED_CHARS;
-  const finalText = truncated ? text.slice(0, MAX_EXTRACTED_CHARS) + '\n... (내용이 길어 일부 생략됨)' : text;
+  const rawMax = options && options.maxChars !== undefined ? Number(options.maxChars) : MAX_EXTRACTED_CHARS;
+  const maxChars = Number.isFinite(rawMax) ? rawMax : MAX_EXTRACTED_CHARS;
+  const truncated = maxChars > 0 && text.length > maxChars;
+  const finalText = truncated ? text.slice(0, maxChars) + '\n... (내용이 길어 일부 생략됨)' : text;
   return {
     format,
     text: finalText,
@@ -467,7 +483,9 @@ function extractDocumentText(buf, fileName = '') {
 module.exports = {
   TEXT_EXTENSIONS,
   DOC_EXTENSIONS,
+  normalizeExt,
   isSupportedDocumentExt,
+  isBinaryDocumentExt,
   extractDocumentText,
   extractDocxText,
   extractHwpxText,

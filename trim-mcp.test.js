@@ -5,13 +5,78 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const { spawn } = require('node:child_process');
 
 const {
+  tokenizeText,
   selectRelevantExcerpt,
+  readFileExcerpt,
+  searchFiles,
   compressLogText,
   evaluateBudget,
+  clearFileCache,
 } = require('./trim-core');
+
+/**
+ * Helper: Build a minimal valid ZIP archive (stored method 0) in pure Node.js
+ * for testing real .docx and .hwpx extraction end-to-end.
+ */
+function buildMiniZip(entries) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (const [name, content] of Object.entries(entries)) {
+    const nameBuf = Buffer.from(name, 'utf8');
+    const dataBuf = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(0, 8); // stored
+    local.writeUInt32LE(dataBuf.length, 18);
+    local.writeUInt32LE(dataBuf.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+    localParts.push(local, nameBuf, dataBuf);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt32LE(dataBuf.length, 20);
+    central.writeUInt32LE(dataBuf.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centralParts.push(central, nameBuf);
+
+    offset += local.length + nameBuf.length + dataBuf.length;
+  }
+
+  const centralBuf = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(Object.keys(entries).length, 8);
+  eocd.writeUInt16LE(Object.keys(entries).length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+
+  return Buffer.concat([...localParts, centralBuf, eocd]);
+}
+
+function buildMiniPdf(text) {
+  const escaped = text.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+  const streamData = zlib.deflateSync(Buffer.from(`BT /F1 12 Tf (${escaped}) Tj ET`, 'latin1'));
+  return Buffer.concat([
+    Buffer.from('%PDF-1.4\n1 0 obj\n<< /Length ' + streamData.length + ' /Filter /FlateDecode >>\nstream\n', 'latin1'),
+    streamData,
+    Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+  ]);
+}
 
 test('selectRelevantExcerpt returns full text when within maxChars', () => {
   const shortText = 'Hello world\nThis is a short document.';
@@ -21,41 +86,187 @@ test('selectRelevantExcerpt returns full text when within maxChars', () => {
   assert.equal(res.savedPct, 0);
 });
 
-test('selectRelevantExcerpt extracts query-relevant chunks and reduces size', () => {
-  const filler = Array.from({ length: 40 }, (_, i) => `Paragraph ${i}: unrelated boilerplate text about weather and sports.`).join('\n\n');
-  const target = 'CRITICAL AUTH BUG: OAuth2 refresh_token rotation fails with HTTP 401 when clock skew exceeds 60 seconds.';
+test('BM25 + Korean stemming + camelCase tokenizer matches semantic variants accurately', () => {
+  const { exact } = tokenizeText('토큰을 refreshAuthToken 방식으로 절감합니다');
+  assert.ok(exact.includes('토큰'), 'should stem Korean particle 토큰을 -> 토큰');
+  assert.ok(exact.includes('refresh'), 'should split camelCase');
+  assert.ok(exact.includes('auth'), 'should split camelCase');
+  assert.ok(exact.includes('token'), 'should split camelCase');
+
+  const filler = Array.from({ length: 35 }, (_, i) => `문단 ${i}: 일반적인 날씨와 스포츠 기사 내용입니다.`).join('\n\n');
+  const target = '핵심 인증 버그: refreshAuthToken 함수가 만료 60초 전 토큰 갱신에 실패합니다.';
   const fullText = `${filler}\n\n${target}\n\n${filler}`;
 
-  const res = selectRelevantExcerpt(fullText, 'OAuth2 refresh_token HTTP 401 clock skew', 1500);
+  const res = selectRelevantExcerpt(fullText, 'auth token 갱신을 실패하는 버그', 1500);
   assert.equal(res.sliced, true);
-  assert.ok(res.text.includes('OAuth2 refresh_token'), 'excerpt should include matching target chunk');
-  assert.ok(res.outputChars < res.originalChars, 'excerpt should be shorter than original');
-  assert.ok(res.savedPct > 50, 'should save >50% characters');
+  assert.ok(res.text.includes('refreshAuthToken'), 'BM25 + camelCase + Korean stemming should find target chunk');
+  assert.ok(res.savedPct > 40, 'should significantly reduce size');
 });
 
-test('compressLogText collapses repeated lines and keeps error context', () => {
+test('readFileExcerpt parses large DOCX, HWPX, and PDF beyond 12,000 chars without truncation bug', () => {
+  clearFileCache();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-doc-test-'));
+  try {
+    // 1. Large DOCX (> 20,000 chars) with target near the very end
+    const fillerParas = Array.from(
+      { length: 220 },
+      (_, i) => `<w:p><w:r><w:t>Filler paragraph ${i}: routine meeting schedule and office logistics.</w:t></w:r></w:p>`
+    ).join('');
+    const targetPara = '<w:p><w:r><w:t>SPECIAL CLAUSE 99: Patent royalty rate is 3.5 percent for APAC territory.</w:t></w:r></w:p>';
+    const docxPath = path.join(tmpDir, 'contract.docx');
+    fs.writeFileSync(docxPath, buildMiniZip({ 'word/document.xml': `<w:document><w:body>${fillerParas}${targetPara}</w:body></w:document>` }));
+
+    const docxRes = readFileExcerpt(docxPath, 'patent royalty rate APAC', 1600);
+    assert.equal(docxRes.format, 'docx');
+    assert.equal(docxRes.cached, false);
+    assert.ok(docxRes.originalChars > 15000, 'should extract full >15k chars instead of pre-truncating at 12k');
+    assert.ok(docxRes.text.includes('Patent royalty rate is 3.5 percent'), 'should locate clause past 12k chars');
+
+    // Second read should hit mtime cache
+    const docxRes2 = readFileExcerpt(docxPath, 'patent royalty rate APAC', 1600);
+    assert.equal(docxRes2.cached, true);
+
+    // 2. HWPX parsing
+    const hwpxPath = path.join(tmpDir, 'spec.hwpx');
+    const hwpxXml =
+      '<hs:sec>' +
+      '<hp:p><hp:run><hp:t>제1조 목적: 본 문서는 테스트용 명세서입니다.</hp:t></hp:run></hp:p>' +
+      '<hp:p><hp:run><hp:t>제2조 청구항: 인공지능 기반 토큰 압축 장치에 관한 핵심 구성요소.</hp:t></hp:run></hp:p>' +
+      '</hs:sec>';
+    fs.writeFileSync(hwpxPath, buildMiniZip({ 'Contents/section0.xml': hwpxXml }));
+    const hwpxRes = readFileExcerpt(hwpxPath, '토큰 압축 청구항', 1200);
+    assert.equal(hwpxRes.format, 'hwpx');
+    assert.ok(hwpxRes.text.includes('토큰 압축 장치'));
+
+    // 3. PDF parsing
+    const pdfPath = path.join(tmpDir, 'brief.pdf');
+    fs.writeFileSync(pdfPath, buildMiniPdf('Quarterly Revenue Report: Net margin improved to 24 percent.'));
+    const pdfRes = readFileExcerpt(pdfPath, 'net margin revenue', 1200);
+    assert.equal(pdfRes.format, 'pdf');
+    assert.ok(pdfRes.text.includes('Net margin improved to 24 percent'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('code-aware chunking, outline mode, and lossless range mode work accurately', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-code-test-'));
+  const codePath = path.join(tmpDir, 'service.js');
+  try {
+    const funcs = [];
+    for (let i = 1; i <= 25; i++) {
+      funcs.push(
+        `function helperTask${i}(input) {\n` +
+        `  const stepA = input + ${i};\n` +
+        `  const stepB = stepA * 2;\n` +
+        `  const stepC = stepB - 1;\n` +
+        `  const stepD = String(stepC);\n` +
+        `  return stepD;\n` +
+        `}`
+      );
+    }
+    funcs.push(
+      `async function rotateSessionJwt(userId, secretKey) {\n` +
+      `  const expiresAt = Date.now() + 3600_000;\n` +
+      `  return { userId, token: secretKey + ':' + expiresAt, expiresAt };\n` +
+      `}`
+    );
+    fs.writeFileSync(codePath, funcs.join('\n\n'), 'utf8');
+
+    const outline = readFileExcerpt(codePath, '', 2000, { mode: 'outline' });
+    assert.equal(outline.mode, 'outline');
+    assert.ok(outline.text.includes('rotateSessionJwt'), 'outline should list symbol name');
+    assert.ok(outline.savedPct > 60, 'outline should save >60% chars');
+
+    const excerpt = readFileExcerpt(codePath, 'rotate session jwt secret', 1400, { mode: 'excerpt' });
+    assert.ok(excerpt.text.includes('rotateSessionJwt'), 'excerpt should find matching function');
+    assert.match(excerpt.text, /\[L\d+-L\d+/, 'code excerpt should annotate line ranges');
+
+    // Find line of rotateSessionJwt from outline and read losslessly with range mode
+    const m = outline.text.match(/L(\d+):.*rotateSessionJwt/);
+    assert.ok(m, 'outline should report exact line number');
+    const lineNum = Number(m[1]);
+    const range = readFileExcerpt(codePath, '', 2000, { mode: 'range', startLine: lineNum, endLine: lineNum + 4 });
+    assert.equal(range.mode, 'range');
+    assert.ok(range.text.includes(`${lineNum}: async function rotateSessionJwt`));
+    assert.ok(range.text.includes('expiresAt = Date.now() + 3600_000;'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('searchFiles searches project directory, skips node_modules, and supports tree mode', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-search-test-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'src'));
+    fs.mkdirSync(path.join(tmpDir, 'node_modules', 'pkg'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'src', 'billing.js'), 'function calculateDiscount(price) {\n  return price * 0.85;\n}\n', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'src', 'readme.md'), '# Project Docs\nBilling discount rules.\n', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'node_modules', 'pkg', 'ignored.js'), 'function calculateDiscount() {}\n', 'utf8');
+
+    const tree = searchFiles(tmpDir, '', { mode: 'tree' });
+    assert.equal(tree.mode, 'tree');
+    assert.ok(tree.text.includes('src/billing.js'));
+    assert.ok(!tree.text.includes('node_modules'), 'must ignore node_modules');
+
+    const found = searchFiles(tmpDir, 'calculateDiscount price', { mode: 'search' });
+    assert.equal(found.mode, 'search');
+    assert.ok(found.text.includes('src/billing.js'));
+    assert.ok(found.text.includes('L1: function calculateDiscount'));
+    assert.ok(!found.text.includes('node_modules'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('compressLogText strips ANSI, folds node_modules frames, keeps summaries, and losslessly compacts JSON arrays', () => {
+  // 1. Verbose log with ANSI codes + node_modules stack frames + test summary
   const lines = [
-    'Starting build...',
-    ...Array.from({ length: 30 }, () => 'INFO downloading dependency package-xyz'),
-    'Step 2: compiling',
-    'ERROR: Cannot find module "./missing-file"',
+    '\x1b[32mStarting test suite...\x1b[0m',
+    ...Array.from({ length: 30 }, () => '\x1b[90mINFO downloading dependency package-xyz\x1b[0m'),
+    '\x1b[31mERROR: Cannot find module "./missing-file"\x1b[0m',
     '    at Object.<anonymous> (/app/index.js:12:5)',
+    '    at Module._compile (node:internal/modules/cjs/loader:1358:14)',
+    '    at Function.Module._load (/app/node_modules/pkg/index.js:42:9)',
+    '    at Module.require (node:internal/modules/cjs/loader:1143:19)',
     ...Array.from({ length: 40 }, (_, i) => `DEBUG trace line ${i}`),
+    'Tests: 14 passed, 1 failed, 15 total',
     'Build failed with exit code 1',
   ];
-  const raw = lines.join('\n');
-  const res = compressLogText(raw, 30);
+  const res = compressLogText(lines.join('\n'), 30);
+  assert.equal(res.mode, 'log');
+  assert.ok(!res.text.includes('\x1b['), 'ANSI escape codes must be stripped');
+  assert.ok(res.text.includes('ERROR: Cannot find module'), 'error must be preserved');
+  assert.ok(res.text.includes('/app/index.js:12:5'), 'user stack frame must be preserved');
+  assert.ok(res.text.includes('internal/node_modules stack frames folded'), 'internal frames should be folded');
+  assert.ok(res.text.includes('14 passed, 1 failed'), 'test summary must be preserved');
 
-  assert.ok(res.outputLines < res.originalLines, 'compressed log should have fewer lines');
-  assert.ok(res.text.includes('ERROR: Cannot find module'), 'error line must be preserved');
-  assert.ok(res.text.includes('Build failed'), 'tail line must be preserved');
-  assert.ok(res.savedPct > 20, 'should save >20%');
+  // 2. Lossless JSON array compaction
+  const records = Array.from({ length: 20 }, (_, i) => ({
+    transaction_id: `tx_${i}`,
+    customer_email: `user${i}@example.com`,
+    subscription_plan: i % 2 === 0 ? 'free' : 'pro',
+    monthly_token_quota: i * 1000,
+  }));
+  const rawJson = JSON.stringify(records, null, 2);
+  const jsonRes = compressLogText(rawJson);
+  assert.equal(jsonRes.mode, 'lossless-json');
+  assert.ok(jsonRes.savedPct > 40, 'columnar JSON compaction should save >40% chars');
+
+  // Verify 100% lossless round-trip reconstruction
+  const compacted = JSON.parse(jsonRes.text);
+  const reconstructed = compacted._rows.map((row) =>
+    Object.fromEntries(compacted._schema.map((k, idx) => [k, row[idx]]))
+  );
+  assert.deepEqual(reconstructed, records);
 });
 
-test('evaluateBudget classifies lite, standard, and pro prompts', () => {
-  const lite = evaluateBudget('영어로 번역해줘: 안녕하세요');
+test('evaluateBudget classifies tiers and includes quality guardrail + token estimate', () => {
+  const lite = evaluateBudget('영어로 번역해줘: 안녕하세요', true);
   assert.equal(lite.recommendedTier, 'lite');
   assert.equal(lite.recommendedEffort, 'low');
+  assert.ok(lite.estimatedInputTokens > 0);
+  assert.ok(lite.qualityGuardrail.includes('preserve reasoning depth'));
 
   const pro = evaluateBudget(
     'Design a distributed multi-region architecture for our payment service, fix the deadlock, and refactor the migration plan step by step with failure recovery. ' + 'x'.repeat(250)
@@ -65,10 +276,11 @@ test('evaluateBudget classifies lite, standard, and pro prompts', () => {
   assert.ok(pro.guidance.includes('Plan-and-Budget'));
 });
 
-test('MCP stdio server handles initialize, tools/list, and tools/call end-to-end', async () => {
-  const tmpFile = path.join(os.tmpdir(), `trim-mcp-test-${Date.now()}.txt`);
-  const filler = 'Unrelated filler line about gardening and cooking.\n'.repeat(120);
-  fs.writeFileSync(tmpFile, `${filler}\n\nTARGET_SECRET_TOKEN: trim_mcp_verified_ok\n\n${filler}`, 'utf8');
+test('MCP stdio server handles all 4 tools via newline-delimited JSON-RPC and Content-Length UTF-8 framing', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-mcp-e2e-'));
+  const tmpFile = path.join(tmpDir, 'sample.js');
+  const filler = Array.from({ length: 40 }, (_, i) => `function filler${i}() { return ${i}; }\n`).join('\n');
+  fs.writeFileSync(tmpFile, `${filler}\nfunction verifyKoreanToken() {\n  return '한글_검증_성공_ok';\n}\n`, 'utf8');
 
   const serverPath = path.join(__dirname, 'mcp-server.js');
   const child = spawn(process.execPath, [serverPath], { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -106,15 +318,21 @@ test('MCP stdio server handles initialize, tools/list, and tools/call end-to-end
       jsonrpc: '2.0',
       id: 1,
       method: 'initialize',
-      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } },
+      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '2.0' } },
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
+    assert.equal(initRes.result.serverInfo.version, '2.0.0');
 
     send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
     const listRes = await waitForId(2);
     const toolNames = listRes.result.tools.map((t) => t.name).sort();
-    assert.deepEqual(toolNames, ['trim_budget_check', 'trim_compress_log', 'trim_read_excerpt']);
+    assert.deepEqual(toolNames, [
+      'trim_budget_check',
+      'trim_compress_log',
+      'trim_read_excerpt',
+      'trim_search_files',
+    ]);
 
     send({
       jsonrpc: '2.0',
@@ -122,38 +340,85 @@ test('MCP stdio server handles initialize, tools/list, and tools/call end-to-end
       method: 'tools/call',
       params: {
         name: 'trim_read_excerpt',
-        arguments: { path: tmpFile, query: 'TARGET_SECRET_TOKEN', maxChars: 1500 },
+        arguments: { path: tmpFile, mode: 'outline' },
       },
     });
-    const readRes = await waitForId(3);
-    const readText = readRes.result.content[0].text;
-    assert.ok(readText.includes('trim_mcp_verified_ok'), 'tool should return matching excerpt');
+    const outlineRes = await waitForId(3);
+    assert.ok(outlineRes.result.content[0].text.includes('verifyKoreanToken'));
 
     send({
       jsonrpc: '2.0',
       id: 4,
       method: 'tools/call',
       params: {
-        name: 'trim_compress_log',
-        arguments: { text: 'INFO ok\n'.repeat(50) + 'ERROR boom\n', maxLines: 30 },
+        name: 'trim_search_files',
+        arguments: { dir: tmpDir, query: '한글_검증_성공' },
       },
     });
-    const logRes = await waitForId(4);
-    assert.ok(logRes.result.content[0].text.includes('ERROR boom'));
+    const searchRes = await waitForId(4);
+    assert.ok(searchRes.result.content[0].text.includes('sample.js'));
 
     send({
       jsonrpc: '2.0',
       id: 5,
       method: 'tools/call',
       params: {
+        name: 'trim_compress_log',
+        arguments: { text: 'INFO ok\n'.repeat(50) + 'ERROR boom\n', maxLines: 30 },
+      },
+    });
+    const logRes = await waitForId(5);
+    assert.ok(logRes.result.content[0].text.includes('ERROR boom'));
+
+    send({
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'tools/call',
+      params: {
         name: 'trim_budget_check',
         arguments: { prompt: '영어로 번역해줘: 안녕', concise: true },
       },
     });
-    const budgetRes = await waitForId(5);
+    const budgetRes = await waitForId(6);
     assert.ok(budgetRes.result.content[0].text.includes('"recommendedTier": "lite"'));
   } finally {
     child.kill();
-    try { fs.unlinkSync(tmpFile); } catch {}
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // Also test byte-accurate Content-Length framing with Korean multibyte characters
+  const child2 = spawn(process.execPath, [serverPath], { stdio: ['pipe', 'pipe', 'pipe'] });
+  try {
+    const framedReply = await new Promise((resolve, reject) => {
+      let outBuf = Buffer.alloc(0);
+      const timer = setTimeout(() => reject(new Error('Content-Length framing timeout')), 5000);
+      child2.stdout.on('data', (chunk) => {
+        outBuf = Buffer.concat([outBuf, chunk]);
+        const idx = outBuf.indexOf(Buffer.from('\r\n\r\n'));
+        if (idx !== -1) {
+          const header = outBuf.subarray(0, idx).toString('ascii');
+          const m = header.match(/Content-Length:\s*(\d+)/i);
+          if (m) {
+            const len = parseInt(m[1], 10);
+            if (outBuf.length >= idx + 4 + len) {
+              clearTimeout(timer);
+              resolve(JSON.parse(outBuf.subarray(idx + 4, idx + 4 + len).toString('utf8')));
+            }
+          }
+        }
+      });
+      const payload = JSON.stringify({
+        jsonrpc: '2.0',
+        id: 99,
+        method: 'tools/call',
+        params: { name: 'trim_budget_check', arguments: { prompt: '한글 멀티바이트 프레이밍 테스트', concise: true } },
+      });
+      const byteLen = Buffer.byteLength(payload, 'utf8');
+      child2.stdin.write(`Content-Length: ${byteLen}\r\n\r\n${payload}`);
+    });
+    assert.equal(framedReply.id, 99);
+    assert.ok(framedReply.result.content[0].text.includes('"recommendedTier"'));
+  } finally {
+    child2.kill();
   }
 });

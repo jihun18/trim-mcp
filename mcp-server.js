@@ -2,42 +2,76 @@
 'use strict';
 
 /**
- * TRIM MCP Server (Model Context Protocol — JSON-RPC 2.0 over stdio)
+ * TRIM MCP Server v2.0 (Model Context Protocol — JSON-RPC 2.0 over stdio)
  * Zero external npm dependencies (Node.js 22+ built-ins only).
- * Works with Antigravity, OpenAI Codex CLI, Claude Code, and Cursor.
+ * Works with Claude Desktop (Free/Pro), Claude Code, Antigravity, OpenAI Codex CLI, and Cursor.
  */
 
-const { readFileExcerpt, compressLogText, evaluateBudget } = require('./trim-core');
+const {
+  readFileExcerpt,
+  searchFiles,
+  compressLogText,
+  evaluateBudget,
+} = require('./trim-core');
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '1.0.0',
+  version: '2.0.0',
 };
 
+// Keep tool schemas concise so MCP definitions themselves consume minimal tokens per turn.
 const TOOLS = [
   {
     name: 'trim_read_excerpt',
     description:
-      'Read a large local file (code, log, TXT, MD, PDF, DOCX, HWP/HWPX) and return ONLY the query-relevant excerpt (LongLLMLingua-style compression, 50-80% fewer input tokens). Use this instead of reading huge files in full.',
+      'Read a local file (code, TXT, MD, PDF, DOCX, HWPX, HWP) without wasting tokens. Modes: "excerpt" (BM25 + Korean/code query excerpt with line numbers), "outline" (symbols/headings map, ~95% smaller), or "range" (lossless exact startLine-endLine slice).',
     inputSchema: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'Absolute or relative path to the local file.' },
-        query: { type: 'string', description: 'User question or keywords to prioritize relevant sections.' },
-        maxChars: { type: 'number', description: 'Maximum characters to return (default 4800, range 600-20000).' },
+        path: { type: 'string', description: 'Local file path.' },
+        query: { type: 'string', description: 'Keywords or question (used in excerpt mode).' },
+        mode: {
+          type: 'string',
+          enum: ['excerpt', 'outline', 'range'],
+          description: 'Reading mode (default: excerpt).',
+        },
+        startLine: { type: 'number', description: 'Start line for range mode (1-based).' },
+        endLine: { type: 'number', description: 'End line for range mode (1-based).' },
+        maxChars: { type: 'number', description: 'Max output chars (default 4800, range 600-24000).' },
       },
       required: ['path'],
     },
   },
   {
-    name: 'trim_compress_log',
+    name: 'trim_search_files',
     description:
-      'Compress a verbose terminal log, build output, or stack trace by deduplicating repeated lines and preserving errors, warnings, head, and tail.',
+      'Search a local folder (code, docs, PDF/DOCX/HWPX/HWP; auto-skips node_modules/.git/dist) and return ranked file paths + matching line snippets, or a compact file tree (mode="tree").',
     inputSchema: {
       type: 'object',
       properties: {
-        text: { type: 'string', description: 'Raw log or command output text to compress.' },
-        maxLines: { type: 'number', description: 'Target maximum output lines (default 80, range 20-300).' },
+        dir: { type: 'string', description: 'Directory path to search.' },
+        query: { type: 'string', description: 'Search query (omit for tree mode).' },
+        mode: { type: 'string', enum: ['search', 'tree'], description: 'Default: search if query given, else tree.' },
+        extensions: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional extension filter, e.g. [".ts", ".md", ".pdf"].',
+        },
+        maxResults: { type: 'number', description: 'Max matched files (default 15).' },
+        maxChars: { type: 'number', description: 'Max output chars (default 4500).' },
+      },
+      required: ['dir'],
+    },
+  },
+  {
+    name: 'trim_compress_log',
+    description:
+      'Compress verbose logs/stack traces (strips ANSI, dedupes repeats, folds node_modules frames, keeps errors & test summaries) OR losslessly compacts repetitive JSON arrays into columnar schema+rows.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'Raw log, terminal output, or JSON string.' },
+        maxLines: { type: 'number', description: 'Max lines for log mode (default 80, range 20-300).' },
       },
       required: ['text'],
     },
@@ -45,12 +79,12 @@ const TOOLS = [
   {
     name: 'trim_budget_check',
     description:
-      'Score task complexity (0-100) and return Plan-and-Budget (ICLR 2026), TALE (ACL 2025), and CONCISON (AACL 2026) token-budget guidance to prevent overthinking.',
+      'Score task complexity (0-100) and return quality-preserving TALE / Plan-and-Budget / CONCISON token guidance.',
     inputSchema: {
       type: 'object',
       properties: {
-        prompt: { type: 'string', description: 'The user prompt or task description.' },
-        concise: { type: 'boolean', description: 'Enable Concise Output Mode (skip filler/greetings).' },
+        prompt: { type: 'string', description: 'Prompt or task description.' },
+        concise: { type: 'boolean', description: 'Strip filler while preserving full technical accuracy.' },
       },
       required: ['prompt'],
     },
@@ -106,15 +140,44 @@ function handleRequest(req) {
     try {
       let textResult = '';
       if (toolName === 'trim_read_excerpt') {
-        const res = readFileExcerpt(args.path, args.query || '', args.maxChars || 4800);
-        textResult =
-          `[TRIM Excerpt: ${res.file} (${res.format.toUpperCase()}) · ${res.originalChars.toLocaleString()} -> ${res.outputChars.toLocaleString()} chars (-${res.savedPct}%)]\n\n` +
-          res.text;
+        const res = readFileExcerpt(args.path, args.query || '', args.maxChars, {
+          mode: args.mode || 'excerpt',
+          startLine: args.startLine,
+          endLine: args.endLine,
+        });
+        const cacheTag = res.cached ? ' · cached' : '';
+        if (res.mode === 'outline') {
+          textResult =
+            `[TRIM Outline: ${res.file} (${res.format.toUpperCase()}) · ${res.totalLines} lines · ${res.outlineItems} items · -${res.savedPct}%${cacheTag}]\n\n` +
+            res.text;
+        } else if (res.mode === 'range') {
+          textResult =
+            `[TRIM Range: ${res.file} (${res.format.toUpperCase()}) · L${res.startLine}-L${res.endLine}/${res.totalLines} · -${res.savedPct}%${cacheTag}]\n\n` +
+            res.text;
+        } else {
+          textResult =
+            `[TRIM Excerpt: ${res.file} (${res.format.toUpperCase()}) · ${res.originalChars.toLocaleString()} -> ${res.outputChars.toLocaleString()} chars (-${res.savedPct}%)${cacheTag}]\n\n` +
+            res.text;
+        }
+      } else if (toolName === 'trim_search_files') {
+        const res = searchFiles(args.dir, args.query || '', {
+          mode: args.mode,
+          extensions: args.extensions,
+          maxResults: args.maxResults,
+          maxChars: args.maxChars,
+        });
+        const header =
+          res.mode === 'tree'
+            ? `[TRIM Tree: ${res.root} · ${res.scannedFiles} files]`
+            : `[TRIM Search: ${res.root} · ${res.matchedFiles}/${res.scannedFiles} files matched]`;
+        textResult = `${header}\n\n${res.text}`;
       } else if (toolName === 'trim_compress_log') {
         const res = compressLogText(args.text || '', args.maxLines || 80);
-        textResult =
-          `[TRIM Compressed Log: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)]\n\n` +
-          res.text;
+        const label =
+          res.mode === 'lossless-json'
+            ? `[TRIM Lossless JSON: -${res.savedPct}% chars]`
+            : `[TRIM Compressed Log: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)]`;
+        textResult = `${label}\n\n${res.text}`;
       } else if (toolName === 'trim_budget_check') {
         const res = evaluateBudget(args.prompt || '', Boolean(args.concise));
         textResult = JSON.stringify(res, null, 2);
@@ -156,33 +219,38 @@ function handleRequest(req) {
   }
 }
 
-// Support both LSP-style Content-Length framing and newline-delimited JSON-RPC
+// Support both byte-safe LSP Content-Length framing and newline-delimited JSON-RPC
+const HEADER_PREFIX = Buffer.from('Content-Length:');
+const HEADER_DELIM = Buffer.from('\r\n\r\n');
 let buffer = Buffer.alloc(0);
+
 process.stdin.on('data', (chunk) => {
   buffer = Buffer.concat([buffer, chunk]);
   while (buffer.length > 0) {
-    const str = buffer.toString('utf8');
-    if (str.startsWith('Content-Length:')) {
+    if (buffer.length >= HEADER_PREFIX.length && buffer.subarray(0, HEADER_PREFIX.length).equals(HEADER_PREFIX)) {
       useContentLengthFraming = true;
-      const headerEnd = buffer.indexOf('\r\n\r\n');
+      const headerEnd = buffer.indexOf(HEADER_DELIM);
       if (headerEnd === -1) return;
-      const header = buffer.slice(0, headerEnd).toString('utf8');
+      const header = buffer.subarray(0, headerEnd).toString('ascii');
       const m = header.match(/Content-Length:\s*(\d+)/i);
       if (!m) {
-        buffer = buffer.slice(headerEnd + 4);
+        buffer = buffer.subarray(headerEnd + 4);
         continue;
       }
       const len = parseInt(m[1], 10);
       const bodyStart = headerEnd + 4;
       if (buffer.length < bodyStart + len) return;
-      const bodyStr = buffer.slice(bodyStart, bodyStart + len).toString('utf8');
-      buffer = buffer.slice(bodyStart + len);
+      const bodyStr = buffer.subarray(bodyStart, bodyStart + len).toString('utf8');
+      buffer = buffer.subarray(bodyStart + len);
       try { handleRequest(JSON.parse(bodyStr)); } catch {}
+    } else if (buffer.length < HEADER_PREFIX.length && HEADER_PREFIX.subarray(0, buffer.length).equals(buffer)) {
+      // Wait for more bytes in case a Content-Length header arrived split
+      return;
     } else {
-      const nl = buffer.indexOf('\n');
+      const nl = buffer.indexOf(0x0a);
       if (nl === -1) return;
-      const line = buffer.slice(0, nl).toString('utf8').trim();
-      buffer = buffer.slice(nl + 1);
+      const line = buffer.subarray(0, nl).toString('utf8').trim();
+      buffer = buffer.subarray(nl + 1);
       if (!line) continue;
       try { handleRequest(JSON.parse(line)); } catch {}
     }

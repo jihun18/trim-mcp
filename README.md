@@ -1,73 +1,57 @@
-# trim-mcp
+# trim-mcp (v2.0)
 
-**Zero-dependency MCP server & Agent Skill** bringing [TRIM](https://github.com/jihun18/TRIM)'s 5 research-backed token-saving techniques to **Antigravity**, **OpenAI Codex CLI**, **Claude Code**, and **Cursor**.
+**Zero-dependency, quality-preserving MCP server & Agent Skill** bringing [TRIM](https://github.com/jihun18/TRIM)'s token-saving techniques to **Claude Desktop (Free/Pro)**, **Claude Code**, **Antigravity**, **OpenAI Codex CLI**, and **Cursor**.
 
 - **Zero external npm dependencies** — runs directly on Node.js 22+ with no `npm install`.
-- **Dual protocol support** — supports both `Content-Length` framed and newline-delimited JSON-RPC 2.0 over stdio.
-- **Built-in document parser** — reads **TXT, MD, source code, PDF, DOCX, HWPX, and HWP** natively.
+- **Ultra-lean 4-tool schema** — minimal per-turn MCP tool schema token overhead (crucial on Claude Free).
+- **Quality-preserving by design** — never uses lossy secondary LLM summarization; combines BM25 + Korean/code-aware excerpting, `outline` maps, lossless `range` reads, and lossless JSON compaction.
+- **Built-in document parser** — reads **TXT, MD, source code, PDF, DOCX, HWPX, and HWP** natively with in-memory `mtime` caching.
 
 ---
 
-## Included Token-Saving Techniques (5)
+## What's New in v2.0
 
-| # | Technique | Paper / Basis | Provided By |
-|---|---|---|---|
-| 1 | **Query-Aware File Excerpting** | *LongLLMLingua* (ACL 2024) | `trim_read_excerpt` MCP tool |
-| 2 | **Sub-step Decomposition & Focus** | *Plan-and-Budget* (ICLR 2026) | `trim_budget_check` + Skill |
-| 3 | **Difficulty-Scaled Output Budget** | *TALE* (ACL Findings 2025) | `trim_budget_check` + Skill |
-| 4 | **Anti-Overthinking & Concise Output** | *CONCISON* (IJCNLP-AACL 2026) | `trim-token-saver` Skill |
-| 5 | **Large Log / Terminal Compression** | Deduplication + Error-Context Window | `trim_compress_log` MCP tool |
+- **Fixed & Full-Document Binary Parsing**: PDF/DOCX/HWPX/HWP files are parsed in full before excerpting (no 12,000-char pre-truncation) and cached in memory by `(path, mtime, size)`.
+- **BM25 + Bilingual/Code Tokenizer**: Okapi BM25 ranking with Korean particle stemming (`토큰을` → `토큰`), Korean compound 2-grams, and `camelCase`/`snake_case` identifier splitting.
+- **Code-Aware Chunking + Exact Line Numbers**: Splits source files along function/class/symbol boundaries, propagates Markdown/Korean article breadcrumbs, and annotates every chunk with `[Lstart-Lend]`.
+- **Progressive Lossless Modes**: `mode="outline"` (headings/symbols map, ~95% token reduction) + `mode="range"` (`startLine`–`endLine` lossless slice).
+- **New Tool `trim_search_files`**: Fast directory search & compact file tree (auto-skips `node_modules`, `.git`, `dist`, etc.) across code and PDF/DOCX/HWPX/HWP docs.
+- **Upgraded `trim_compress_log`**: Strips ANSI codes, folds `node_modules` stack frames, preserves test summaries (`pass`/`fail`), and losslessly compacts repetitive JSON arrays into `{ _schema, _rows }`.
 
 ---
 
 ## Quick Start
 
-### 1. Clone the repository
-```bash
-git clone https://github.com/jihun18/trim-mcp.git
-```
+### 1. Claude Desktop (Windows / macOS — works on Free plan)
 
-### 2. Register in your AI tool
+Edit `%APPDATA%\Claude\claude_desktop_config.json` (Windows) or `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS):
 
-#### OpenAI Codex CLI
-```bash
-codex mcp add trim -- node /path/to/trim-mcp/mcp-server.js
-```
-
-#### Claude Code
-```bash
-claude mcp add trim -- node /path/to/trim-mcp/mcp-server.js
-```
-
-#### Antigravity / Cursor (`mcp.json`)
-Add to your MCP configuration (`mcp_config.json` / `.cursor/mcp.json`):
 ```json
 {
   "mcpServers": {
     "trim": {
       "command": "node",
-      "args": ["/path/to/trim-mcp/mcp-server.js"]
+      "args": ["C:\\path\\to\\trim-mcp\\mcp-server.js"]
     }
   }
 }
 ```
 
-#### Optional: Install the Agent Skill (`skills/trim-token-saver/SKILL.md`)
-Copy `skills/trim-token-saver` into your tool's skills directory (e.g. `~/.gemini/antigravity/skills/trim-token-saver` or `.agents/skills/trim-token-saver`) so the AI automatically calls `trim_read_excerpt` / `trim_compress_log` and follows TALE / Plan-and-Budget / CONCISON budgets.
+### 2. Claude Code / Codex CLI / Antigravity / Cursor
+
+```bash
+claude mcp add trim -- node /path/to/trim-mcp/mcp-server.js
+codex mcp add trim -- node /path/to/trim-mcp/mcp-server.js
+```
 
 ---
 
-## MCP Tools
+## MCP Tools (4)
 
-1. **`trim_read_excerpt`**
-   - Extracts only the query-relevant chunks from large code, Markdown, PDF, DOCX, HWPX, or HWP files.
-   - Inputs: `path` (required), `query` (optional), `maxChars` (optional, default `4800`).
-2. **`trim_compress_log`**
-   - Collapses repetitive log lines and preserves `ERROR`/`WARN`/stack-trace lines with surrounding context.
-   - Inputs: `text` (required), `maxLines` (optional, default `80`).
-3. **`trim_budget_check`**
-   - Classifies prompt complexity (`lite` / `standard` / `pro`) and returns TALE word budget + Plan-and-Budget / CONCISON guidance.
-   - Inputs: `prompt` (required), `concise` (optional, default `false`).
+1. **`trim_read_excerpt`** — `path`, `query?`, `mode?` (`excerpt` | `outline` | `range`), `startLine?`, `endLine?`, `maxChars?`
+2. **`trim_search_files`** — `dir`, `query?`, `mode?` (`search` | `tree`), `extensions?`, `maxResults?`, `maxChars?`
+3. **`trim_compress_log`** — `text`, `maxLines?` (handles verbose logs, stack traces, and lossless JSON arrays)
+4. **`trim_budget_check`** — `prompt`, `concise?`
 
 ---
 

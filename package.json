@@ -1,7 +1,7 @@
 {
   "name": "trim-mcp",
-  "version": "1.0.0",
-  "description": "Zero-dependency MCP server & skill plugin for Antigravity, Codex, and Claude Code — cuts input, reasoning, and output tokens with LongLLMLingua, Plan-and-Budget, TALE, and CONCISON.",
+  "version": "2.0.0",
+  "description": "Zero-dependency MCP server & skill plugin for Claude Desktop, Claude Code, Antigravity, Codex, and Cursor — cuts tokens without sacrificing output quality.",
   "main": "mcp-server.js",
   "bin": {
     "trim-mcp": "./mcp-server.js"

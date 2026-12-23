@@ -1,30 +1,29 @@
 ---
 name: trim-token-saver
-description: Apply TRIM's 5 research-backed token-saving techniques (LongLLMLingua query-aware excerpting, Plan-and-Budget, TALE difficulty-scaled budgets, CONCISON anti-overthinking, and log compression) to cut input/output token usage while preserving answer quality.
+description: Apply TRIM v2.0 quality-preserving token-saving techniques (BM25 + Korean/code query-aware excerpting, outline/range lossless reading, folder search, ANSI/JSON log compression, Plan-and-Budget, TALE, and CONCISON).
 ---
 
-# TRIM Token Saver
+# TRIM Token Saver (v2.0)
 
-Follow these rules to minimize unnecessary input and output tokens without sacrificing accuracy:
+Minimize unnecessary input and output tokens **without sacrificing answer accuracy or deliverable quality**:
 
-## 1. Query-Aware File Excerpting (`LongLLMLingua`, ACL 2024)
-- When reading a large file (source code, docs, logs, **PDF, DOCX, HWPX, HWP**) to answer a specific question, **call `trim_read_excerpt` first** with `path` and `query` instead of dumping the entire file into context.
-- Only read the full file if the excerpt is genuinely insufficient for an edit or full-file refactor.
+## 1. Progressive Lossless File & Folder Reading
+- **Folder / Project discovery**: Call `trim_search_files` (`mode="search"` with keywords, or `mode="tree"`) first instead of reading multiple files into context.
+- **Large files & docs (code, MD, PDF, DOCX, HWPX, HWP)**:
+  - Use `trim_read_excerpt` with `mode="outline"` (~95% savings) to inspect code symbols or document headings with exact line numbers.
+  - Use `trim_read_excerpt` with `mode="excerpt"` + `query` to pull BM25-ranked relevant sections with line numbers and heading breadcrumbs.
+  - Use `trim_read_excerpt` with `mode="range"` (`startLine`, `endLine`) whenever you need exact, lossless code or clauses before editing or quoting.
 
-## 2. Large Log & Terminal Output Compression
-- When analyzing long build logs, stack traces, or test outputs (> 50 lines or > 3,000 chars), **call `trim_compress_log`** first to collapse repetitive lines and keep error/warning lines with surrounding context.
+## 2. Log, Stack Trace & Lossless JSON Compression
+- When analyzing long build/test logs (> 50 lines or > 3,000 chars) or large repetitive JSON arrays, call `trim_compress_log` first. It strips ANSI codes, folds `node_modules` frames, keeps errors/warnings/test summaries, and losslessly compacts JSON object arrays into `_schema` + `_rows`.
 
-## 3. Difficulty-Scaled Output Budget (`TALE`, ACL Findings 2025)
-- Match response length to task complexity:
-  - **Simple** (definitions, quick lookups, 1-line fixes): answer in **<= 120 words** (3–5 sentences).
-  - **Medium** (standard coding/debugging, comparisons): answer in **<= 350 words**, using bullet points or short code snippets.
-  - **Complex** (architecture, multi-file refactors, deep analysis): keep under **<= 800 words** unless the user explicitly asks for an exhaustive write-up.
-- When unsure about the right budget or strategy for a prompt, you may call `trim_budget_check`.
+## 3. Difficulty-Scaled Output Budget (`TALE`) — Quality Guardrail
+- Match response length to complexity, **never dropping required logic, code, or critical details**:
+  - **Simple**: <= 120 words.
+  - **Medium**: <= 350 words (bullets / focused code).
+  - **Complex**: <= 800 words unless the user asks for an exhaustive write-up (`자세히`, `detailed`).
+- Call `trim_budget_check` when unsure about the right effort tier.
 
-## 4. Sub-step Focus for Complex Tasks (`Plan-and-Budget`, ICLR 2026)
-- For multi-step or high-complexity tasks, briefly outline 2–4 concrete sub-steps, focus reasoning budget on the hardest step, and keep routine steps terse.
-
-## 5. Anti-Overthinking & Concise Output (`CONCISON`, IJCNLP-AACL 2026)
-- Once you have a sound, verified answer, **stop re-checking the same conclusion**.
-- Omit filler ("Sure! Here's...", "I hope this helps!"), restating the user's question, and redundant summaries.
-- Lead with the direct answer, code, or command first.
+## 4. Sub-step Focus (`Plan-and-Budget`) & Anti-Overthinking (`CONCISON`)
+- For complex tasks, briefly outline 2–4 sub-steps and spend reasoning budget on the hardest step.
+- Omit greetings, question restatement, and redundant closing summaries; lead with the direct answer or code, and stop once verified.
