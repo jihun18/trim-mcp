@@ -472,7 +472,7 @@ const MACROMAN_80_FF = [
   '\u2020','\u00B0','\u00A2','\u00A3','\u00A7','\u2022','\u00B6','\u00DF','\u00AE','\u00A9','\u2122','\u00B4','\u00A8','\u2260','\u00C6','\u00D8',
   '\u221E','\u00B1','\u2264','\u2265','\u00A5','\u00B5','\u2202','\u2211','\u220F','\u03C0','\u222B','\u00AA','\u00BA','\u03A9','\u00E6','\u00F8',
   '\u00BF','\u00A1','\u00AC','\u221A','\u0192','\u2248','\u2206','\u00AB','\u00BB','\u2026',' ',     '\u00C0','\u00C3','\u00D5','\u0152','\u0153',
-  '\u2013','\u2014','\u201C','\u201D','\u2018','\u2019','\u00F7','\u25CA','\u00FF','\u0178','\u2044','\u20AC','\u2039','\u203A','fi',    'fl',
+  '\u2013','\u2014','\u201C','\u201D','\u2018','\u2019','\u00F7','\u25CA','\u00FF','\u0178','\u2044','\u00A4','\u2039','\u203A','fi',    'fl',
   '\u2021','\u00B7','\u201A','\u201E','\u2030','\u00C2','\u00CA','\u00C1','\u00CB','\u00C8','\u00CD','\u00CE','\u00CF','\u00CC','\u00D3','\u00D4',
   '\uF8FF','\u00D2','\u00DA','\u00DB','\u00D9','\u0131','\u02C6','\u02DC','\u00AF','\u02D8','\u02D9','\u02DA','\u00B8','\u02DD','\u02DB','\u02C7',
 ];
@@ -512,6 +512,19 @@ const SYMBOL_ENCODING = (() => {
   return m;
 })();
 
+// PDF 1.7 Annex D.2 StandardEncoding mappings for 0x80..0xFF
+const STANDARD_80_FF = {
+  0xA1: '\u00A1', 0xA2: '\u00A2', 0xA3: '\u00A3', 0xA4: '\u2044', 0xA5: '\u00A5', 0xA6: '\u0192', 0xA7: '\u00A7', 0xA8: '\u00A4',
+  0xA9: "'",      0xAA: '\u201C', 0xAB: '\u00AB', 0xAC: '\u2039', 0xAD: '\u203A', 0xAE: 'fi',     0xAF: 'fl',
+  0xB1: '\u2013', 0xB2: '\u2020', 0xB3: '\u2021', 0xB4: '\u00B7', 0xB6: '\u00B6', 0xB7: '\u2022', 0xB8: '\u201A', 0xB9: '\u201E',
+  0xBA: '\u201D', 0xBB: '\u00BB', 0xBC: '\u2026', 0xBD: '\u2030', 0xBF: '\u00BF',
+  0xC1: '`',      0xC2: '\u00B4', 0xC3: '\u02C6', 0xC4: '\u02DC', 0xC5: '\u00AF', 0xC6: '\u02D8', 0xC7: '\u02D9', 0xC8: '\u00A8',
+  0xCA: '\u02DA', 0xCB: '\u00B8', 0xCD: '\u02DD', 0xCE: '\u02DB', 0xCF: '\u02C7',
+  0xD0: '\u2014',
+  0xE1: '\u00C6', 0xE3: '\u00AA', 0xE8: '\u0141', 0xE9: '\u00D8', 0xEA: '\u0152', 0xEB: '\u00BA',
+  0xF1: '\u00E6', 0xF5: '\u0131', 0xF8: '\u0142', 0xF9: '\u00F8', 0xFA: '\u0153', 0xFB: '\u00DF',
+};
+
 function decodeSingleByteByEncoding(code, baseEncoding) {
   if (baseEncoding === 'symbol') {
     if (SYMBOL_ENCODING.has(code)) return SYMBOL_ENCODING.get(code);
@@ -521,6 +534,11 @@ function decodeSingleByteByEncoding(code, baseEncoding) {
   if (baseEncoding === 'macroman') {
     if (code >= 0x80 && code <= 0xFF) return MACROMAN_80_FF[code - 0x80];
     return String.fromCharCode(code);
+  }
+  if (baseEncoding === 'standard') {
+    if (Object.prototype.hasOwnProperty.call(STANDARD_80_FF, code)) return STANDARD_80_FF[code];
+    if (code >= 0x20 && code <= 0x7E) return String.fromCharCode(code);
+    return '';
   }
   // Default / WinAnsiEncoding (Windows-1252)
   if (Object.prototype.hasOwnProperty.call(WINANSI_80_9F, code)) return WINANSI_80_9F[code];
@@ -548,7 +566,7 @@ function decodeHexWithCMap(cleanHex, cmap, cmapKeyLens, encodingDiffs = null, ba
   if (!cleanHex) return null;
   const hasCmap = Boolean(cmap && cmap.size > 0);
   const hasDiffs = Boolean(encodingDiffs && encodingDiffs.size > 0);
-  const hasSpecialBase = baseEncoding === 'symbol' || baseEncoding === 'macroman' || baseEncoding === 'winansi';
+  const hasSpecialBase = baseEncoding === 'symbol' || baseEncoding === 'macroman' || baseEncoding === 'winansi' || baseEncoding === 'standard';
   if (!hasCmap && !hasDiffs && !hasSpecialBase) return null;
 
   const lens = hasCmap
@@ -946,49 +964,97 @@ const STD14_WIDTHS = {
   ],
 };
 
-// Per-family Adobe AFM extended glyph widths (1/1000 em) for non-ASCII Latin/typographic glyphs
+// Complete per-family Adobe AFM extended glyph widths (1/1000 em) for ALL non-decomposable Latin-1 / WinAnsi / MacRoman glyphs
 const STD14_EXT_WIDTHS = {
   helvetica: {
     '\u00C6': 1000, '\u00E6': 889, '\u0152': 1000, '\u0153': 944, '\u00DF': 611, '\u0131': 278,
-    '\u00EC': 278, '\u00ED': 278, '\u00EE': 278, '\u00EF': 278,
-    '\u20AC': 556, '\u2013': 556, '\u2014': 1000, '\u2026': 1000, '\u2018': 222, '\u2019': 222,
-    '\u201C': 333, '\u201D': 333, '\u2022': 350, '\u2122': 1000, '\u00A9': 737, '\u00AE': 737,
-    '\u00B0': 400, fi: 500, fl: 500, ffi: 778, ffl: 778,
+    '\u00D8': 778, '\u00F8': 611, '\u00D0': 722, '\u00F0': 556, '\u00DE': 667, '\u00FE': 556,
+    '\u0141': 556, '\u0142': 222, '\u00EC': 278, '\u00ED': 278, '\u00EE': 278, '\u00EF': 278,
+    '\u20AC': 556, '\u00A1': 333, '\u00A2': 556, '\u00A3': 556, '\u00A4': 556, '\u00A5': 556,
+    '\u00A6': 260, '\u00A7': 556, '\u00A8': 333, '\u00A9': 737, '\u00AA': 370, '\u00AB': 556,
+    '\u00AC': 584, '\u00AE': 737, '\u00AF': 333, '\u00B0': 400, '\u00B1': 584, '\u00B2': 333,
+    '\u00B3': 333, '\u00B4': 333, '\u00B5': 556, '\u00B6': 537, '\u00B7': 278, '\u00B8': 333,
+    '\u00B9': 333, '\u00BA': 365, '\u00BB': 556, '\u00BC': 834, '\u00BD': 834, '\u00BE': 834,
+    '\u00BF': 611, '\u00D7': 584, '\u00F7': 584, '\u2013': 556, '\u2014': 1000, '\u2018': 222,
+    '\u2019': 222, '\u201A': 222, '\u201C': 333, '\u201D': 333, '\u201E': 333, '\u2020': 556,
+    '\u2021': 556, '\u2022': 350, '\u2026': 1000, '\u2030': 1000, '\u2039': 333, '\u203A': 333,
+    '\u2044': 167, '\u2122': 1000, '\u0192': 556, '\u02C6': 333, '\u02DC': 333, '\u25CA': 471,
+    fi: 500, fl: 500, ffi: 778, ffl: 778,
   },
   helveticaBold: {
     '\u00C6': 1000, '\u00E6': 889, '\u0152': 1000, '\u0153': 944, '\u00DF': 611, '\u0131': 278,
-    '\u00EC': 278, '\u00ED': 278, '\u00EE': 278, '\u00EF': 278,
-    '\u20AC': 556, '\u2013': 556, '\u2014': 1000, '\u2026': 1000, '\u2018': 278, '\u2019': 278,
-    '\u201C': 500, '\u201D': 500, '\u2022': 350, '\u2122': 1000, '\u00A9': 737, '\u00AE': 737,
-    '\u00B0': 400, fi: 611, fl: 611, ffi: 889, ffl: 889,
+    '\u00D8': 778, '\u00F8': 611, '\u00D0': 722, '\u00F0': 611, '\u00DE': 667, '\u00FE': 611,
+    '\u0141': 611, '\u0142': 278, '\u00EC': 278, '\u00ED': 278, '\u00EE': 278, '\u00EF': 278,
+    '\u20AC': 556, '\u00A1': 333, '\u00A2': 556, '\u00A3': 556, '\u00A4': 556, '\u00A5': 556,
+    '\u00A6': 280, '\u00A7': 556, '\u00A8': 333, '\u00A9': 737, '\u00AA': 370, '\u00AB': 556,
+    '\u00AC': 584, '\u00AE': 737, '\u00AF': 333, '\u00B0': 400, '\u00B1': 584, '\u00B2': 333,
+    '\u00B3': 333, '\u00B4': 333, '\u00B5': 611, '\u00B6': 556, '\u00B7': 278, '\u00B8': 333,
+    '\u00B9': 333, '\u00BA': 365, '\u00BB': 556, '\u00BC': 834, '\u00BD': 834, '\u00BE': 834,
+    '\u00BF': 611, '\u00D7': 584, '\u00F7': 584, '\u2013': 556, '\u2014': 1000, '\u2018': 278,
+    '\u2019': 278, '\u201A': 278, '\u201C': 500, '\u201D': 500, '\u201E': 500, '\u2020': 556,
+    '\u2021': 556, '\u2022': 350, '\u2026': 1000, '\u2030': 1000, '\u2039': 333, '\u203A': 333,
+    '\u2044': 167, '\u2122': 1000, '\u0192': 556, '\u02C6': 333, '\u02DC': 333, '\u25CA': 471,
+    fi: 611, fl: 611, ffi: 889, ffl: 889,
   },
   timesRoman: {
     '\u00C6': 889, '\u00E6': 667, '\u0152': 889, '\u0153': 722, '\u00DF': 500, '\u0131': 278,
-    '\u00EC': 278, '\u00ED': 278, '\u00EE': 278, '\u00EF': 278,
-    '\u20AC': 500, '\u2013': 500, '\u2014': 1000, '\u2026': 1000, '\u2018': 333, '\u2019': 333,
-    '\u201C': 444, '\u201D': 444, '\u2022': 350, '\u2122': 980, '\u00A9': 760, '\u00AE': 760,
-    '\u00B0': 400, fi: 556, fl: 556, ffi: 833, ffl: 833,
+    '\u00D8': 722, '\u00F8': 500, '\u00D0': 722, '\u00F0': 500, '\u00DE': 556, '\u00FE': 500,
+    '\u0141': 611, '\u0142': 278, '\u00EC': 278, '\u00ED': 278, '\u00EE': 278, '\u00EF': 278,
+    '\u20AC': 500, '\u00A1': 333, '\u00A2': 500, '\u00A3': 500, '\u00A4': 500, '\u00A5': 500,
+    '\u00A6': 200, '\u00A7': 500, '\u00A8': 333, '\u00A9': 760, '\u00AA': 276, '\u00AB': 500,
+    '\u00AC': 564, '\u00AE': 760, '\u00AF': 333, '\u00B0': 400, '\u00B1': 549, '\u00B2': 300,
+    '\u00B3': 300, '\u00B4': 333, '\u00B5': 576, '\u00B6': 453, '\u00B7': 250, '\u00B8': 333,
+    '\u00B9': 300, '\u00BA': 310, '\u00BB': 500, '\u00BC': 750, '\u00BD': 750, '\u00BE': 750,
+    '\u00BF': 444, '\u00D7': 564, '\u00F7': 549, '\u2013': 500, '\u2014': 1000, '\u2018': 333,
+    '\u2019': 333, '\u201A': 333, '\u201C': 444, '\u201D': 444, '\u201E': 444, '\u2020': 500,
+    '\u2021': 500, '\u2022': 350, '\u2026': 1000, '\u2030': 1000, '\u2039': 333, '\u203A': 333,
+    '\u2044': 167, '\u2122': 980, '\u0192': 500, '\u02C6': 333, '\u02DC': 333, '\u25CA': 471,
+    fi: 556, fl: 556, ffi: 833, ffl: 833,
   },
   timesBold: {
     '\u00C6': 1000, '\u00E6': 722, '\u0152': 1000, '\u0153': 722, '\u00DF': 556, '\u0131': 278,
-    '\u00EC': 278, '\u00ED': 278, '\u00EE': 278, '\u00EF': 278,
-    '\u20AC': 500, '\u2013': 500, '\u2014': 1000, '\u2026': 1000, '\u2018': 333, '\u2019': 333,
-    '\u201C': 500, '\u201D': 500, '\u2022': 350, '\u2122': 1000, '\u00A9': 747, '\u00AE': 747,
-    '\u00B0': 400, fi: 556, fl: 556, ffi: 833, ffl: 833,
+    '\u00D8': 778, '\u00F8': 500, '\u00D0': 722, '\u00F0': 500, '\u00DE': 611, '\u00FE': 556,
+    '\u0141': 667, '\u0142': 278, '\u00EC': 278, '\u00ED': 278, '\u00EE': 278, '\u00EF': 278,
+    '\u20AC': 500, '\u00A1': 333, '\u00A2': 500, '\u00A3': 500, '\u00A4': 500, '\u00A5': 500,
+    '\u00A6': 220, '\u00A7': 500, '\u00A8': 333, '\u00A9': 747, '\u00AA': 300, '\u00AB': 500,
+    '\u00AC': 570, '\u00AE': 747, '\u00AF': 333, '\u00B0': 400, '\u00B1': 570, '\u00B2': 300,
+    '\u00B3': 300, '\u00B4': 333, '\u00B5': 556, '\u00B6': 540, '\u00B7': 250, '\u00B8': 333,
+    '\u00B9': 300, '\u00BA': 330, '\u00BB': 500, '\u00BC': 750, '\u00BD': 750, '\u00BE': 750,
+    '\u00BF': 500, '\u00D7': 570, '\u00F7': 570, '\u2013': 500, '\u2014': 1000, '\u2018': 333,
+    '\u2019': 333, '\u201A': 333, '\u201C': 500, '\u201D': 500, '\u201E': 500, '\u2020': 500,
+    '\u2021': 500, '\u2022': 350, '\u2026': 1000, '\u2030': 1000, '\u2039': 333, '\u203A': 333,
+    '\u2044': 167, '\u2122': 1000, '\u0192': 500, '\u02C6': 333, '\u02DC': 333, '\u25CA': 471,
+    fi: 556, fl: 556, ffi: 833, ffl: 833,
   },
   timesItalic: {
     '\u00C6': 889, '\u00E6': 667, '\u0152': 944, '\u0153': 667, '\u00DF': 500, '\u0131': 278,
-    '\u00EC': 278, '\u00ED': 278, '\u00EE': 278, '\u00EF': 278,
-    '\u20AC': 500, '\u2013': 500, '\u2014': 889, '\u2026': 889, '\u2018': 333, '\u2019': 333,
-    '\u201C': 556, '\u201D': 556, '\u2022': 350, '\u2122': 980, '\u00A9': 760, '\u00AE': 760,
-    '\u00B0': 400, fi: 500, fl: 500, ffi: 778, ffl: 778,
+    '\u00D8': 722, '\u00F8': 500, '\u00D0': 722, '\u00F0': 500, '\u00DE': 611, '\u00FE': 500,
+    '\u0141': 556, '\u0142': 278, '\u00EC': 278, '\u00ED': 278, '\u00EE': 278, '\u00EF': 278,
+    '\u20AC': 500, '\u00A1': 389, '\u00A2': 500, '\u00A3': 500, '\u00A4': 500, '\u00A5': 500,
+    '\u00A6': 275, '\u00A7': 500, '\u00A8': 333, '\u00A9': 760, '\u00AA': 276, '\u00AB': 500,
+    '\u00AC': 675, '\u00AE': 760, '\u00AF': 333, '\u00B0': 400, '\u00B1': 675, '\u00B2': 300,
+    '\u00B3': 300, '\u00B4': 333, '\u00B5': 500, '\u00B6': 523, '\u00B7': 250, '\u00B8': 333,
+    '\u00B9': 300, '\u00BA': 310, '\u00BB': 500, '\u00BC': 750, '\u00BD': 750, '\u00BE': 750,
+    '\u00BF': 500, '\u00D7': 675, '\u00F7': 675, '\u2013': 500, '\u2014': 889, '\u2018': 333,
+    '\u2019': 333, '\u201A': 333, '\u201C': 556, '\u201D': 556, '\u201E': 556, '\u2020': 500,
+    '\u2021': 500, '\u2022': 350, '\u2026': 889, '\u2030': 1000, '\u2039': 333, '\u203A': 333,
+    '\u2044': 167, '\u2122': 980, '\u0192': 500, '\u02C6': 333, '\u02DC': 333, '\u25CA': 471,
+    fi: 500, fl: 500, ffi: 778, ffl: 778,
   },
   timesBoldItalic: {
     '\u00C6': 944, '\u00E6': 722, '\u0152': 944, '\u0153': 722, '\u00DF': 500, '\u0131': 278,
-    '\u00EC': 278, '\u00ED': 278, '\u00EE': 278, '\u00EF': 278,
-    '\u20AC': 500, '\u2013': 500, '\u2014': 1000, '\u2026': 1000, '\u2018': 333, '\u2019': 333,
-    '\u201C': 556, '\u201D': 556, '\u2022': 350, '\u2122': 1000, '\u00A9': 747, '\u00AE': 747,
-    '\u00B0': 400, fi: 556, fl: 556, ffi: 833, ffl: 833,
+    '\u00D8': 722, '\u00F8': 500, '\u00D0': 722, '\u00F0': 500, '\u00DE': 611, '\u00FE': 500,
+    '\u0141': 611, '\u0142': 278, '\u00EC': 278, '\u00ED': 278, '\u00EE': 278, '\u00EF': 278,
+    '\u20AC': 500, '\u00A1': 389, '\u00A2': 500, '\u00A3': 500, '\u00A4': 500, '\u00A5': 500,
+    '\u00A6': 220, '\u00A7': 500, '\u00A8': 333, '\u00A9': 747, '\u00AA': 266, '\u00AB': 500,
+    '\u00AC': 606, '\u00AE': 747, '\u00AF': 333, '\u00B0': 400, '\u00B1': 570, '\u00B2': 300,
+    '\u00B3': 300, '\u00B4': 333, '\u00B5': 556, '\u00B6': 500, '\u00B7': 250, '\u00B8': 333,
+    '\u00B9': 300, '\u00BA': 300, '\u00BB': 500, '\u00BC': 750, '\u00BD': 750, '\u00BE': 750,
+    '\u00BF': 500, '\u00D7': 570, '\u00F7': 570, '\u2013': 500, '\u2014': 1000, '\u2018': 333,
+    '\u2019': 333, '\u201A': 333, '\u201C': 556, '\u201D': 556, '\u201E': 500, '\u2020': 500,
+    '\u2021': 500, '\u2022': 350, '\u2026': 1000, '\u2030': 1000, '\u2039': 333, '\u203A': 333,
+    '\u2044': 167, '\u2122': 1000, '\u0192': 500, '\u02C6': 333, '\u02DC': 333, '\u25CA': 471,
+    fi: 556, fl: 556, ffi: 833, ffl: 833,
   },
 };
 
@@ -1123,6 +1189,9 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
 
   const widthForDecodedChar = (ch, stdTable, extTable) => {
     if (!ch) return 556;
+    if (ch === '\u00A0') return stdTable[0];
+    if (ch === '\u00AD') return stdTable[45 - 32];
+    if (ch === '\u02D8' || ch === '\u02D9' || ch === '\u02DA' || ch === '\u02DD' || ch === '\u02DB' || ch === '\u02C7') return 333;
     if (extTable && Object.prototype.hasOwnProperty.call(extTable, ch)) return extTable[ch];
     if (Object.prototype.hasOwnProperty.call(STD14_EXT_WIDTHS.helvetica, ch)) return STD14_EXT_WIDTHS.helvetica[ch];
     const cp = ch.charCodeAt(0);
@@ -1532,6 +1601,8 @@ function extractPdfText(buf) {
       baseEncoding = 'symbol';
     } else if (/\/(?:BaseEncoding|Encoding)\s*\/MacRomanEncoding\b/.test(encTextForBase)) {
       baseEncoding = 'macroman';
+    } else if (/\/(?:BaseEncoding|Encoding)\s*\/StandardEncoding\b/.test(encTextForBase)) {
+      baseEncoding = 'standard';
     } else if (/\/(?:BaseEncoding|Encoding)\s*\/WinAnsiEncoding\b/.test(encTextForBase)) {
       baseEncoding = 'winansi';
     }
