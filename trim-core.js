@@ -745,7 +745,10 @@ function readFileExcerpt(filePath, query = '', maxChars = 4800, options = {}) {
       cached: loaded.cached,
       ...res,
     };
-    if (loaded.docTruncated) out.truncated = true;
+    if (loaded.docTruncated) {
+      out.truncated = true;
+      out.docTruncated = true;
+    }
     if (loaded.docWarning) out.warning = loaded.docWarning;
     return out;
   };

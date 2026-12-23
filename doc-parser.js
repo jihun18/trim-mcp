@@ -808,14 +808,27 @@ function decodePdfHex(hex, cmap = null, cmapKeyLens = null, encodingDiffs = null
   return bytes.toString('latin1');
 }
 
-function inflatePdfStream(rawStr) {
+function isInflateLimitError(err) {
+  if (!err) return false;
+  return err.code === 'ERR_BUFFER_TOO_LARGE' || /maxOutputLength|Cannot create a Buffer larger/i.test(String(err.message || ''));
+}
+
+function inflatePdfStream(rawStr, onLimit = null, maxInflateBytes = MAX_INFLATE_BYTES) {
   const raw = Buffer.from(rawStr, 'latin1');
   try {
-    return zlib.inflateSync(raw, { maxOutputLength: MAX_INFLATE_BYTES }).toString('latin1');
-  } catch {
+    return zlib.inflateSync(raw, { maxOutputLength: maxInflateBytes }).toString('latin1');
+  } catch (err1) {
+    if (isInflateLimitError(err1)) {
+      if (typeof onLimit === 'function') onLimit('pdf-stream-inflate-limit');
+      return '';
+    }
     try {
-      return zlib.inflateRawSync(raw, { maxOutputLength: MAX_INFLATE_BYTES }).toString('latin1');
-    } catch {
+      return zlib.inflateRawSync(raw, { maxOutputLength: maxInflateBytes }).toString('latin1');
+    } catch (err2) {
+      if (isInflateLimitError(err2)) {
+        if (typeof onLimit === 'function') onLimit('pdf-stream-inflate-limit');
+        return '';
+      }
       return rawStr;
     }
   }
@@ -1620,6 +1633,9 @@ function extractPdfText(buf, state = null) {
   const maxPageBytes = (state && Number.isFinite(state.maxPageBytes) && state.maxPageBytes > 0)
     ? state.maxPageBytes
     : MAX_TOTAL_ZIP_BYTES;
+  const maxInflateBytes = (state && Number.isFinite(state.maxInflateBytes) && state.maxInflateBytes > 0)
+    ? state.maxInflateBytes
+    : MAX_INFLATE_BYTES;
   const markTruncated = (reason) => {
     if (!state) return;
     state.truncated = true;
@@ -1641,11 +1657,13 @@ function extractPdfText(buf, state = null) {
   for (const [objId, body] of objects.entries()) {
     const sm = body.match(/stream\r?\n([\s\S]*?)\r?\nendstream/);
     if (!sm) continue;
+    // Skip embedded raster Image streams before inflation so large images never consume text budget or trigger false warnings
+    if (/\/Subtype\s*\/Image\b/.test(body)) continue;
     if (totalInflated >= MAX_TOTAL_ZIP_BYTES) {
       markTruncated('pdf-inflate-limit');
       break;
     }
-    const decoded = inflatePdfStream(sm[1]);
+    const decoded = inflatePdfStream(sm[1], markTruncated, maxInflateBytes);
     if (!decoded) continue;
     totalInflated += decoded.length;
 
@@ -1836,7 +1854,7 @@ function extractPdfText(buf, state = null) {
         markTruncated('pdf-inflate-limit');
         break;
       }
-      const decoded = inflatePdfStream(m[1]);
+      const decoded = inflatePdfStream(m[1], markTruncated, maxInflateBytes);
       if (!decoded) continue;
       totalInflated += decoded.length;
       if (decoded.includes('beginbfchar') || decoded.includes('beginbfrange')) {
@@ -2018,6 +2036,7 @@ function extractDocumentText(buf, fileName = '', options = {}) {
       warnings: [],
       maxPageStreams: options && options.maxPageStreams,
       maxPageBytes: options && options.maxPageBytes,
+      maxInflateBytes: options && options.maxInflateBytes,
     };
     const rawPdfText = sanitizeExtractedText(extractPdfText(buf, pdfState));
     text = isReadablePdfText(rawPdfText) ? rawPdfText : '';

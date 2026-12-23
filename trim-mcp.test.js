@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.4.19');
+    assert.equal(initRes.result.serverInfo.version, '2.4.20');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -2137,6 +2137,108 @@ test('v2.4.19 audit round-20 regressions: >512 /Contents streams on a page extra
     assert.equal(capped.truncated, true);
     assert.ok(capped.warning && capped.warning.includes('pdf-contents-stream-limit'));
     assert.ok(capped.text.includes('생략'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.4.20 audit round-21 regressions: 17MiB single stream inflate cap reports truncated=true and MCP trim_read_excerpt range surfaces PDF warning', async () => {
+  const { extractDocumentText } = require('./doc-parser');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-r21-test-'));
+  try {
+    // 1. Single deflated content stream expanding to 17 MiB (> 16 MiB MAX_INFLATE_BYTES) must report truncated=true & warning
+    const bigOps = Buffer.concat([
+      Buffer.alloc(17 * 1024 * 1024, 0x20),
+      Buffer.from('BT /F1 12 Tf 72 720 Td (After 17MiB padding) Tj ET', 'latin1'),
+    ]);
+    const bigSt = zlib.deflateSync(bigOps);
+    const bigPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+      Buffer.from(`5 0 obj\n<< /Length ${bigSt.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      bigSt,
+      Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const bigRes = extractDocumentText(bigPdf, 'big-17mb.pdf', { maxChars: 0 });
+    assert.equal(bigRes.truncated, true);
+    assert.ok(bigRes.warning && bigRes.warning.includes('pdf-stream-inflate-limit'));
+    assert.ok(bigRes.text.includes('생략'));
+
+    // 2. MCP trim_read_excerpt (mode="range", L1-L1) must still surface PDF document warning in MCP response header
+    const formParts = [
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> /XObject << /Fm0 10 0 R >> >> /Contents 5 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+    ];
+    const pageSt = zlib.deflateSync(Buffer.from('BT /F1 12 Tf 72 720 Td (Top line) Tj ET\n/Fm0 Do', 'latin1'));
+    formParts.push(
+      Buffer.from(`5 0 obj\n<< /Length ${pageSt.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      pageSt,
+      Buffer.from('\nendstream\nendobj\n', 'latin1')
+    );
+    // 18 nested Form XObjects (exceeds depth 16 limit)
+    for (let d = 0; d < 18; d++) {
+      const id = 10 + d;
+      const nextId = id + 1;
+      const bodyOp = d < 17 ? `BT /F1 12 Tf (Depth ${d}) Tj ET\n/Fm${d + 1} Do` : 'BT /F1 12 Tf (Deepest) Tj ET';
+      const st = zlib.deflateSync(Buffer.from(bodyOp, 'latin1'));
+      const xobjRes = d < 17 ? `/XObject << /Fm${d + 1} ${nextId} 0 R >>` : '';
+      formParts.push(
+        Buffer.from(`${id} 0 obj\n<< /Type /XObject /Subtype /Form /Resources << /Font << /F1 4 0 R >> ${xobjRes} >> /Length ${st.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+        st,
+        Buffer.from('\nendstream\nendobj\n', 'latin1')
+      );
+    }
+    formParts.push(Buffer.from('%%EOF\n', 'latin1'));
+    const deepPdfPath = path.join(tmpDir, 'deep-xobj.pdf');
+    fs.writeFileSync(deepPdfPath, Buffer.concat(formParts));
+
+    // Spawn MCP server and request range L1-L1
+    const cpFile = path.join(tmpDir, 'cp.json');
+    const statsFile = path.join(tmpDir, 'stats.jsonl');
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: cpFile, TRIM_STATS_FILE: statsFile },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (msg) => child.stdin.write(`${JSON.stringify(msg)}\n`);
+    const waitForId = (id) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const t = setInterval(() => {
+          const found = responses.find((r) => r.id === id);
+          if (found) { clearInterval(t); resolve(found); }
+          else if (Date.now() - start > 5000) { clearInterval(t); reject(new Error(`Timeout id=${id}`)); }
+        }, 20);
+      });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } } });
+      await waitForId(1);
+      send({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'trim_read_excerpt', arguments: { path: deepPdfPath, mode: 'range', startLine: 1, endLine: 1 } },
+      });
+      const rangeRes = await waitForId(2);
+      const outText = rangeRes.result.content[0].text;
+      assert.ok(outText.includes('Top line'), 'requested L1 content should be present');
+      assert.ok(outText.includes('PARTIAL/TRUNCATED'), 'MCP range response must indicate partial/truncated PDF');
+      assert.ok(outText.includes('pdf-xobject-depth-limit'), 'MCP range response must include the exact PDF warning');
+    } finally {
+      child.kill();
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

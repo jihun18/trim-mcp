@@ -59,7 +59,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.4.19',
+  version: '2.4.20',
 };
 
 const DASHBOARD_URI = 'ui://trim/dashboard.html';
@@ -403,14 +403,17 @@ function handleRequest(req) {
         });
         const cacheTag = res.cached ? ' · cached' : '';
         const encTag = res.encoding && res.encoding !== 'utf-8' ? ` · ${res.encoding}` : '';
+        const warnTag = res.warning
+          ? ` · PARTIAL/TRUNCATED (${res.warning})`
+          : (res.truncated ? ' · TRUNCATED' : '');
         if (res.mode === 'outline') {
-          const meta = `TRIM Outline: ${res.file} (${res.format.toUpperCase()}${encTag}) · ${res.totalLines} lines · ${res.outlineItems} items · -${res.savedPct}%${cacheTag}`;
+          const meta = `TRIM Outline: ${res.file} (${res.format.toUpperCase()}${encTag}) · ${res.totalLines} lines · ${res.outlineItems} items · -${res.savedPct}%${cacheTag}${warnTag}`;
           textResult = formatToolOutput(activeProfile, 'outline', meta, res.text);
         } else if (res.mode === 'range') {
-          const meta = `TRIM Range: ${res.file} (${res.format.toUpperCase()}${encTag}) · L${res.startLine}-L${res.endLine}/${res.totalLines} · -${res.savedPct}%${cacheTag}`;
+          const meta = `TRIM Range: ${res.file} (${res.format.toUpperCase()}${encTag}) · L${res.startLine}-L${res.endLine}/${res.totalLines} · -${res.savedPct}%${cacheTag}${warnTag}`;
           textResult = formatToolOutput(activeProfile, 'range', meta, res.text);
         } else {
-          const meta = `TRIM Excerpt: ${res.file} (${res.format.toUpperCase()}${encTag}) · ${res.originalChars.toLocaleString()} -> ${res.outputChars.toLocaleString()} chars (-${res.savedPct}%)${cacheTag}`;
+          const meta = `TRIM Excerpt: ${res.file} (${res.format.toUpperCase()}${encTag}) · ${res.originalChars.toLocaleString()} -> ${res.outputChars.toLocaleString()} chars (-${res.savedPct}%)${cacheTag}${warnTag}`;
           textResult = formatToolOutput(activeProfile, 'excerpt', meta, res.text);
         }
       } else if (toolName === 'trim_search_files') {
