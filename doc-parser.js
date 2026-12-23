@@ -381,27 +381,47 @@ function decodePdfLiteralBytes(str) {
   return Buffer.from(bytes);
 }
 
+function decodeUnmappedGlyphHex(keyHex) {
+  const code = parseInt(keyHex, 16);
+  if (!Number.isFinite(code) || code === 0) return '';
+  // Printable ASCII / Latin-1 fallback (handles partial ToUnicode CMaps like 가B가B)
+  if ((code >= 0x20 && code <= 0x7E) || code === 0x09 || code === 0x0A) {
+    return String.fromCharCode(code);
+  }
+  // Visible placeholder so unmappable non-ASCII glyphs are never silently dropped
+  return '\u25A1';
+}
+
+function decodeHexWithCMap(cleanHex, cmap, cmapKeyLens) {
+  if (!cmap || cmap.size === 0 || !cleanHex) return null;
+  const lens = cmapKeyLens && cmapKeyLens.length > 0 ? cmapKeyLens : [4, 2];
+  for (const step of lens) {
+    if (cleanHex.length % step !== 0) continue;
+    const decoded = [];
+    let hits = 0;
+    for (let i = 0; i < cleanHex.length; i += step) {
+      const key = cleanHex.slice(i, i + step);
+      const mapped = cmap.get(key);
+      if (mapped !== undefined) {
+        decoded.push(mapped);
+        hits += 1;
+      } else {
+        decoded.push(decodeUnmappedGlyphHex(key));
+      }
+    }
+    if (hits > 0) {
+      return decoded.join('');
+    }
+  }
+  return null;
+}
+
 function decodePdfLiteral(str, cmap = null, cmapKeyLens = null) {
   const rawBytes = decodePdfLiteralBytes(str);
   if (cmap && cmap.size > 0 && rawBytes.length > 0) {
     const hex = rawBytes.toString('hex').toUpperCase();
-    const lens = cmapKeyLens && cmapKeyLens.length > 0 ? cmapKeyLens : [4, 2];
-    for (const step of lens) {
-      if (hex.length % step !== 0) continue;
-      const decoded = [];
-      let hits = 0;
-      const total = hex.length / step;
-      for (let i = 0; i < hex.length; i += step) {
-        const mapped = cmap.get(hex.slice(i, i + step));
-        if (mapped !== undefined) {
-          decoded.push(mapped);
-          hits += 1;
-        }
-      }
-      if (hits > 0 && hits / total >= 0.5) {
-        return decoded.join('');
-      }
-    }
+    const mapped = decodeHexWithCMap(hex, cmap, cmapKeyLens);
+    if (mapped !== null) return mapped;
   }
   return rawBytes.toString('latin1');
 }
@@ -521,27 +541,9 @@ function decodePdfHex(hex, cmap = null, cmapKeyLens = null) {
   const clean = String(hex || '').replace(/\s+/g, '').toUpperCase();
   if (!clean) return '';
 
-  // Try ToUnicode CMap decoding first (handles Korean/CJK Identity-H CIDFonts)
-  if (cmap && cmap.size > 0) {
-    const lens = cmapKeyLens && cmapKeyLens.length > 0 ? cmapKeyLens : [4, 2];
-    for (const step of lens) {
-      if (clean.length % step !== 0) continue;
-      const decoded = [];
-      let hits = 0;
-      const total = clean.length / step;
-      for (let i = 0; i < clean.length; i += step) {
-        const key = clean.slice(i, i + step);
-        const mapped = cmap.get(key);
-        if (mapped !== undefined) {
-          decoded.push(mapped);
-          hits += 1;
-        }
-      }
-      if (hits > 0 && hits / total >= 0.5) {
-        return decoded.join('');
-      }
-    }
-  }
+  // Try ToUnicode CMap decoding first with per-glyph fallback so unmapped chars are never dropped
+  const mapped = decodeHexWithCMap(clean, cmap, cmapKeyLens);
+  if (mapped !== null) return mapped;
 
   const bytes = Buffer.from(clean.length % 2 === 1 ? clean + '0' : clean, 'hex');
   if (bytes.length >= 2 && bytes[0] === 0xFE && bytes[1] === 0xFF) {

@@ -394,45 +394,60 @@ function readLineRange(text, startLine = 1, endLine, maxChars = 12000) {
   const e = Math.min(totalLines, reqEnd);
   const limit = Math.max(600, Math.min(24000, Number(maxChars) || 12000));
 
+  // First check whether the entire requested range fits within limit (no unnecessary truncation)
+  let fullLen = 0;
+  let fitsAll = true;
+  for (let i = s; i <= e; i++) {
+    fullLen += (i > s ? 1 : 0) + String(i).length + 2 + lines[i - 1].length;
+    if (fullLen > limit) {
+      fitsAll = false;
+      break;
+    }
+  }
+
   const numbered = [];
   let used = 0;
   let actualEnd = s - 1;
   let truncatedByChars = false;
 
-  for (let i = s; i <= e; i++) {
-    const formatted = `${i}: ${lines[i - 1]}`;
-    const sepLen = numbered.length > 0 ? 1 : 0;
-    const truncNotice = `\n... (truncated at L${Math.max(s, i - 1)} due to maxChars=${limit})`;
-    // Reserve space for truncation notice if more lines follow or if this line won't fit
-    const needsRoomForMore = i < e;
-    const maxAllowedWithThis = needsRoomForMore ? limit - truncNotice.length : limit;
-
-    if (used + sepLen + formatted.length > maxAllowedWithThis) {
-      if (numbered.length === 0) {
-        const suffix = `... (line truncated at maxChars=${limit})`;
-        const sliceLen = Math.max(10, limit - suffix.length);
-        numbered.push(formatted.slice(0, sliceLen) + suffix);
-        actualEnd = i;
-      } else {
-        const noticeLine = `... (truncated at L${actualEnd} due to maxChars=${limit})`;
-        // Ensure adding the notice never exceeds limit
-        while (numbered.length > 0 && numbered.join('\n').length + 1 + noticeLine.length > limit) {
-          numbered.pop();
-          actualEnd = Math.max(s, actualEnd - 1);
-        }
-        const finalNotice = `... (truncated at L${actualEnd} due to maxChars=${limit})`;
-        if (numbered.length === 0) {
-          const sliceLen = Math.max(10, limit - finalNotice.length - 1);
-          numbered.push(formatted.slice(0, sliceLen));
-        }
-        numbered.push(finalNotice);
-      }
-      truncatedByChars = true;
-      break;
+  if (fitsAll) {
+    for (let i = s; i <= e; i++) {
+      numbered.push(`${i}: ${lines[i - 1]}`);
+      actualEnd = i;
     }
-    numbered.push(formatted);
-    used += sepLen + formatted.length;
-    actualEnd = i;
+  } else {
+    for (let i = s; i <= e; i++) {
+      const formatted = `${i}: ${lines[i - 1]}`;
+      const sepLen = numbered.length > 0 ? 1 : 0;
+      const truncNotice = `\n... (truncated at L${Math.max(s, i - 1)} due to maxChars=${limit})`;
+      const maxAllowedWithThis = limit - truncNotice.length;
+
+      if (used + sepLen + formatted.length > maxAllowedWithThis) {
+        if (numbered.length === 0) {
+          const suffix = `... (line truncated at maxChars=${limit})`;
+          const sliceLen = Math.max(10, limit - suffix.length);
+          numbered.push(formatted.slice(0, sliceLen) + suffix);
+          actualEnd = i;
+        } else {
+          const noticeLine = `... (truncated at L${actualEnd} due to maxChars=${limit})`;
+          while (numbered.length > 0 && numbered.join('\n').length + 1 + noticeLine.length > limit) {
+            numbered.pop();
+            actualEnd = Math.max(s, actualEnd - 1);
+          }
+          const finalNotice = `... (truncated at L${actualEnd} due to maxChars=${limit})`;
+          if (numbered.length === 0) {
+            const sliceLen = Math.max(10, limit - finalNotice.length - 1);
+            numbered.push(formatted.slice(0, sliceLen));
+          }
+          numbered.push(finalNotice);
+        }
+        truncatedByChars = true;
+        break;
+      }
+      numbered.push(formatted);
+      used += sepLen + formatted.length;
+      actualEnd = i;
+    }
   }
 
   let out = numbered.join('\n');
@@ -947,6 +962,10 @@ function hasUnsafeJsonNumber(rawJson) {
       let j = i + (ch === '-' ? 1 : 0);
       while (j < n && /[0-9.eE+-]/.test(rawJson[j])) j += 1;
       const numStr = rawJson.slice(i, j);
+      // Preserve negative zero (-0 / -0.0 / -0e0) which JSON.stringify normalizes to 0
+      if (/^-0(?:\.0+)?(?:[eE][+-]?\d+)?$/.test(numStr)) {
+        return true;
+      }
       const isInt = /^-?\d+$/.test(numStr);
       if (isInt) {
         const digits = numStr.startsWith('-') ? numStr.slice(1) : numStr;

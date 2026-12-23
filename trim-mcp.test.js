@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.4.1');
+    assert.equal(initRes.result.serverInfo.version, '2.4.2');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -1073,6 +1073,96 @@ test('v2.4.1 audit round-2 regressions: quoted TOML key, comment triple-quotes, 
     const legacyStats = getTrimStats({ statsPath: legacyStatsPath, checkpointPath: path.join(tmpDir, 'no-cp.json') });
     assert.equal(legacyStats.measuredSavedChars, 0, 'legacy search estimate must not be counted as measured');
     assert.equal(legacyStats.estimatedSavedChars, 1780, 'legacy search estimate must be classified as estimated');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.4.2 audit round-3 regressions: [mcp_servers] dotted trim & Unicode escape keys, multiline string newlines, partial PDF CMap 가B가B, range 578<=600 no-truncation, JSON -0', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-r3-test-'));
+  try {
+    // 1a. [mcp_servers] with dotted trim.command & Unicode-escaped "\u0074rim" + multiline string with 4 consecutive newlines
+    const h1 = path.join(tmpDir, 'h1');
+    const c1 = path.join(h1, '.codex');
+    fs.mkdirSync(c1, { recursive: true });
+    const cfg1 = path.join(c1, 'config.toml');
+    const multilineNote = 'note = """line1\n\n\n\nline2"""';
+    const raw1 = [
+      'model = "gpt-5"',
+      multilineNote,
+      '',
+      '[mcp_servers]',
+      'trim.command = "node"',
+      'trim.args = ["old-dotted.js"]',
+      'other.command = "uvx"',
+      'other.args = ["keep-me"]',
+      '',
+    ].join('\n');
+    fs.writeFileSync(cfg1, raw1, 'utf8');
+    const res1 = runInstaller(['--target', 'codex', '--home', h1], {});
+    assert.equal(res1.ok, true);
+    const out1 = fs.readFileSync(cfg1, 'utf8');
+    assert.ok(!out1.includes('trim.command = "node"'), 'dotted trim.command under [mcp_servers] must be removed to avoid duplicate table');
+    assert.ok(out1.includes('other.command = "uvx"'), 'sibling dotted server under [mcp_servers] must be preserved');
+    assert.ok(out1.includes('[mcp_servers.trim]'), 'new [mcp_servers.trim] table must be installed cleanly');
+    assert.ok(out1.includes(multilineNote), '4 consecutive newlines inside unrelated multiline TOML string must remain byte-for-byte intact');
+
+    // 1b. TOML Unicode escape key [mcp_servers."\u0074rim"]
+    const h2 = path.join(tmpDir, 'h2');
+    const c2 = path.join(h2, '.codex');
+    fs.mkdirSync(c2, { recursive: true });
+    const cfg2 = path.join(c2, 'config.toml');
+    const raw2 = [
+      '[mcp_servers."\\u0074rim"]',
+      'command = "node"',
+      'args = ["old-unicode.js"]',
+      '',
+      '[mcp_servers.keep]',
+      'command = "echo"',
+      '',
+    ].join('\n');
+    fs.writeFileSync(cfg2, raw2, 'utf8');
+    const res2 = runInstaller(['--target', 'codex', '--home', h2], {});
+    assert.equal(res2.ok, true);
+    const out2 = fs.readFileSync(cfg2, 'utf8');
+    assert.ok(!out2.includes('old-unicode.js'), 'Unicode-escaped trim table must be replaced');
+    assert.ok(out2.includes('[mcp_servers.keep]'), 'sibling table must be preserved');
+    assert.equal((out2.match(/\[mcp_servers\.trim\]/g) || []).length, 1, 'must have exactly one [mcp_servers.trim]');
+
+    // 2. Partial ToUnicode CMap (<41> -> 가, unmapped 0x42 = B): must extract "가B가B", not "가가"
+    const partialCmap = zlib.deflateSync(Buffer.from('begincmap\n1 beginbfchar\n<41> <AC00>\nendbfchar\nendcmap', 'latin1'));
+    const partialStream = zlib.deflateSync(Buffer.from('BT /F1 12 Tf <41424142> Tj ET', 'latin1'));
+    const partialPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Page /Resources << /Font << /F1 2 0 R >> >> /Contents 4 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Font /ToUnicode 3 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`3 0 obj\n<< /Length ${partialCmap.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), partialCmap, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Length ${partialStream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), partialStream, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const partialPath = path.join(tmpDir, 'partial-cmap.pdf');
+    fs.writeFileSync(partialPath, partialPdf);
+    const partialRes = readFileExcerpt(partialPath, '', 1200);
+    assert.equal(partialRes.text, '가B가B', 'unmapped printable glyph in partial CMap must fall back per-character');
+
+    // 3. range: two lines totaling 578 chars with maxChars=600 must NOT truncate at all
+    const fitFile = path.join(tmpDir, 'fit578.txt');
+    // Line 1: "1: " (3) + 560 = 563; "\n" (1); Line 2: "2: " (3) + 11 = 14 -> total = 578 <= 600
+    fs.writeFileSync(fitFile, 'A'.repeat(560) + '\n' + 'B'.repeat(11), 'utf8');
+    const fitRange = readFileExcerpt(fitFile, '', 600, { mode: 'range', startLine: 1, endLine: 2 });
+    assert.equal(fitRange.truncated, false, '578-char range within maxChars=600 must not be truncated');
+    assert.equal(fitRange.outputChars, 578);
+    assert.ok(fitRange.text.includes('2: ' + 'B'.repeat(11)), 'second line must be returned intact');
+
+    // 4. JSON -0 must be preserved unmodified
+    const negZeroJson = '[\n' +
+      '  {"temp": -0, "note": "negative-zero-padding-record-one-123456"},\n' +
+      '  {"temp": 1, "note": "positive-one-padding-record-two-123456"},\n' +
+      '  {"temp": 2, "note": "positive-two-padding-record-three-12345"},\n' +
+      '  {"temp": 3, "note": "positive-three-padding-record-four-1234"},\n' +
+      '  {"temp": 4, "note": "positive-four-padding-record-five-12345"}\n' +
+      ']';
+    const nzRes = compressLogText(negZeroJson);
+    assert.equal(nzRes.mode, 'json-unmodified', '-0 JSON must stay unmodified to preserve sign');
+    assert.ok(nzRes.text.includes('"temp": -0'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
