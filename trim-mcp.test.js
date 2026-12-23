@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.4.17');
+    assert.equal(initRes.result.serverInfo.version, '2.4.18');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -2043,6 +2043,55 @@ test('v2.4.17 audit round-18 regressions: full ZapfDingbats & Symbol Adobe AFM w
       )
     );
     assert.equal(readFileExcerpt(pSymPrime, '', 1200).text, '′′′′ α');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.4.18 audit round-19 regressions: repeated /Contents stream ref on same page (Repeated row x2) and cyclic array guard', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-r19-test-'));
+  const makeStreamObj = (id, ops) => {
+    const st = zlib.deflateSync(Buffer.from(ops, 'latin1'));
+    return Buffer.concat([
+      Buffer.from(`${id} 0 obj\n<< /Length ${st.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      st,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+    ]);
+  };
+  try {
+    // 1. Same content stream (6 0 R) referenced twice in one page's /Contents array at two vertical positions
+    const pRepeat = path.join(tmpDir, 'repeated-contents-stream.pdf');
+    fs.writeFileSync(
+      pRepeat,
+      Buffer.concat([
+        Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+        Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents [5 0 R 6 0 R 7 0 R 6 0 R 8 0 R] >>\nendobj\n', 'latin1'),
+        Buffer.from('4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+        makeStreamObj(5, 'BT /F1 12 Tf 1 0 0 1 72 720 Tm'),
+        makeStreamObj(6, '(Repeated row) Tj'),
+        makeStreamObj(7, '1 0 0 1 72 700 Tm'),
+        makeStreamObj(8, 'ET'),
+        Buffer.from('%%EOF\n', 'latin1'),
+      ])
+    );
+    assert.equal(readFileExcerpt(pRepeat, '', 1200).text, 'Repeated row\nRepeated row');
+
+    // 2. Indirect /Contents array with repeated stream + self-cycle guard (must emit both rows and never loop)
+    const pIndirectCycle = path.join(tmpDir, 'repeated-indirect-cycle.pdf');
+    fs.writeFileSync(
+      pIndirectCycle,
+      Buffer.concat([
+        Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+        Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 9 0 R >>\nendobj\n', 'latin1'),
+        Buffer.from('4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+        makeStreamObj(5, 'q 1 0 0 1 0 720 cm'),
+        makeStreamObj(6, 'BT /F1 12 Tf 72 0 Td (Repeated row) Tj ET'),
+        makeStreamObj(7, 'Q q 1 0 0 1 0 700 cm'),
+        makeStreamObj(8, 'Q'),
+        Buffer.from('9 0 obj\n[5 0 R 6 0 R 7 0 R 6 0 R 8 0 R 9 0 R]\nendobj\n%%EOF\n', 'latin1'),
+      ])
+    );
+    assert.equal(readFileExcerpt(pIndirectCycle, '', 1200).text, 'Repeated row\nRepeated row');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

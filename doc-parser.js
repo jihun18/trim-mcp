@@ -1747,13 +1747,15 @@ function extractPdfText(buf) {
 
   const streamByObjId = allDecodedStreams;
 
-  // Resolve /Contents whether it is a direct stream ref, inline array, or indirect array object
+  // Resolve /Contents whether it is a direct stream ref, inline array, or indirect array object.
+  // Use an active ancestor stack (not a global seen set) so a page can legitimately reuse the same stream
+  // multiple times in order while still breaking indirect array cycles.
   const resolveContentsStreamIds = (bodyStr) => {
     const ids = [];
-    const seenRef = new Set();
+    const activeStack = new Set();
+    const MAX_PAGE_STREAMS = 512;
     const expandRef = (refId, depth = 0) => {
-      if (depth > 4 || !Number.isFinite(refId) || seenRef.has(refId)) return;
-      seenRef.add(refId);
+      if (depth > 4 || ids.length >= MAX_PAGE_STREAMS || !Number.isFinite(refId) || activeStack.has(refId)) return;
       if (streamByObjId.has(refId)) {
         ids.push(refId);
         return;
@@ -1762,14 +1764,21 @@ function extractPdfText(buf) {
       if (!refBody) return;
       const arrMatch = refBody.match(/^\s*\[([\s\S]*?)\]\s*$/);
       if (arrMatch) {
-        for (const rm of arrMatch[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
-          expandRef(Number(rm[1]), depth + 1);
+        activeStack.add(refId);
+        try {
+          for (const rm of arrMatch[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
+            if (ids.length >= MAX_PAGE_STREAMS) break;
+            expandRef(Number(rm[1]), depth + 1);
+          }
+        } finally {
+          activeStack.delete(refId);
         }
       }
     };
     const arr = bodyStr.match(/\/Contents\s*\[([^\]]+)\]/);
     if (arr) {
       for (const rm of arr[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
+        if (ids.length >= MAX_PAGE_STREAMS) break;
         expandRef(Number(rm[1]), 0);
       }
       return ids;
