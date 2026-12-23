@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.6.2');
+    assert.equal(initRes.result.serverInfo.version, '2.6.3');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -2774,5 +2774,68 @@ test('v2.6.2 audit round-25 regressions: Ghostscript /ObjStm & content streams w
     assert.ok(brokenDoc.unverifiedPages && brokenDoc.unverifiedPages.includes(2));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.6.3 audit round-26 regressions: valid 0-length & empty-array pages stay empty; broken ref (failed) & partial corrupt stream (partial) are consistent across both engines', () => {
+  const { extractDocumentText } = require('./doc-parser');
+  const stGood = zlib.deflateSync(Buffer.from('BT /F1 12 Tf 72 720 Td (Valid text line) Tj ET', 'latin1'));
+
+  // 1. Valid blank pages: p.1 has 0-length /Contents stream, p.2 has indirect empty /Contents array `[]`, p.3 has text
+  const validEmptyPdf = Buffer.concat([
+    Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+    Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>\nendobj\n', 'latin1'),
+    Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 7 0 R >>\nendobj\n', 'latin1'),
+    Buffer.from('4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 8 0 R >>\nendobj\n', 'latin1'),
+    Buffer.from('5 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >> /Contents 9 0 R >>\nendobj\n', 'latin1'),
+    Buffer.from('6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+    Buffer.from('7 0 obj\n<< /Length 0 >>\nstream\nendstream\nendobj\n', 'latin1'),
+    Buffer.from('8 0 obj\n[]\nendobj\n', 'latin1'),
+    Buffer.from(`9 0 obj\n<< /Length ${stGood.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), stGood, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+  ]);
+  for (const eng of ['builtin', 'auto']) {
+    const doc = extractDocumentText(validEmptyPdf, 'valid-empty.pdf', { maxChars: 0, pdfEngine: eng });
+    assert.equal(doc.pages.length, 3, `engine=${eng}`);
+    assert.equal(doc.pages[0].status, 'empty', `engine=${eng} 0-length stream must be empty`);
+    assert.equal(doc.pages[1].status, 'empty', `engine=${eng} indirect [] array must be empty`);
+    assert.equal(doc.pages[2].status, 'ok', `engine=${eng} p.3 text must be ok`);
+    assert.equal(doc.truncated, false, `engine=${eng} valid empty pages must not set truncated`);
+    assert.equal(doc.warning, undefined, `engine=${eng} valid empty pages must have no warning`);
+  }
+
+  // 2. Image-free PDF with missing /Contents ref on p.2 -> failed (both builtin and auto/pdftotext)
+  const missingRefPdf = Buffer.concat([
+    Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+    Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n', 'latin1'),
+    Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n', 'latin1'),
+    Buffer.from('4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 99 0 R >>\nendobj\n', 'latin1'),
+    Buffer.from('5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+    Buffer.from(`6 0 obj\n<< /Length ${stGood.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), stGood, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+  ]);
+  for (const eng of ['builtin', 'auto']) {
+    const doc = extractDocumentText(missingRefPdf, 'missing-ref.pdf', { maxChars: 0, pdfEngine: eng });
+    assert.equal(doc.pages[0].status, 'ok', `engine=${eng} p.1 ok`);
+    assert.equal(doc.pages[1].status, 'failed', `engine=${eng} p.2 missing /Contents must be failed (not empty)`);
+    assert.deepEqual(doc.failedPages, [2], `engine=${eng}`);
+    assert.deepEqual(doc.unverifiedPages, [2], `engine=${eng}`);
+  }
+
+  // 3. Image-free PDF with valid text stream + corrupted FlateDecode stream on the SAME page -> partial (preserves valid text)
+  const corruptFlate = Buffer.from('not-valid-zlib-compressed-bytes!!!', 'latin1');
+  const mixedCorruptPdf = Buffer.concat([
+    Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+    Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+    Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents [5 0 R 6 0 R] >>\nendobj\n', 'latin1'),
+    Buffer.from('4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+    Buffer.from(`5 0 obj\n<< /Length ${stGood.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), stGood, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+    Buffer.from(`6 0 obj\n<< /Length ${corruptFlate.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), corruptFlate, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+  ]);
+  for (const eng of ['builtin', 'auto']) {
+    const doc = extractDocumentText(mixedCorruptPdf, 'mixed-corrupt.pdf', { maxChars: 0, pdfEngine: eng });
+    assert.equal(doc.pages.length, 1, `engine=${eng}`);
+    assert.equal(doc.pages[0].status, 'partial', `engine=${eng} page with valid+corrupt streams must be partial (not ok)`);
+    assert.equal(doc.pages[0].text, 'Valid text line', `engine=${eng} must preserve readable text`);
+    assert.deepEqual(doc.partialPages, [1], `engine=${eng}`);
+    assert.deepEqual(doc.unverifiedPages, [1], `engine=${eng}`);
   }
 });

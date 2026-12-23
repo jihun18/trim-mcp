@@ -1978,18 +1978,20 @@ function extractPdfText(buf, state = null) {
       streamErrors.set(objId, reason);
       continue;
     }
+    let streamFailed = false;
     const onStreamErr = (reason) => {
+      streamFailed = true;
       markTruncated(reason);
       if (!streamErrors.has(objId)) streamErrors.set(objId, reason);
     };
     const decoded = filters.length > 0
       ? decodePdfStreamWithFilters(rawStream, filters, onStreamErr, maxInflateBytes)
       : rawStream;
-    if (!decoded) continue;
+    if (streamFailed) continue;
     totalInflated += decoded.length;
 
     // Identify true CMap streams (begincmap + bfchar/bfrange), while ALWAYS keeping non-Image streams
-    // in allDecodedStreams so normal page text mentioning "beginbfchar" is never dropped.
+    // (including valid 0-length streams) in allDecodedStreams so normal blank pages stay 'empty', not 'failed'.
     const isRealCmap = /\bbegincmap\b/.test(decoded) && (decoded.includes('beginbfchar') || decoded.includes('beginbfrange'));
     if (isRealCmap) {
       const map = new Map();
@@ -2000,7 +2002,7 @@ function extractPdfText(buf, state = null) {
       for (const [k, v] of map.entries()) mergedMap.set(k, v);
       for (const l of lens) mergedKeyLens.add(l);
     }
-    if (!/\/Subtype\s*\/Image\b/.test(body)) {
+    if (!/\/Subtype\s*\/Image\b/.test(dictPart)) {
       allDecodedStreams.set(objId, { objId, text: decoded });
     }
     if (!isRealCmap && (decoded.includes('BT') || /\bDo\b/.test(decoded))) {
@@ -2128,9 +2130,13 @@ function extractPdfText(buf, state = null) {
         return;
       }
       const refBody = objects.get(refId);
-      if (!refBody) return;
+      if (!refBody) {
+        noteErr('pdf-contents-uninspectable');
+        return;
+      }
       const arrMatch = refBody.match(/^\s*\[([\s\S]*?)\]\s*$/);
       if (arrMatch) {
+        // Valid indirect array (even if empty `[]`) is not an error
         activeStack.add(refId);
         try {
           for (const rm of arrMatch[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
@@ -2143,30 +2149,26 @@ function extractPdfText(buf, state = null) {
         } finally {
           activeStack.delete(refId);
         }
+        return;
+      }
+      if (!/^\s*null\s*$/.test(refBody)) {
+        noteErr('pdf-contents-uninspectable');
       }
     };
-    const arr = bodyStr.match(/\/Contents\s*\[([^\]]+)\]/);
+    const arr = bodyStr.match(/\/Contents\s*\[([^\]]*)\]/);
     if (arr) {
-      let refCount = 0;
       for (const rm of arr[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
-        refCount += 1;
         if (ids.length >= maxPageStreams) {
           noteErr('pdf-contents-stream-limit');
           break;
         }
         expandRef(Number(rm[1]), 0);
       }
-      if (refCount > 0 && ids.length === 0 && !resolveErr) {
-        noteErr('pdf-contents-uninspectable');
-      }
       return { ids, error: resolveErr };
     }
     const single = bodyStr.match(/\/Contents\s+(\d+)\s+\d+\s+R/);
     if (single) {
       expandRef(Number(single[1]), 0);
-      if (ids.length === 0 && !resolveErr) {
-        noteErr('pdf-contents-uninspectable');
-      }
     }
     return { ids, error: resolveErr };
   };
@@ -2654,12 +2656,9 @@ function classifyPdfPage({ text, imgInfo, pageHadError = false, pageErrorReason 
     return { text: cleanText, status: 'partial', reason: pageErrorReason || 'pdf-page-partial' };
   }
 
-  // Never falsely confirm an uninspectable page (e.g. unreadable /ObjStm) as empty
+  // Never falsely confirm an uninspectable page (e.g. unreadable /ObjStm) as empty or ok
   if (imgInfo && imgInfo.uninspectable) {
-    if (compactLen === 0) {
-      return { text: '', status: 'partial', reason: imgInfo.uninspectableReason || 'pdf-page-uninspectable' };
-    }
-    return { text: cleanText, status: 'ok' };
+    return { text: cleanText, status: 'partial', reason: imgInfo.uninspectableReason || 'pdf-page-uninspectable' };
   }
 
   const drawnCount = imgInfo ? imgInfo.drawnCount : 0;
@@ -2743,17 +2742,12 @@ function applyPageStatusSummaryToState(state, pageRecords) {
 }
 
 /**
- * Lightweight per-page drawn-image inspector used by the Poppler `pdftotext` engine so both engines
- * share the exact same drawn-image geometry + page-status classification logic.
+ * Per-page integrity & drawn-image inspector used by the Poppler `pdftotext` engine so both engines
+ * report identical statuses (ok / empty / ocr-needed / partial / failed) for broken streams, missing
+ * /Contents refs, valid empty streams/arrays, and drawn scan images.
  */
 function inspectPdfPagesDrawnImages(buf, expectedPageCount) {
   const latin = buf.toString('latin1');
-  const hasImageDecl = /\/Subtype\s*\/Image\b/.test(latin) || /\bBI\b[\s\S]*?\bID\b[\s\S]*?\bEI\b/.test(latin);
-  const hasObjStmDecl = /\/Type\s*\/ObjStm\b/.test(latin);
-  if (!hasImageDecl && !hasObjStmDecl) {
-    return Array.from({ length: expectedPageCount }, () => ({ drawnCount: 0, maxCoverage: null, unionCoverage: null }));
-  }
-
   const objMeta = { hasObjStm: false, objStmFailed: false, objStmError: null };
   const objects = parsePdfObjects(latin, objMeta);
   const imageObjIds = new Set();
@@ -2879,33 +2873,43 @@ function inspectPdfPagesDrawnImages(buf, expectedPageCount) {
   const resolvePageStreamIds = (bodyStr) => {
     const out = [];
     const active = new Set();
-    let hasDeclaredRefs = false;
+    let resolveError = null;
     const expand = (refId, depth = 0) => {
-      if (!Number.isFinite(refId) || depth > 16 || active.has(refId)) return;
+      if (!Number.isFinite(refId) || active.has(refId)) return;
+      if (depth > 16) {
+        if (!resolveError) resolveError = 'pdf-contents-depth-limit';
+        return;
+      }
       const rb = objects.get(refId);
-      if (!rb) return;
+      if (!rb) {
+        if (!resolveError) resolveError = 'pdf-contents-uninspectable';
+        return;
+      }
       if (/\bstream(?:\r\n|\n|\r)/.test(rb)) { out.push(refId); return; }
       const am = rb.match(/^\s*\[([\s\S]*?)\]\s*$/);
       if (am) {
+        // Valid indirect array (even if empty `[]`) is not an error
         active.add(refId);
         for (const rm of am[1].matchAll(/(\d+)\s+\d+\s+R/g)) expand(Number(rm[1]), depth + 1);
         active.delete(refId);
+        return;
+      }
+      if (!/^\s*null\s*$/.test(rb) && !resolveError) {
+        resolveError = 'pdf-contents-uninspectable';
       }
     };
-    const arr = bodyStr.match(/\/Contents\s*\[([^\]]+)\]/);
+    const arr = bodyStr.match(/\/Contents\s*\[([^\]]*)\]/);
     if (arr) {
       for (const rm of arr[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
-        hasDeclaredRefs = true;
         expand(Number(rm[1]), 0);
       }
-      return { ids: out, hasDeclaredRefs };
+      return { ids: out, resolveError };
     }
     const single = bodyStr.match(/\/Contents\s+(\d+)\s+\d+\s+R/);
     if (single) {
-      hasDeclaredRefs = true;
       expand(Number(single[1]), 0);
     }
-    return { ids: out, hasDeclaredRefs };
+    return { ids: out, resolveError };
   };
 
   const results = [];
@@ -2921,32 +2925,41 @@ function inspectPdfPagesDrawnImages(buf, expectedPageCount) {
       });
       continue;
     }
-    const { ids: sids, hasDeclaredRefs } = resolvePageStreamIds(page.body);
-    let pageInspectFailed = hasDeclaredRefs && sids.length === 0;
-    let pageInspectReason = pageInspectFailed ? 'pdf-contents-uninspectable' : null;
+    const { ids: sids, resolveError } = resolvePageStreamIds(page.body);
+    let pageStreamError = resolveError || null;
+    let builtinOnlyFilterSkip = false;
     const decodedParts = [];
     for (const id of sids) {
       const dec = decodeObjStreamDetailed(id);
       if (dec.failed) {
-        pageInspectFailed = true;
-        if (!pageInspectReason) pageInspectReason = dec.reason || 'pdf-contents-uninspectable';
+        // Unsupported-by-builtin filters (e.g. LZWDecode) are natively supported by Poppler; do not flag them as corrupt here
+        if (dec.reason && dec.reason.startsWith('pdf-unsupported-filter:')) {
+          builtinOnlyFilterSkip = true;
+        } else if (!pageStreamError) {
+          pageStreamError = dec.reason || 'pdf-stream-decode-error';
+        }
       } else if (dec.text) {
         decodedParts.push(dec.text);
       }
     }
     const combined = decodedParts.join('\n');
-    const info = analyzeDrawnImagesInContent(
-      combined,
-      page.mergedX,
-      imageObjIds,
-      decodeObjStream,
-      objXObjMaps,
-      objects,
-      page.pageBox
-    );
-    if ((pageInspectFailed || objMeta.objStmFailed) && info.drawnCount === 0) {
+    const needsImageAnalysis = imageObjIds.size > 0 || /\bBI\b[\s\S]*?\bID\b[\s\S]*?\bEI\b/.test(combined);
+    const info = needsImageAnalysis
+      ? analyzeDrawnImagesInContent(
+          combined,
+          page.mergedX,
+          imageObjIds,
+          decodeObjStream,
+          objXObjMaps,
+          objects,
+          page.pageBox
+        )
+      : { drawnCount: 0, maxCoverage: null, unionCoverage: null };
+    if (pageStreamError) {
+      info.pageStreamError = pageStreamError;
+    } else if ((objMeta.objStmFailed || (builtinOnlyFilterSkip && imageObjIds.size > 0)) && info.drawnCount === 0) {
       info.uninspectable = true;
-      info.uninspectableReason = pageInspectReason || objMeta.objStmError || 'pdf-compressed-objstm';
+      info.uninspectableReason = objMeta.objStmError || 'pdf-compressed-objstm';
     }
     results.push(info);
   }
@@ -3033,10 +3046,12 @@ function extractPdfWithPdftotext(buf, state = null) {
     const imgInfos = inspectPdfPagesDrawnImages(buf, cleanedPages.length);
     const pageRecords = [];
     for (let i = 0; i < cleanedPages.length; i++) {
+      const pageInfo = imgInfos[i] || { drawnCount: 0, maxCoverage: null, unionCoverage: null };
       const classified = classifyPdfPage({
         text: cleanedPages[i],
-        imgInfo: imgInfos[i] || { drawnCount: 0, maxCoverage: null, totalCoverage: 0 },
-        pageHadError: false,
+        imgInfo: pageInfo,
+        pageHadError: Boolean(pageInfo.pageStreamError),
+        pageErrorReason: pageInfo.pageStreamError || null,
       });
       const rec = { page: i + 1, text: classified.text, status: classified.status };
       if (classified.reason) rec.reason = classified.reason;
