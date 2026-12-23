@@ -17,6 +17,7 @@ const {
   readFileExcerpt,
   searchFiles,
   compressLogText,
+  readCachedLogRange,
   evaluateBudget,
   estimateTokens,
   manageCheckpoint,
@@ -59,7 +60,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.6.8',
+  version: '2.7.0',
 };
 
 const DASHBOARD_URI = 'ui://trim/dashboard.html';
@@ -171,13 +172,19 @@ function buildToolsForProfile(profile) {
       inputSchema: {
         type: 'object',
         properties: {
-          text: { type: 'string', description: 'Raw log, stack trace, or JSON string.' },
+          text: { type: 'string', description: 'Raw log, git diff, or JSON string to compress (caches raw text and returns refId).' },
           maxLines: {
             type: 'number',
             description: `Max lines for log mode (default ${profile.defaultLogLines}).`,
           },
+          refId: {
+            type: 'string',
+            description: 'Session refId from a previous trim_compress_log result to read exact raw lines.',
+          },
+          startLine: { type: 'number', description: '1-based start line of original raw log (with refId).' },
+          endLine: { type: 'number', description: '1-based end line of original raw log (with refId).' },
+          maxChars: { type: 'number', description: 'Max output chars when reading raw lines via refId (default 12000).' },
         },
-        required: ['text'],
       },
     },
     {
@@ -483,28 +490,56 @@ function handleRequest(req) {
             : `TRIM Search: ${res.root} · ${res.matchedFiles}/${res.scannedFiles} files matched${partialTag}${docWarnTag}`;
         textResult = formatToolOutput(activeProfile, 'search', meta, res.text);
       } else if (toolName === 'trim_compress_log') {
-        const rawText = String(args.text || '');
-        const maxLines = args.maxLines !== undefined ? args.maxLines : activeProfile.defaultLogLines;
-        const res = compressLogText(rawText, maxLines);
-        recordTrimStat({
-          tool: toolName,
-          profile: activeProfile.name,
-          target: res.mode === 'lossless-json' ? 'json-array' : res.mode === 'json-unmodified' ? 'json-raw' : res.mode === 'git-diff' ? `git-diff (${res.originalLines}L)` : `${res.originalLines} lines`,
-          originalChars: rawText.length,
-          outputChars: res.text.length,
-          savedTokens: Math.max(0, estimateTokens(rawText) - estimateTokens(res.text)),
-          savedPct: res.savedPct,
-          estimated: false,
-        });
-        const meta =
-          res.mode === 'lossless-json'
-            ? `TRIM Lossless JSON: -${res.savedPct}% chars`
-            : res.mode === 'json-unmodified'
-              ? `TRIM JSON (unmodified for exact fidelity)`
-              : res.mode === 'git-diff'
-                ? `TRIM Git Diff: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%${res.lockfilesCollapsed ? `, ${res.lockfilesCollapsed} lockfile collapsed` : ''})`
-                : `TRIM Compressed Log: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)`;
-        textResult = formatToolOutput(activeProfile, 'log', meta, res.text);
+        const hasRefId = args.refId !== undefined && args.refId !== null && String(args.refId).trim() !== '';
+        const hasText = args.text !== undefined && args.text !== null;
+        if (hasRefId) {
+          if (hasText && String(args.text) !== '') {
+            throw new Error('Provide either "text" to compress or "refId" to read cached raw lines, not both.');
+          }
+          const res = readCachedLogRange(args.refId, args.startLine, args.endLine, { maxChars: args.maxChars });
+          recordTrimStat({
+            tool: toolName,
+            profile: activeProfile.name,
+            target: `raw:${res.refId}`,
+            originalChars: res.originalChars,
+            outputChars: res.outputChars,
+            savedPct: res.savedPct,
+            cached: true,
+            estimated: false,
+          });
+          const truncTag = res.truncated ? ' · TRUNCATED' : '';
+          const meta = `TRIM Raw Log: refId=${res.refId} · L${res.startLine}-L${res.endLine}/${res.totalLines} (-${res.savedPct}%)${truncTag}`;
+          textResult = formatToolOutput(activeProfile, 'log', meta, res.text);
+        } else {
+          if (!hasText) {
+            throw new Error('Provide either "text" (log/diff/JSON to compress) or "refId" (to read raw lines from a previously compressed log).');
+          }
+          const rawText = String(args.text);
+          const maxLines = args.maxLines !== undefined ? args.maxLines : activeProfile.defaultLogLines;
+          const res = compressLogText(rawText, maxLines);
+          recordTrimStat({
+            tool: toolName,
+            profile: activeProfile.name,
+            target: res.mode === 'lossless-json' ? 'json-array' : res.mode === 'json-unmodified' ? 'json-raw' : res.mode === 'git-diff' ? `git-diff (${res.originalLines}L)` : `${res.originalLines} lines`,
+            originalChars: rawText.length,
+            outputChars: res.text.length,
+            savedTokens: Math.max(0, estimateTokens(rawText) - estimateTokens(res.text)),
+            savedPct: res.savedPct,
+            estimated: false,
+          });
+          const refTag = res.refId
+            ? ` · refId=${res.refId} (L1-L${res.rawTotalLines} raw cached ${res.rawTtlLabel})`
+            : (res.rawCacheSkipReason === 'exceeds-max-entry-bytes' ? ' · raw not cached (>size limit)' : '');
+          const meta =
+            res.mode === 'lossless-json'
+              ? `TRIM Lossless JSON: -${res.savedPct}% chars${refTag}`
+              : res.mode === 'json-unmodified'
+                ? `TRIM JSON (unmodified for exact fidelity)${refTag}`
+                : res.mode === 'git-diff'
+                  ? `TRIM Git Diff: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%${res.lockfilesCollapsed ? `, ${res.lockfilesCollapsed} lockfile collapsed` : ''})${refTag}`
+                  : `TRIM Compressed Log: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)${refTag}`;
+          textResult = formatToolOutput(activeProfile, 'log', meta, res.text);
+        }
       } else if (toolName === 'trim_budget_check') {
         const res = evaluateBudget(args.prompt || '', Boolean(args.concise));
         const stats = getTrimStats();

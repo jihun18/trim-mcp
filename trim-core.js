@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -1326,9 +1327,24 @@ function tryCompressGitDiff(rawText, maxLines = 80) {
 
   const limit = Math.max(20, Math.min(300, Number(maxLines) || 80));
 
-  const sections = hasGitHeader
-    ? normalized.split(/(?=^diff --git\s+(?:"a\/|a\/))/m).filter((s) => s.trim().length > 0)
-    : [normalized];
+  const sections = [];
+  if (hasGitHeader) {
+    let cur = null;
+    for (let i = 0; i < origLines.length; i++) {
+      const line = origLines[i];
+      if (/^diff --git\s+(?:"a\/|a\/)/.test(line)) {
+        cur = { startLine: i + 1, lines: [line] };
+        sections.push(cur);
+      } else if (cur) {
+        cur.lines.push(line);
+      } else if (line.trim().length > 0) {
+        cur = { startLine: i + 1, lines: [line] };
+        sections.push(cur);
+      }
+    }
+  } else {
+    sections.push({ startLine: 1, lines: origLines });
+  }
 
   if (sections.length === 0) {
     return {
@@ -1341,11 +1357,13 @@ function tryCompressGitDiff(rawText, maxLines = 80) {
     };
   }
 
-  const outSections = [];
+  const outEntries = [];
   let lockfilesCollapsed = 0;
 
   for (const sec of sections) {
-    const lines = sec.split('\n');
+    const lines = sec.lines;
+    const secStart = sec.startLine;
+    const secEnd = secStart + lines.length - 1;
     const header = lines[0] || '';
     const fileMatch = header.match(/^diff --git\s+("[^"]+"|\S+)\s+("[^"]+"|\S+)$/);
     const filePath = fileMatch ? unescapeGitPath(fileMatch[2]) : '';
@@ -1359,28 +1377,32 @@ function tryCompressGitDiff(rawText, maxLines = 80) {
 
     const isBinary = lines.some((l) => /^Binary files\s+.*differ$/i.test(l) || /^GIT binary patch$/i.test(l));
     if (isBinary) {
-      outSections.push(`${header}\n  [binary file changed]`);
+      outEntries.push({ text: header, lineNo: secStart, synthetic: false });
+      outEntries.push({ text: '  [binary file changed]', lineNo: secEnd, synthetic: true });
       continue;
     }
 
     if (filePath && LOCKFILE_OR_GENERATED_RE.test(filePath)) {
       lockfilesCollapsed += 1;
-      outSections.push(`${header}\n  [lockfile/generated file collapsed: +${added} / -${removed} lines]`);
+      const span = secStart === secEnd ? `L${secStart}` : `L${secStart}-L${secEnd}`;
+      outEntries.push({ text: header, lineNo: secStart, synthetic: false });
+      outEntries.push({
+        text: `  [lockfile/generated file collapsed: +${added} / -${removed} lines, ${span}]`,
+        lineNo: secEnd,
+        synthetic: true,
+      });
       continue;
     }
 
-    const kept = [];
-    for (const l of lines) {
+    for (let idx = 0; idx < lines.length; idx++) {
+      const l = lines[idx];
       if (l.startsWith('index ') && origLines.length > limit) continue;
-      kept.push(l);
+      outEntries.push({ text: l, lineNo: secStart + idx, synthetic: false });
     }
-    outSections.push(kept.join('\n'));
   }
 
-  let combined = outSections.join('\n');
-  let combinedLines = combined.split('\n');
-
-  if (combinedLines.length > limit) {
+  let combinedEntries = outEntries;
+  if (combinedEntries.length > limit) {
     const trimmed = [];
     let ctxBuf = [];
     const flushCtx = () => {
@@ -1388,24 +1410,33 @@ function tryCompressGitDiff(rawText, maxLines = 80) {
         trimmed.push(...ctxBuf);
       } else {
         trimmed.push(ctxBuf[0]);
-        trimmed.push(`  ... [${ctxBuf.length - 2} unchanged context lines omitted] ...`);
+        const omitStart = ctxBuf[1].lineNo;
+        const omitEnd = ctxBuf[ctxBuf.length - 2].lineNo;
+        const span = omitStart === omitEnd ? `L${omitStart}` : `L${omitStart}-L${omitEnd}`;
+        trimmed.push({
+          text: `  ... [${ctxBuf.length - 2} unchanged context lines omitted, ${span}] ...`,
+          lineNo: omitStart,
+          synthetic: true,
+        });
         trimmed.push(ctxBuf[ctxBuf.length - 1]);
       }
       ctxBuf = [];
     };
 
-    for (const l of combinedLines) {
-      if (l.startsWith(' ') && !l.startsWith('  [lockfile') && !l.startsWith('  [binary')) {
-        ctxBuf.push(l);
+    for (const entry of combinedEntries) {
+      if (!entry.synthetic && entry.text.startsWith(' ')) {
+        ctxBuf.push(entry);
       } else {
         flushCtx();
-        trimmed.push(l);
+        trimmed.push(entry);
       }
     }
     flushCtx();
-    combinedLines = trimmed;
-    combined = combinedLines.join('\n');
+    combinedEntries = trimmed;
   }
+
+  const combinedLines = combinedEntries.map((e) => e.text);
+  const combined = combinedLines.join('\n');
 
   const savedPct = normalized.length > 0 ? Math.max(0, Math.round((1 - combined.length / normalized.length) * 100)) : 0;
   return {
@@ -1418,13 +1449,323 @@ function tryCompressGitDiff(rawText, maxLines = 80) {
   };
 }
 
-function compressLogText(logText, maxLines = 80) {
+/**
+ * Session-scoped in-memory raw log cache for lossless follow-up line-range re-reads (`refId`).
+ * Bounded by max entries, per-entry byte cap, total byte cap (LRU eviction), and fixed TTL.
+ */
+const DEFAULT_LOG_CACHE_MAX_ENTRIES = 20;
+const DEFAULT_LOG_CACHE_MAX_ENTRY_BYTES = 2 * 1024 * 1024; // 2 MiB
+const DEFAULT_LOG_CACHE_MAX_TOTAL_BYTES = 8 * 1024 * 1024; // 8 MiB
+const DEFAULT_LOG_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+const RETIRED_LOG_REFS_MAX = 200;
+
+const logCache = new Map();
+const retiredLogRefs = new Map();
+let logCacheTotalBytes = 0;
+let logCacheSeq = 0;
+
+function parseBoundedIntEnv(envVal, optVal, fallback, minVal, maxVal) {
+  const candidate = optVal !== undefined && optVal !== null ? optVal : envVal;
+  if (candidate === undefined || candidate === null || candidate === '') return fallback;
+  const n = Number(candidate);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.max(minVal, Math.min(maxVal, Math.floor(n)));
+}
+
+function resolveLogCacheConfig(options = {}) {
+  const maxEntries = parseBoundedIntEnv(
+    process.env.TRIM_LOG_CACHE_MAX_ENTRIES,
+    options.maxEntries,
+    DEFAULT_LOG_CACHE_MAX_ENTRIES,
+    1,
+    200
+  );
+  const maxEntryBytes = parseBoundedIntEnv(
+    process.env.TRIM_LOG_CACHE_MAX_ENTRY_BYTES,
+    options.maxEntryBytes,
+    DEFAULT_LOG_CACHE_MAX_ENTRY_BYTES,
+    128,
+    16 * 1024 * 1024
+  );
+  const maxTotalBytes = parseBoundedIntEnv(
+    process.env.TRIM_LOG_CACHE_MAX_TOTAL_BYTES,
+    options.maxTotalBytes,
+    DEFAULT_LOG_CACHE_MAX_TOTAL_BYTES,
+    maxEntryBytes,
+    64 * 1024 * 1024
+  );
+  const ttlMs = parseBoundedIntEnv(
+    process.env.TRIM_LOG_CACHE_TTL_MS,
+    options.ttlMs,
+    DEFAULT_LOG_CACHE_TTL_MS,
+    10,
+    24 * 60 * 60 * 1000
+  );
+  return { maxEntries, maxEntryBytes, maxTotalBytes, ttlMs };
+}
+
+function formatTtlLabel(ttlMs) {
+  if (ttlMs >= 60000 && ttlMs % 60000 === 0) return `${ttlMs / 60000}m`;
+  if (ttlMs >= 1000 && ttlMs % 1000 === 0) return `${ttlMs / 1000}s`;
+  if (ttlMs >= 1000) return `${Math.round(ttlMs / 1000)}s`;
+  return `${ttlMs}ms`;
+}
+
+function recordRetiredLogRef(refId, reason) {
+  if (!refId) return;
+  if (retiredLogRefs.has(refId)) retiredLogRefs.delete(refId);
+  retiredLogRefs.set(refId, reason);
+  while (retiredLogRefs.size > RETIRED_LOG_REFS_MAX) {
+    const oldest = retiredLogRefs.keys().next().value;
+    retiredLogRefs.delete(oldest);
+  }
+}
+
+function pruneExpiredLogs(now = Date.now()) {
+  for (const [id, entry] of logCache.entries()) {
+    if (now >= entry.expiresAt) {
+      logCache.delete(id);
+      logCacheTotalBytes = Math.max(0, logCacheTotalBytes - entry.bytes);
+      recordRetiredLogRef(id, 'expired');
+    }
+  }
+}
+
+function storeLogInCache(rawText, meta = {}, options = {}) {
+  const cfg = resolveLogCacheConfig(options);
+  const now = Number.isFinite(options.now) ? options.now : Date.now();
+  pruneExpiredLogs(now);
+
+  const rawStr = String(rawText || '');
+  const bytes = Buffer.byteLength(rawStr, 'utf8');
+  const ttlLabel = formatTtlLabel(cfg.ttlMs);
+
+  if (bytes > cfg.maxEntryBytes) {
+    return {
+      refId: null,
+      cached: false,
+      skipReason: 'exceeds-max-entry-bytes',
+      bytes,
+      maxEntryBytes: cfg.maxEntryBytes,
+      ttlMs: cfg.ttlMs,
+      ttlLabel,
+    };
+  }
+
+  while (
+    logCache.size > 0 &&
+    (logCache.size >= cfg.maxEntries || logCacheTotalBytes + bytes > cfg.maxTotalBytes)
+  ) {
+    const oldestId = logCache.keys().next().value;
+    const oldest = logCache.get(oldestId);
+    logCache.delete(oldestId);
+    if (oldest) logCacheTotalBytes = Math.max(0, logCacheTotalBytes - oldest.bytes);
+    recordRetiredLogRef(oldestId, 'evicted');
+  }
+
+  const lines = rawStr.split(/\r?\n/);
+  const refId = `log-${++logCacheSeq}-${crypto.randomBytes(2).toString('hex')}`;
+  const entry = {
+    refId,
+    rawText: rawStr,
+    lines,
+    totalLines: lines.length,
+    bytes,
+    mode: meta.mode || 'log',
+    createdAt: now,
+    expiresAt: now + cfg.ttlMs,
+  };
+  logCache.set(refId, entry);
+  logCacheTotalBytes += bytes;
+
+  return {
+    refId,
+    cached: true,
+    bytes,
+    totalLines: lines.length,
+    ttlMs: cfg.ttlMs,
+    ttlLabel,
+    expiresAt: entry.expiresAt,
+  };
+}
+
+function readCachedLogRange(refId, startLine = 1, endLine, options = {}) {
+  const key = String(refId || '').trim();
+  if (!key) {
+    const err = new Error('refId must be a non-empty string.');
+    err.code = 'LOG_REF_INVALID';
+    throw err;
+  }
+
+  const now = Number.isFinite(options.now) ? options.now : Date.now();
+  pruneExpiredLogs(now);
+
+  const entry = logCache.get(key);
+  if (!entry) {
+    const retiredReason = retiredLogRefs.get(key);
+    if (retiredReason === 'expired') {
+      const err = new Error(`Log refId "${key}" has expired. Re-run trim_compress_log with the original text to create a new refId.`);
+      err.code = 'LOG_REF_EXPIRED';
+      throw err;
+    }
+    if (retiredReason === 'evicted') {
+      const err = new Error(`Log refId "${key}" was evicted from the bounded session cache. Re-run trim_compress_log with the original text to create a new refId.`);
+      err.code = 'LOG_REF_EVICTED';
+      throw err;
+    }
+    const err = new Error(`Log refId "${key}" was not found in this session cache (expired, evicted, or from another session).`);
+    err.code = 'LOG_REF_NOT_FOUND';
+    throw err;
+  }
+
+  // Touch LRU order while keeping fixed expiration timestamp (bounded lifetime)
+  logCache.delete(key);
+  logCache.set(key, entry);
+
+  const totalLines = entry.totalLines;
+  const parseLineArg = (val, name, defaultVal) => {
+    if (val === undefined || val === null || val === '') return defaultVal;
+    const n = Number(val);
+    if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1) {
+      throw new Error(`${name} must be a positive integer (received: ${val})`);
+    }
+    return n;
+  };
+
+  const reqStart = parseLineArg(startLine, 'startLine', 1);
+  const reqEnd = parseLineArg(endLine, 'endLine', Math.min(totalLines, reqStart + 99));
+  if (reqEnd < reqStart) {
+    throw new Error(`endLine (${reqEnd}) must be >= startLine (${reqStart})`);
+  }
+  if (reqStart > totalLines) {
+    throw new Error(`startLine (${reqStart}) exceeds total lines (${totalLines}) for refId "${key}"`);
+  }
+
+  const s = reqStart;
+  const e = Math.min(totalLines, reqEnd);
+  const limit = Math.max(200, Math.min(24000, Number(options.maxChars) || 12000));
+
+  let fullLen = 0;
+  let fitsAll = true;
+  for (let i = s; i <= e; i++) {
+    fullLen += (i > s ? 1 : 0) + String(i).length + 2 + entry.lines[i - 1].length;
+    if (fullLen > limit) {
+      fitsAll = false;
+      break;
+    }
+  }
+
+  const numbered = [];
+  let used = 0;
+  let actualEnd = s - 1;
+  let truncatedByChars = false;
+
+  if (fitsAll) {
+    for (let i = s; i <= e; i++) {
+      numbered.push(`${i}: ${entry.lines[i - 1]}`);
+      actualEnd = i;
+    }
+  } else {
+    for (let i = s; i <= e; i++) {
+      const formatted = `${i}: ${entry.lines[i - 1]}`;
+      const sepLen = numbered.length > 0 ? 1 : 0;
+      const truncNotice = `\n... (truncated at L${Math.max(s, i - 1)} due to maxChars=${limit})`;
+      const maxAllowedWithThis = limit - truncNotice.length;
+
+      if (used + sepLen + formatted.length > maxAllowedWithThis) {
+        if (numbered.length === 0) {
+          const suffix = `... (line truncated at maxChars=${limit})`;
+          const sliceLen = Math.max(10, limit - suffix.length);
+          numbered.push(formatted.slice(0, sliceLen) + suffix);
+          actualEnd = i;
+        } else {
+          const noticeLine = `... (truncated at L${actualEnd} due to maxChars=${limit})`;
+          while (numbered.length > 0 && numbered.join('\n').length + 1 + noticeLine.length > limit) {
+            numbered.pop();
+            actualEnd = Math.max(s, actualEnd - 1);
+          }
+          const finalNotice = `... (truncated at L${actualEnd} due to maxChars=${limit})`;
+          if (numbered.length === 0) {
+            const sliceLen = Math.max(10, limit - finalNotice.length - 1);
+            numbered.push(formatted.slice(0, sliceLen));
+          }
+          numbered.push(finalNotice);
+        }
+        truncatedByChars = true;
+        break;
+      }
+      numbered.push(formatted);
+      used += sepLen + formatted.length;
+      actualEnd = i;
+    }
+  }
+
+  let out = numbered.join('\n');
+  if (out.length > limit) {
+    out = out.slice(0, limit);
+    truncatedByChars = true;
+  }
+
+  const rawSlice = entry.lines.slice(s - 1, Math.max(s, actualEnd)).join('\n');
+  const savedPct = entry.rawText.length > 0
+    ? Math.max(0, Math.round((1 - out.length / entry.rawText.length) * 100))
+    : 0;
+
+  return {
+    refId: key,
+    mode: 'raw-range',
+    sourceMode: entry.mode,
+    text: out,
+    rawText: rawSlice,
+    startLine: s,
+    endLine: actualEnd,
+    totalLines,
+    sliced: s > 1 || actualEnd < totalLines || truncatedByChars,
+    truncated: truncatedByChars,
+    originalChars: entry.rawText.length,
+    outputChars: out.length,
+    savedPct,
+    expiresAt: entry.expiresAt,
+  };
+}
+
+function clearLogCache() {
+  logCache.clear();
+  retiredLogRefs.clear();
+  logCacheTotalBytes = 0;
+}
+
+function getLogCacheStats(now = Date.now()) {
+  pruneExpiredLogs(now);
+  return {
+    entries: logCache.size,
+    totalBytes: logCacheTotalBytes,
+    retiredCount: retiredLogRefs.size,
+  };
+}
+
+function compressLogText(logText, maxLines = 80, options = {}) {
   const rawInput = String(logText || '');
+  const attachCache = (result) => {
+    if (options && options.cache === false) return result;
+    const cached = storeLogInCache(rawInput, { mode: result.mode }, options);
+    const out = {
+      ...result,
+      rawTotalLines: cached.totalLines || rawInput.split(/\r?\n/).length,
+      rawCached: cached.cached,
+      rawTtlMs: cached.ttlMs,
+      rawTtlLabel: cached.ttlLabel,
+    };
+    if (cached.refId) out.refId = cached.refId;
+    if (cached.skipReason) out.rawCacheSkipReason = cached.skipReason;
+    return out;
+  };
+
   const jsonCompact = tryCompactJson(rawInput);
-  if (jsonCompact) return jsonCompact;
+  if (jsonCompact) return attachCache(jsonCompact);
 
   const diffCompact = tryCompressGitDiff(rawInput, maxLines);
-  if (diffCompact) return diffCompact;
+  if (diffCompact) return attachCache(diffCompact);
 
   const raw = rawInput.replace(ANSI_RE, '').replace(/\r\n/g, '\n');
   const lines = raw.split('\n');
@@ -1433,31 +1774,54 @@ function compressLogText(logText, maxLines = 80) {
     const savedPct = rawInput.length > raw.length
       ? Math.max(0, Math.round((1 - raw.length / rawInput.length) * 100))
       : 0;
-    return { text: raw, originalLines: lines.length, outputLines: lines.length, savedPct, mode: 'log' };
+    return attachCache({ text: raw, originalLines: lines.length, outputLines: lines.length, savedPct, mode: 'log' });
   }
 
   // Deduplicate consecutive identical/near-identical lines + fold consecutive internal stack frames
+  // while tracking exact 1-based original line spans for refId lossless re-reads.
   const deduped = [];
   let prevNorm = '';
   let repeatCount = 0;
+  let repeatStart = 0;
+  let repeatEnd = 0;
   let internalFrameCount = 0;
+  let internalFrameStart = 0;
+  let internalFrameEnd = 0;
 
   const flushRepeats = () => {
     if (repeatCount > 0) {
-      deduped.push(`  ... (repeated ${repeatCount} more times)`);
+      const span = repeatStart === repeatEnd ? `L${repeatStart}` : `L${repeatStart}-L${repeatEnd}`;
+      deduped.push({
+        text: `  ... (repeated ${repeatCount} more times, ${span})`,
+        startLine: repeatStart,
+        endLine: repeatEnd,
+      });
       repeatCount = 0;
+      repeatStart = 0;
+      repeatEnd = 0;
     }
   };
   const flushInternalFrames = () => {
     if (internalFrameCount > 0) {
-      deduped.push(`    ... (${internalFrameCount} internal/node_modules stack frames folded)`);
+      const span = internalFrameStart === internalFrameEnd ? `L${internalFrameStart}` : `L${internalFrameStart}-L${internalFrameEnd}`;
+      deduped.push({
+        text: `    ... (${internalFrameCount} internal/node_modules stack frames folded, ${span})`,
+        startLine: internalFrameStart,
+        endLine: internalFrameEnd,
+      });
       internalFrameCount = 0;
+      internalFrameStart = 0;
+      internalFrameEnd = 0;
     }
   };
 
-  for (const line of lines) {
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
+    const lineNo = idx + 1;
     if (INTERNAL_FRAME_RE.test(line)) {
       flushRepeats();
+      if (internalFrameCount === 0) internalFrameStart = lineNo;
+      internalFrameEnd = lineNo;
       internalFrameCount += 1;
       prevNorm = '';
       continue;
@@ -1466,20 +1830,22 @@ function compressLogText(logText, maxLines = 80) {
 
     const norm = line.replace(/\d{2}:\d{2}:\d{2}(\.\d+)?/g, '<TIME>').replace(/\b\d+\b/g, '<N>').trim();
     if (norm && norm === prevNorm) {
+      if (repeatCount === 0) repeatStart = lineNo;
+      repeatEnd = lineNo;
       repeatCount += 1;
       continue;
     }
     flushRepeats();
-    deduped.push(line);
+    deduped.push({ text: line, startLine: lineNo, endLine: lineNo });
     prevNorm = norm;
   }
   flushInternalFrames();
   flushRepeats();
 
   if (deduped.length <= limit) {
-    const out = deduped.join('\n');
+    const out = deduped.map((d) => d.text).join('\n');
     const savedPct = Math.max(0, Math.round((1 - out.length / Math.max(1, rawInput.length)) * 100));
-    return { text: out, originalLines: lines.length, outputLines: deduped.length, savedPct, mode: 'log' };
+    return attachCache({ text: out, originalLines: lines.length, outputLines: deduped.length, savedPct, mode: 'log' });
   }
 
   const headCount = Math.min(12, Math.floor(limit * 0.2));
@@ -1490,7 +1856,7 @@ function compressLogText(logText, maxLines = 80) {
 
   for (let i = headCount; i < deduped.length - tailCount; i++) {
     if (keepIdx.size >= limit) break;
-    if (ERROR_LINE_RE.test(deduped[i]) || SUMMARY_LINE_RE.test(deduped[i])) {
+    if (ERROR_LINE_RE.test(deduped[i].text) || SUMMARY_LINE_RE.test(deduped[i].text)) {
       if (i > 0) keepIdx.add(i - 1);
       keepIdx.add(i);
       if (i + 1 < deduped.length) keepIdx.add(i + 1);
@@ -1501,13 +1867,17 @@ function compressLogText(logText, maxLines = 80) {
   const outLines = [];
   for (let i = 0; i < sorted.length; i++) {
     if (i > 0 && sorted[i] > sorted[i - 1] + 1) {
-      outLines.push(`... [${sorted[i] - sorted[i - 1] - 1} non-error lines omitted] ...`);
+      const omitStart = deduped[sorted[i - 1] + 1].startLine;
+      const omitEnd = deduped[sorted[i] - 1].endLine;
+      const omitCount = Math.max(1, omitEnd - omitStart + 1);
+      const span = omitStart === omitEnd ? `L${omitStart}` : `L${omitStart}-L${omitEnd}`;
+      outLines.push(`... [${omitCount} non-error lines omitted, ${span}] ...`);
     }
-    outLines.push(deduped[sorted[i]]);
+    outLines.push(deduped[sorted[i]].text);
   }
   const out = outLines.join('\n');
   const savedPct = Math.max(0, Math.round((1 - out.length / Math.max(1, rawInput.length)) * 100));
-  return { text: out, originalLines: lines.length, outputLines: outLines.length, savedPct, mode: 'log' };
+  return attachCache({ text: out, originalLines: lines.length, outputLines: outLines.length, savedPct, mode: 'log' });
 }
 
 /**
@@ -1890,6 +2260,10 @@ module.exports = {
   readFileExcerpt,
   searchFiles,
   compressLogText,
+  storeLogInCache,
+  readCachedLogRange,
+  clearLogCache,
+  getLogCacheStats,
   evaluateBudget,
   estimateTokens,
   manageCheckpoint,

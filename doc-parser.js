@@ -3043,10 +3043,19 @@ function extractPdfWithPdftotext(buf, state = null) {
   const maxBuf = (state && Number.isFinite(state.maxPageBytes) && state.maxPageBytes > 0)
     ? state.maxPageBytes
     : MAX_TOTAL_ZIP_BYTES;
-  const tmpPdfPath = path.join(os.tmpdir(), `trim-pdf-${process.pid}-${Date.now()}-${++tmpPdfSeq}.pdf`);
+  let tmpDir = null;
+  let tmpPdfPath = null;
   let res;
   try {
-    fs.writeFileSync(tmpPdfPath, buf);
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-pdf-'));
+    if (process.platform !== 'win32') {
+      fs.chmodSync(tmpDir, 0o700);
+    }
+    tmpPdfPath = path.join(tmpDir, `doc-${++tmpPdfSeq}.pdf`);
+    fs.writeFileSync(tmpPdfPath, buf, { mode: 0o600 });
+    if (process.platform !== 'win32') {
+      fs.chmodSync(tmpPdfPath, 0o600);
+    }
     res = spawnSync(cmd, [...prefixArgs, '-enc', 'UTF-8', tmpPdfPath, '-'], {
       maxBuffer: maxBuf,
       timeout: 15000,
@@ -3055,7 +3064,9 @@ function extractPdfWithPdftotext(buf, state = null) {
   } catch {
     return null;
   } finally {
-    try { fs.unlinkSync(tmpPdfPath); } catch {}
+    if (tmpDir) {
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    }
   }
 
   if (res.error) {

@@ -14,6 +14,9 @@ const {
   readFileExcerpt,
   searchFiles,
   compressLogText,
+  readCachedLogRange,
+  clearLogCache,
+  getLogCacheStats,
   evaluateBudget,
   manageCheckpoint,
   recordTrimStat,
@@ -460,7 +463,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.6.8');
+    assert.equal(initRes.result.serverInfo.version, '2.7.0');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -3177,19 +3180,24 @@ test('v2.6.8 Windows pdftotext compatibility: passes real temp .pdf file (not st
       Buffer.from('5 0 obj\n<< /Length 44 >>\nstream\nBT /F1 12 Tf 72 720 Td (Windows PDF OK) Tj ET\nendstream\nendobj\n%%EOF\n', 'latin1'),
     ]);
 
-    // 1. Mock pdftotext verifies input arg is a real existing .pdf file (not '-') with identical bytes
+    // 1. Mock pdftotext verifies input arg is a real existing .pdf file in a private trim-pdf-* dir
+    //    with restricted permissions (0700 dir / 0600 file on POSIX) and identical bytes
     const recordPath = path.join(tmpDir, 'recorded-arg.txt');
     const mockFileReader = path.join(tmpDir, 'mock-file-reader.js');
     fs.writeFileSync(
       mockFileReader,
       `const fs = require('fs');\n` +
+      `const path = require('path');\n` +
       `if (process.argv.includes('-v')) { process.stderr.write('pdftotext version 25.03.0\\n'); process.exit(0); }\n` +
       `const args = process.argv.slice(2);\n` +
       `const inPath = args[args.length - 2];\n` +
       `const outTarget = args[args.length - 1];\n` +
       `const exists = inPath !== '-' && fs.existsSync(inPath);\n` +
+      `const dirPath = exists ? path.dirname(inPath) : '';\n` +
       `const size = exists ? fs.statSync(inPath).size : -1;\n` +
-      `fs.writeFileSync(${JSON.stringify(recordPath)}, JSON.stringify({ inPath, outTarget, exists, size }), 'utf8');\n` +
+      `const fileMode = exists ? (fs.statSync(inPath).mode & 0o777) : -1;\n` +
+      `const dirMode = exists ? (fs.statSync(dirPath).mode & 0o777) : -1;\n` +
+      `fs.writeFileSync(${JSON.stringify(recordPath)}, JSON.stringify({ inPath, dirPath, outTarget, exists, size, fileMode, dirMode }), 'utf8');\n` +
       `if (!exists) { process.exit(2); }\n` +
       `process.stdout.write('Windows PDF OK\\n\\f');\n` +
       `process.exit(0);\n`,
@@ -3204,9 +3212,40 @@ test('v2.6.8 Windows pdftotext compatibility: passes real temp .pdf file (not st
     assert.equal(res1.text, 'Windows PDF OK');
     const rec = JSON.parse(fs.readFileSync(recordPath, 'utf8'));
     assert.equal(rec.exists, true, 'pdftotext must receive a real temp PDF file path, not stdin "-"');
+    assert.ok(path.basename(rec.dirPath).startsWith('trim-pdf-'), `temp PDF must live in dedicated dir: ${rec.dirPath}`);
     assert.equal(rec.size, samplePdf.length, 'temp PDF bytes must match input buffer exactly');
     assert.equal(rec.outTarget, '-');
+    if (process.platform !== 'win32') {
+      assert.equal(rec.dirMode, 0o700, `temp dir mode must be 0700, got ${rec.dirMode.toString(8)}`);
+      assert.equal(rec.fileMode, 0o600, `temp PDF file mode must be 0600, got ${rec.fileMode.toString(8)}`);
+    }
     assert.equal(fs.existsSync(rec.inPath), false, 'temp PDF file must be deleted after pdftotext exits');
+    assert.equal(fs.existsSync(rec.dirPath), false, 'temp PDF private dir must be deleted after pdftotext exits');
+
+    // 1b. Temp PDF file and private dir are also cleaned up on pdftotext failure (non-zero exit)
+    const failRecordPath = path.join(tmpDir, 'recorded-fail.txt');
+    const mockFailReader = path.join(tmpDir, 'mock-fail-reader.js');
+    fs.writeFileSync(
+      mockFailReader,
+      `const fs = require('fs');\n` +
+      `const path = require('path');\n` +
+      `if (process.argv.includes('-v')) { process.stderr.write('pdftotext version 25.03.0\\n'); process.exit(0); }\n` +
+      `const args = process.argv.slice(2);\n` +
+      `const inPath = args[args.length - 2];\n` +
+      `fs.writeFileSync(${JSON.stringify(failRecordPath)}, JSON.stringify({ inPath, dirPath: path.dirname(inPath) }), 'utf8');\n` +
+      `process.stderr.write('Syntax Error: Simulated failure\\n');\n` +
+      `process.exit(3);\n`,
+      'utf8'
+    );
+    const resFail = extractDocumentText(samplePdf, 'win-fail-cleanup.pdf', {
+      maxChars: 0,
+      pdfEngine: 'auto',
+      pdftotextBin: [process.execPath, mockFailReader],
+    });
+    assert.equal(resFail.engine, 'builtin', 'failed pdftotext must fall back to builtin');
+    const failRec = JSON.parse(fs.readFileSync(failRecordPath, 'utf8'));
+    assert.equal(fs.existsSync(failRec.inPath), false, 'temp PDF file must be deleted after failure');
+    assert.equal(fs.existsSync(failRec.dirPath), false, 'temp PDF private dir must be deleted after failure');
 
     // 2. Broken shim that exits 0 with 0-byte stdout falls back cleanly to builtin
     const mockEmptyShim = path.join(tmpDir, 'mock-empty-shim.js');
@@ -3239,6 +3278,188 @@ test('v2.6.8 Windows pdftotext compatibility: passes real temp .pdf file (not st
     assert.equal(res3.engine, 'builtin');
     assert.ok(res3.text.includes('Windows PDF OK'));
   } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.7.0 Phase 1: trim_compress_log session refId cache, exact raw line-range re-read, bounded LRU/TTL eviction, and live MCP E2E expiry', async () => {
+  clearLogCache();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v270-test-'));
+  try {
+    // 1. Unit test: compress -> refId -> exact raw lines (preserving ANSI codes, folded node_modules frames, trailing spaces)
+    const rawLines = [];
+    for (let i = 1; i <= 10; i++) rawLines.push(`START step=${i} ok`);
+    rawLines.push('\x1b[31mTypeError: cannot read properties of undefined\x1b[0m   '); // L11 (with ANSI + trailing spaces)
+    rawLines.push('    at handler (app/server.js:42:9)'); // L12
+    rawLines.push('    at Layer.handle (node_modules/express/lib/router/layer.js:95:5)'); // L13
+    rawLines.push('    at next (node_modules/express/lib/router/route.js:144:13)'); // L14
+    rawLines.push('    at processTicksAndRejections (node:internal/process/task_queues:95:5)'); // L15
+    for (let i = 16; i <= 55; i++) rawLines.push(`2026-12-23 15:00:${String(i % 60).padStart(2, '0')} INFO heartbeat worker=${i}`); // L16-L55 repeats
+    for (let i = 56; i <= 95; i++) rawLines.push(`DETAIL_RECORD_${i} payload=raw_token_${i}`); // L56-L95 unique non-error lines
+    rawLines.push('FAIL tests=12 passed=11 failed=1'); // L96
+    for (let i = 97; i <= 105; i++) rawLines.push(`TAIL cleanup=${i}`);
+    const rawLog = rawLines.join('\n');
+
+    const t0 = 1_700_000_000_000;
+    const comp = compressLogText(rawLog, 25, { now: t0, ttlMs: 60_000 });
+    assert.ok(comp.refId && comp.refId.startsWith('log-'), `expected refId, got ${comp.refId}`);
+    assert.equal(comp.rawCached, true);
+    assert.equal(comp.rawTotalLines, 105);
+    assert.ok(comp.text.includes('repeated 9 more times, L2-L10'), `expected exact repeat span L2-L10 in:\n${comp.text}`);
+    assert.ok(comp.text.includes('internal/node_modules stack frames folded, L13-L15'), `expected exact folded span L13-L15 in:\n${comp.text}`);
+    assert.ok(comp.text.includes('76 non-error lines omitted, L16-L91'), `expected exact omitted span L16-L91 in:\n${comp.text}`);
+    assert.ok(comp.text.includes('repeated 8 more times, L98-L105'), `expected exact tail repeat span L98-L105 in:\n${comp.text}`);
+
+    // Re-read folded stack frames + ANSI line verbatim
+    const rawRange = readCachedLogRange(comp.refId, 11, 15, { now: t0 + 1000 });
+    assert.equal(rawRange.startLine, 11);
+    assert.equal(rawRange.endLine, 15);
+    assert.equal(rawRange.totalLines, 105);
+    assert.equal(rawRange.truncated, false);
+    assert.equal(rawRange.rawText, rawLines.slice(10, 15).join('\n'), 'must preserve exact raw ANSI & trailing spaces verbatim');
+    assert.ok(rawRange.text.includes('11: \x1b[31mTypeError: cannot read properties of undefined\x1b[0m   '));
+    assert.ok(rawRange.text.includes('13:     at Layer.handle (node_modules/express/lib/router/layer.js:95:5)'));
+
+    // Re-read omitted middle record verbatim
+    const midRange = readCachedLogRange(comp.refId, 70, 72, { now: t0 + 2000 });
+    assert.equal(midRange.rawText, 'DETAIL_RECORD_70 payload=raw_token_70\nDETAIL_RECORD_71 payload=raw_token_71\nDETAIL_RECORD_72 payload=raw_token_72');
+
+    // Out-of-bounds and invalid args throw clear errors
+    assert.throws(() => readCachedLogRange(comp.refId, 200, 210, { now: t0 + 2000 }), /exceeds total lines/);
+    assert.throws(() => readCachedLogRange(comp.refId, 20, 10, { now: t0 + 2000 }), /must be >= startLine/);
+    assert.throws(() => readCachedLogRange(comp.refId, 0, 5, { now: t0 + 2000 }), /positive integer/);
+
+    // Bounded TTL expiration (fixed lifetime from creation, even after reads)
+    assert.throws(
+      () => readCachedLogRange(comp.refId, 11, 15, { now: t0 + 60_000 }),
+      (err) => err.code === 'LOG_REF_EXPIRED' && /expired/i.test(err.message)
+    );
+    assert.equal(getLogCacheStats(t0 + 60_000).entries, 0);
+    assert.equal(getLogCacheStats(t0 + 60_000).totalBytes, 0);
+
+    // 2. Unit test: bounded LRU eviction (maxEntries & maxTotalBytes) + oversize skip
+    clearLogCache();
+    const a = compressLogText('alpha\n'.repeat(30), 20, { now: t0, maxEntries: 2, maxEntryBytes: 512, maxTotalBytes: 1024 });
+    const b = compressLogText('bravo\n'.repeat(30), 20, { now: t0 + 1, maxEntries: 2, maxEntryBytes: 512, maxTotalBytes: 1024 });
+    // Touch `a` so `b` becomes LRU
+    assert.ok(readCachedLogRange(a.refId, 1, 2, { now: t0 + 2 }).text.includes('1: alpha'));
+    const c = compressLogText('charlie\n'.repeat(30), 20, { now: t0 + 3, maxEntries: 2, maxEntryBytes: 512, maxTotalBytes: 1024 });
+    assert.ok(c.refId);
+    assert.ok(readCachedLogRange(a.refId, 1, 1, { now: t0 + 4 }).text.includes('1: alpha'), 'recently read entry must stay cached');
+    assert.throws(
+      () => readCachedLogRange(b.refId, 1, 1, { now: t0 + 4 }),
+      (err) => err.code === 'LOG_REF_EVICTED' && /evicted/i.test(err.message)
+    );
+    // Entry exceeding maxEntryBytes skips caching gracefully while still compressing
+    const oversize = compressLogText('oversize_line\n'.repeat(60), 20, { now: t0 + 5, maxEntryBytes: 256, maxTotalBytes: 1024 });
+    assert.equal(oversize.refId, undefined);
+    assert.equal(oversize.rawCached, false);
+    assert.equal(oversize.rawCacheSkipReason, 'exceeds-max-entry-bytes');
+    assert.ok(oversize.text.includes('oversize_line'));
+
+    // 3. Unit test: git diff collapsed lockfile & omitted context carry exact raw line spans
+    const sampleDiff = [
+      'diff --git a/package-lock.json b/package-lock.json',
+      '--- a/package-lock.json',
+      '+++ b/package-lock.json',
+      '@@ -1,2 +1,2 @@',
+      '-"version": "1.0.0"',
+      '+"version": "1.0.1"',
+      'diff --git a/src/app.js b/src/app.js',
+      '--- a/src/app.js',
+      '+++ b/src/app.js',
+      '@@ -1,30 +1,31 @@',
+      ...Array.from({ length: 24 }, (_, idx) => ` const line${idx + 1} = ${idx + 1};`),
+      '+const added = true;',
+    ].join('\n');
+    const diffComp = compressLogText(sampleDiff, 20, { now: t0 + 10 });
+    assert.ok(diffComp.text.includes('lockfile/generated file collapsed: +1 / -1 lines, L1-L6'), diffComp.text);
+    const lockRaw = readCachedLogRange(diffComp.refId, 1, 6, { now: t0 + 11 });
+    assert.ok(lockRaw.rawText.includes('+"version": "1.0.1"'));
+
+    // 4. Live MCP stdio E2E integration: compress -> refId -> exact raw range -> TTL expiry error
+    const cpFile = path.join(tmpDir, 'cp.json');
+    const statsFile = path.join(tmpDir, 'stats.jsonl');
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        TRIM_CHECKPOINT_FILE: cpFile,
+        TRIM_STATS_FILE: statsFile,
+        TRIM_LOG_CACHE_TTL_MS: '180',
+      },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (msg) => child.stdin.write(`${JSON.stringify(msg)}\n`);
+    const waitForId = (id) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const t = setInterval(() => {
+          const found = responses.find((r) => r.id === id);
+          if (found) { clearInterval(t); resolve(found); }
+          else if (Date.now() - start > 5000) { clearInterval(t); reject(new Error(`Timeout id=${id}`)); }
+        }, 15);
+      });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'codex', version: '1.0' } } });
+      await waitForId(1);
+
+      // Verify model-visible tool count stays at 6 (no schema bloat)
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+      const listRes = await waitForId(2);
+      const modelTools = listRes.result.tools.filter((t) => !(t._meta && t._meta.ui && Array.isArray(t._meta.ui.visibility) && !t._meta.ui.visibility.includes('model')));
+      assert.equal(modelTools.length, 6, 'must keep exact 6 model-visible tools');
+
+      // Compress raw log and extract refId from MCP response
+      send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { text: rawLog, maxLines: 25 } } });
+      const compRes = await waitForId(3);
+      assert.equal(compRes.result.isError, undefined);
+      const compText = compRes.result.content[0].text;
+      const refMatch = compText.match(/refId=(log-\d+-[0-9a-f]+)/);
+      assert.ok(refMatch, `MCP compress response must include refId: ${compText}`);
+      const liveRefId = refMatch[1];
+
+      // Immediately re-read raw lines L11-L15 verbatim via refId
+      send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { refId: liveRefId, startLine: 11, endLine: 15 } } });
+      const rangeRes = await waitForId(4);
+      assert.equal(rangeRes.result.isError, undefined);
+      const rangeText = rangeRes.result.content[0].text;
+      assert.ok(rangeText.includes(`TRIM Raw Log: refId=${liveRefId} · L11-L15/105`), rangeText);
+      assert.ok(rangeText.includes('11: \x1b[31mTypeError: cannot read properties of undefined\x1b[0m   '), 'MCP refId read must return exact verbatim ANSI line');
+      assert.ok(rangeText.includes('13:     at Layer.handle (node_modules/express/lib/router/layer.js:95:5)'), 'MCP refId read must return folded stack frame verbatim');
+
+      // Guard: passing both text and refId returns isError
+      send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { text: 'hello', refId: liveRefId } } });
+      const bothRes = await waitForId(5);
+      assert.equal(bothRes.result.isError, true);
+
+      // Unknown refId returns isError
+      send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { refId: 'log-999-dead', startLine: 1, endLine: 2 } } });
+      const unknownRes = await waitForId(6);
+      assert.equal(unknownRes.result.isError, true);
+      assert.ok(/not found/i.test(unknownRes.result.content[0].text), unknownRes.result.content[0].text);
+
+      // Wait for TTL expiry (>180ms) and verify expired refId returns clear isError
+      await new Promise((r) => setTimeout(r, 250));
+      send({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { refId: liveRefId, startLine: 11, endLine: 15 } } });
+      const expiredRes = await waitForId(7);
+      assert.equal(expiredRes.result.isError, true, 'expired refId must return isError=true');
+      assert.ok(/expired/i.test(expiredRes.result.content[0].text), `expired refId message must explain expiry: ${expiredRes.result.content[0].text}`);
+    } finally {
+      child.kill();
+    }
+  } finally {
+    clearLogCache();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
