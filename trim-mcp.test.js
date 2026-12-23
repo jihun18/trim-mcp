@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.6.4');
+    assert.equal(initRes.result.serverInfo.version, '2.6.5');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -2900,6 +2900,68 @@ test('v2.6.4 audit round-27 regressions: Poppler Unknown filter (failed) & Bad L
     assert.equal(rCleanLzw.engine, 'pdftotext');
     assert.equal(rCleanLzw.pages[0].status, 'ok');
     assert.equal(rCleanLzw.warning, undefined);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.6.5 audit round-28 regressions: Poppler error attribution never taints healthy pages (exact byte offset -> p.2 only; ambiguous -> doc-level warning only)', () => {
+  const { extractDocumentText } = require('./doc-parser');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v265-test-'));
+  const makeMockPoppler = (name, stdoutStr, stderrStr) => {
+    const p = path.join(tmpDir, `${name}.js`);
+    fs.writeFileSync(
+      p,
+      `if (process.argv.includes('-v')) { process.stderr.write('pdftotext version 25.03.0\\n'); process.exit(0); }\n` +
+      `process.stderr.write(${JSON.stringify(stderrStr)});\n` +
+      `process.stdout.write(${JSON.stringify(stdoutStr)});\n` +
+      `process.exit(0);\n`,
+      'utf8'
+    );
+    return [process.execPath, p];
+  };
+  try {
+    // 1. p.1 = valid LZWDecode, p.2 = unknown filter /FooDecode -> p.1 MUST stay 'ok', ONLY p.2 is 'failed'
+    const lzwPlusUnknownPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 7 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+      Buffer.from('6 0 obj\n<< /Length 12 /Filter /LZWDecode >>\nstream\nvalidlzwdata\nendstream\nendobj\n', 'latin1'),
+      Buffer.from('7 0 obj\n<< /Length 10 /Filter /FooDecode >>\nstream\n0123456789\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const mock1 = makeMockPoppler('m1', 'Healthy LZW page one\n\f\f', "Syntax Error: Unknown filter 'FooDecode'\n");
+    const r1 = extractDocumentText(lzwPlusUnknownPdf, 'lzw-plus-unknown.pdf', { maxChars: 0, pdfEngine: 'pdftotext', pdftotextBin: mock1 });
+    assert.equal(r1.pages[0].status, 'ok', 'healthy LZW p.1 must NOT be tainted by p.2 Unknown filter');
+    assert.equal(r1.pages[1].status, 'failed');
+    assert.deepEqual(r1.failedPages, [2]);
+    assert.equal(r1.partialPages, undefined);
+
+    // 2. p.1 = valid LZWDecode, p.2 = corrupt LZWDecode with Poppler byte offset pointing inside obj 7 (p.2) -> ONLY p.2 is partial/failed
+    const twoLzwPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+      Buffer.from('6 0 obj\n<< /Length 12 /Filter /LZWDecode >>\nstream\nvalidlzwdata\nendstream\nendobj\n', 'latin1'),
+      Buffer.from('7 0 obj\n<< /Length 12 /Filter /LZWDecode >>\nstream\nbadlzwstream\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const obj7Offset = twoLzwPdf.toString('latin1').indexOf('badlzwstream');
+    const mock2 = makeMockPoppler('m2', 'Clean p.1\n\fPartial p.2\n\f', `Syntax Error (${obj7Offset}): Bad LZW stream\n`);
+    const r2 = extractDocumentText(twoLzwPdf, 'two-lzw-offset.pdf', { maxChars: 0, pdfEngine: 'pdftotext', pdftotextBin: mock2 });
+    assert.equal(r2.pages[0].status, 'ok', 'healthy LZW p.1 must remain ok when byte offset points to p.2');
+    assert.equal(r2.pages[1].status, 'partial', 'p.2 at error byte offset must be partial');
+    assert.deepEqual(r2.partialPages, [2]);
+
+    // 3. Same 2-LZW PDF when Poppler omits byte offset (ambiguous location) -> leave both pages untouched, emit doc-level warning + truncated=true
+    const mock3 = makeMockPoppler('m3', 'Clean p.1\n\fPartial p.2\n\f', 'Syntax Error: Bad LZW stream\n');
+    const r3 = extractDocumentText(twoLzwPdf, 'two-lzw-ambiguous.pdf', { maxChars: 0, pdfEngine: 'pdftotext', pdftotextBin: mock3 });
+    assert.equal(r3.pages[0].status, 'ok', 'ambiguous error must not falsely mark healthy p.1 partial');
+    assert.equal(r3.pages[1].status, 'ok');
+    assert.equal(r3.truncated, true, 'ambiguous error must still flag document-level truncated=true');
+    assert.ok(r3.warning && r3.warning.includes('bad-lzw'), 'ambiguous error must still emit document-level warning');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

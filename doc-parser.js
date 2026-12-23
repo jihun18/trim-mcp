@@ -1839,11 +1839,15 @@ function extractPdfObjectStream(body, objects = null) {
 
 function parsePdfObjects(latin, meta = null) {
   const objects = new Map();
+  const objByteRanges = meta ? new Map() : null;
   const objRegex = /(\d+)\s+\d+\s+obj\b([\s\S]*?)endobj/g;
   let m;
   while ((m = objRegex.exec(latin)) !== null) {
-    objects.set(Number(m[1]), m[2]);
+    const id = Number(m[1]);
+    objects.set(id, m[2]);
+    if (objByteRanges) objByteRanges.set(id, [m.index, m.index + m[0].length]);
   }
+  if (meta) meta.objByteRanges = objByteRanges;
 
   const topLevelIds = new Set(objects.keys());
   // Unpack PDF 1.5+ compressed object streams (/Type /ObjStm) so Page Trees, Pages, Fonts, and Resources
@@ -2958,6 +2962,8 @@ function inspectPdfPagesDrawnImages(buf, expectedPageCount) {
         )
       : { drawnCount: 0, maxCoverage: null, unionCoverage: null };
     if (builtinOnlyFilterReason) info.builtinOnlyFilterReason = builtinOnlyFilterReason;
+    info.streamIds = sids;
+    info.objByteRanges = objMeta.objByteRanges || null;
     if (pageStreamError) {
       info.pageStreamError = pageStreamError;
     } else if ((objMeta.objStmFailed || (builtinOnlyFilterReason && imageObjIds.size > 0)) && info.drawnCount === 0) {
@@ -2970,6 +2976,29 @@ function inspectPdfPagesDrawnImages(buf, expectedPageCount) {
 }
 
 const POPPLER_STREAM_ERR_RE = /(?:Unknown filter|Unimplemented filter|Bad LZW|LZW[^\n]*error|Bad Flate|Error in Flate|Bad ASCII85|Bad ASCIIHex|Bad RunLength|Invalid filter|Unknown compression|Couldn't read stream|Corrupt[^\n]*stream|Damaged[^\n]*stream)/i;
+
+function filterReasonMatchesPopplerError(filterReason, popplerErrText) {
+  if (!filterReason || !popplerErrText) return false;
+  const err = String(popplerErrText).toLowerCase();
+  const filterName = String(filterReason).replace(/^pdf-unsupported-filter:/, '').toLowerCase();
+  if (err.includes('lzw')) return filterName === 'lzwdecode' || filterName === 'lzw';
+  if (err.includes('dct')) return filterName === 'dctdecode' || filterName === 'dct';
+  if (err.includes('jpx')) return filterName === 'jpxdecode';
+  if (err.includes('jbig2')) return filterName === 'jbig2decode';
+  if (err.includes('ccitt')) return filterName === 'ccittfaxdecode' || filterName === 'ccf';
+  if (err.includes('flate') || err.includes('predictor')) return filterName.startsWith('predictor-');
+  return false;
+}
+
+function extractPopplerErrorOffsets(stderrStr) {
+  const offsets = [];
+  for (const line of String(stderrStr || '').split(/\r?\n/)) {
+    if (!POPPLER_STREAM_ERR_RE.test(line)) continue;
+    const m = line.match(/\((\d+)\)\s*:/);
+    if (m) offsets.push(Number(m[1]));
+  }
+  return offsets;
+}
 
 function resolvePdftotextCommand(customBin = null) {
   if (Array.isArray(customBin) && customBin.length > 0) {
@@ -3064,14 +3093,57 @@ function extractPdfWithPdftotext(buf, state = null) {
     state.engine = 'pdftotext';
     const imgInfos = inspectPdfPagesDrawnImages(buf, cleanedPages.length);
     const pageRecords = [];
-    let anyPageFlaggedForStreamErr = false;
+
+    // Pinpoint exact page(s) for Poppler stderr stream errors whenever possible:
+    // 1) Already-detected pageStreamError (e.g. Unknown filter, corrupt Flate, missing /Contents)
+    // 2) Byte offset `(N)` in Poppler stderr matched against each page's stream object byte ranges
+    // 3) Unambiguous single candidate page whose deferred Poppler-native filter matches the stderr error type
+    // If the error location cannot be narrowed down unambiguously, keep healthy page statuses untouched
+    // and report it as a document-level warning + truncated=true.
+    const attributedPages = new Set();
+    let anyDirectPageError = false;
+    for (let i = 0; i < cleanedPages.length; i++) {
+      const pi = imgInfos[i];
+      if (pi && pi.pageStreamError) anyDirectPageError = true;
+    }
+
+    if (popplerStreamError) {
+      const errOffsets = extractPopplerErrorOffsets(stderrStr);
+      if (errOffsets.length > 0) {
+        for (let i = 0; i < cleanedPages.length; i++) {
+          const pi = imgInfos[i];
+          if (!pi || !Array.isArray(pi.streamIds) || !pi.objByteRanges) continue;
+          for (const sid of pi.streamIds) {
+            const range = pi.objByteRanges.get(sid);
+            if (!range) continue;
+            if (errOffsets.some((off) => off >= range[0] && off <= range[1])) {
+              attributedPages.add(i);
+              break;
+            }
+          }
+        }
+      }
+      if (attributedPages.size === 0 && !anyDirectPageError) {
+        const filterCandidates = [];
+        for (let i = 0; i < cleanedPages.length; i++) {
+          const pi = imgInfos[i];
+          if (pi && pi.builtinOnlyFilterReason && filterReasonMatchesPopplerError(pi.builtinOnlyFilterReason, popplerErrMatch[0])) {
+            filterCandidates.push(i);
+          }
+        }
+        if (filterCandidates.length === 1) {
+          attributedPages.add(filterCandidates[0]);
+        }
+      }
+    }
+
+    let anyPageFlaggedForStreamErr = anyDirectPageError || attributedPages.size > 0;
     for (let i = 0; i < cleanedPages.length; i++) {
       const pageInfo = imgInfos[i] || { drawnCount: 0, maxCoverage: null, unionCoverage: null };
       let pageErr = pageInfo.pageStreamError || null;
-      if (!pageErr && popplerStreamError && pageInfo.builtinOnlyFilterReason) {
+      if (!pageErr && attributedPages.has(i)) {
         pageErr = popplerStreamError;
       }
-      if (pageErr) anyPageFlaggedForStreamErr = true;
       const classified = classifyPdfPage({
         text: cleanedPages[i],
         imgInfo: pageInfo,
@@ -3083,28 +3155,15 @@ function extractPdfWithPdftotext(buf, state = null) {
       pageRecords.push(rec);
     }
 
-    // If Poppler reported a real stream/filter decode error on stderr that did not map to a single flagged page,
-    // never leave empty or text-bearing pages silently marked 'empty'/'ok'
-    if (popplerStreamError && !anyPageFlaggedForStreamErr) {
-      let upgradedAny = false;
-      for (const rec of pageRecords) {
-        if (rec.status === 'empty') {
-          rec.status = 'failed';
-          rec.reason = popplerStreamError;
-          upgradedAny = true;
-        }
+    if (popplerStreamError) {
+      if (Array.isArray(state.warnings) && !state.warnings.includes(popplerStreamError)) {
+        state.warnings.push(popplerStreamError);
       }
-      if (!upgradedAny) {
-        for (const rec of pageRecords) {
-          if (rec.status === 'ok') {
-            rec.status = 'partial';
-            rec.reason = popplerStreamError;
-          }
-        }
+      if (!anyPageFlaggedForStreamErr) {
+        // Location could not be pinned to a specific page -> keep individual page statuses untouched,
+        // and surface a clear document-level warning + truncated flag.
+        state.truncated = true;
       }
-    }
-    if (popplerStreamError && Array.isArray(state.warnings) && !state.warnings.includes(popplerStreamError)) {
-      state.warnings.push(popplerStreamError);
     }
     applyPageStatusSummaryToState(state, pageRecords);
   }
