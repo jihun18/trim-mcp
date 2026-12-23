@@ -1,11 +1,63 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
   <defs>
-    <linearGradient id="trimGrad" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#10B981"/>
-      <stop offset="100%" stop-color="#0EA5E9"/>
+    <!-- Dark slate squircle base matching the TRIM app icon -->
+    <linearGradient id="bgGrad" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#283344"/>
+      <stop offset="55%" stop-color="#19202C"/>
+      <stop offset="100%" stop-color="#10151E"/>
+    </linearGradient>
+    <linearGradient id="rimGrad" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4B5B76" stop-opacity="0.75"/>
+      <stop offset="50%" stop-color="#273244" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.55"/>
+    </linearGradient>
+    <!-- Signature TRIM 3-color gradients -->
+    <linearGradient id="purpleGrad" x1="10" y1="12" x2="52" y2="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C084FC"/>
+      <stop offset="55%" stop-color="#A855F7"/>
+      <stop offset="100%" stop-color="#9333EA"/>
+    </linearGradient>
+    <linearGradient id="blueGrad" x1="15" y1="24" x2="48" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="55%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <linearGradient id="greenGrad" x1="27" y1="36" x2="36" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4ADE80"/>
+      <stop offset="55%" stop-color="#22C55E"/>
+      <stop offset="100%" stop-color="#16A34A"/>
+    </linearGradient>
+    <!-- Subtle MCP badge border gradient -->
+    <linearGradient id="mcpBorder" x1="35" y1="44" x2="58" y2="57" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A855F7"/>
+      <stop offset="50%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#22C55E"/>
     </linearGradient>
   </defs>
-  <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#trimGrad)"/>
-  <path d="M18 20H46V27H35.5V46H28.5V27H18V20Z" fill="#FFFFFF"/>
-  <path d="M40 33L48 39L40 45V41H34V37H40V33Z" fill="#D1FAE5"/>
+
+  <!-- Outer dark frame & squircle body -->
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="#0B0F17"/>
+  <rect x="3.5" y="3.5" width="57" height="57" rx="13.5" fill="url(#bgGrad)" stroke="url(#rimGrad)" stroke-width="1.4"/>
+
+  <!-- Subtle MCP protocol node trace in top-right / bottom-right background -->
+  <path d="M47 45 L47 39 L53 39" stroke="#38BDF8" stroke-opacity="0.32" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="53.5" cy="39" r="1.6" fill="#38BDF8" fill-opacity="0.55"/>
+
+  <!-- TRIM 5-petal "T" mark (faithfully adapted from the TRIM app icon) -->
+  <g stroke="#0C111A" stroke-width="1.35" stroke-linejoin="round" stroke-linecap="round">
+    <!-- Top-left purple wing -->
+    <path d="M10.5 14.2 H24.5 C27.2 14.2 29.2 15.6 30.2 17.5 C28.6 19.6 27.6 21.6 27.0 22.8 H19.2 C13.8 22.8 10.9 19.2 10.5 14.2 Z" fill="url(#purpleGrad)"/>
+    <!-- Mid-left blue wing -->
+    <path d="M15.8 24.4 H24.4 C25.2 24.4 25.7 24.9 25.6 25.8 L25.2 31.6 C20.1 31.4 16.5 28.8 15.8 24.4 Z" fill="url(#blueGrad)"/>
+    <!-- Top-right sweeping purple blade -->
+    <path d="M27.6 30.8 C27.8 20.6 33.4 14.2 44.0 14.2 H52.8 C51.6 19.8 47.6 22.8 41.2 22.8 C35.2 22.8 31.2 25.6 27.6 30.8 Z" fill="url(#purpleGrad)"/>
+    <!-- Mid-right sweeping blue blade -->
+    <path d="M27.4 41.2 C27.8 31.8 33.2 25.2 43.2 24.8 H48.0 C46.8 30.2 43.0 32.8 37.8 33.0 C33.2 33.2 30.2 36.2 27.4 41.2 Z" fill="url(#blueGrad)"/>
+    <!-- Bottom green stem leaf -->
+    <path d="M35.8 35.8 C36.8 43.4 33.8 50.0 27.2 53.0 C26.6 46.2 29.8 39.8 35.8 35.8 Z" fill="url(#greenGrad)"/>
+  </g>
+
+  <!-- Crisp MCP edition pill badge in bottom-right -->
+  <rect x="37" y="45.5" width="21.5" height="11.8" rx="5.9" fill="#0D1320" stroke="url(#mcpBorder)" stroke-width="1.2"/>
+  <text x="47.75" y="53.7" text-anchor="middle" fill="#F1F5F9" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="7.0" font-weight="800" letter-spacing="0.35">MCP</text>
 </svg>

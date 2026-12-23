@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/logo.svg" width="64" height="64" alt="TRIM Token Saver Logo" />
+  <img src="assets/logo.svg" width="72" height="72" alt="TRIM Token Saver Logo" />
   <h1>trim-mcp (v2.4)</h1>
   <p><strong>Zero-dependency, zero-friction automatic token saver &amp; interactive MCP App dashboard</strong></p>
   <p>Works out of the box on <strong>Claude Desktop (Free/Pro)</strong>, <strong>Claude Code</strong>, <strong>Antigravity</strong>, <strong>Gemini CLI</strong>, <strong>OpenAI Codex / ChatGPT</strong>, and <strong>Cursor</strong></p>
