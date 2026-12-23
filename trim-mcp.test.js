@@ -465,7 +465,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.11.1');
+    assert.equal(initRes.result.serverInfo.version, '2.11.2');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -4712,6 +4712,23 @@ test('v2.11.1 dashboard audit scan limits: depth limit (>maxDepth) and >2 MiB CL
     const entryAudit = auditInstructionFiles(entryProj, { maxEntries: 50 });
     assert.equal(entryAudit.truncated, true);
     assert.ok(entryAudit.truncationReasons.includes('entry-limit'));
+
+    // 3b. Unreadable subdirectory (EACCES on POSIX non-root) flags truncated=true + unreadable
+    if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const eaccesProj = path.join(tmpDir, 'eacces-proj');
+      const lockedSub = path.join(eaccesProj, 'secret-sub');
+      fs.mkdirSync(lockedSub, { recursive: true });
+      fs.writeFileSync(path.join(lockedSub, 'AGENTS.md'), '# Hidden rules\n', 'utf8');
+      fs.chmodSync(lockedSub, 0o000);
+      try {
+        const lockedAudit = auditInstructionFiles(eaccesProj);
+        assert.equal(lockedAudit.truncated, true, 'unreadable subdirectory must flag truncated=true');
+        assert.ok(lockedAudit.unreadableCount >= 1, `expected unreadableCount >= 1, got ${lockedAudit.unreadableCount}`);
+        assert.ok(lockedAudit.truncationReasons.includes('unreadable'), JSON.stringify(lockedAudit.truncationReasons));
+      } finally {
+        fs.chmodSync(lockedSub, 0o700);
+      }
+    }
 
     // 4. Verify dashboard HTML renders partial-count notice & oversize rows
     const html = fs.readFileSync(path.join(__dirname, 'ui', 'dashboard.html'), 'utf8');

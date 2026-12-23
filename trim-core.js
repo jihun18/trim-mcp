@@ -3902,6 +3902,7 @@ function auditInstructionFiles(projectDir, options = {}) {
     try {
       entries = fs.readdirSync(absDir, { withFileTypes: true });
     } catch {
+      unreadableCount += 1;
       return;
     }
     entries.sort((a, b) => a.name.localeCompare(b.name));
