@@ -2,17 +2,18 @@
 'use strict';
 
 /**
- * Reproducible zero-dependency benchmark harness for trim-mcp.
+ * Reproducible zero-dependency scripted protocol benchmark harness for trim-mcp.
  *
  * Compares:
- *   1) v2.10.0 (pre-direct-jump guidance) -> v2.10.1 (direct page/symbol/refId guidance)
- *   2) Host Baseline (full PDF / full TS file / raw pytest log) -> TRIM v2.10.1
+ *   1) Scripted Multi-Step Flow (v2.10.0 guidance) -> Scripted Direct-Jump Flow (v2.10.1 guidance)
+ *   2) Full-Text Reference (assumed full PDF text / full TS file / raw pytest log) -> TRIM v2.10.1
  *
  * Measures live MCP stdio protocol payloads (initialize.instructions, tools/list schema,
- * tool call arguments + responses + refId raw re-reads), verifies ground-truth answer &
- * exact citation presence on every task, and records wall-clock MCP latency.
+ * tool call arguments + responses + refId raw re-reads), splits log compression into
+ * pre-context/retained output vs. in-model turn-1 (including raw `text` arg), verifies
+ * ground-truth answer & exact citation presence on every task, and records local MCP latency.
  *
- * Token counts use `estimateTokens()` and are explicitly labeled as estimates (`est.`).
+ * Token counts use `estimateTokens()` and are explicitly labeled as estimates (`[est.]`).
  * Usage:
  *   node scripts/benchmark.js [--profile claude|antigravity|gemini|chatgpt|all] [--json]
  */
@@ -433,13 +434,14 @@ async function runProfileBenchmark(profileName, fixtures, tmpDir) {
     }
 
     // --- Task 3: 160-line failing pytest log analysis + exact traceback quote ---
-    // Note: in MCP, the raw log is passed to trim_compress_log as the tool input or already exists in a shell result;
-    // we measure the OUTPUT returned into the model's context (what enters the LLM after compression + refId re-read)
-    // vs pasting the raw log directly into the model's context.
+    // Report BOTH accounting paths explicitly:
+    //   (a) preContext / retained-context tokens: compressed output + refId re-read (excludes raw `text` arg)
+    //   (b) inModelTurn1 tokens: includes raw `text` argument passed by the model into trim_compress_log on turn 1
     const baselineLogTokens = estimateTokens(fixtures.pytestLog);
 
     const runPytestCompressFlow = async () => {
-      const c1Rpc = await session.callRpc('tools/call', { name: 'trim_compress_log', arguments: { text: fixtures.pytestLog, maxLines: 25 } });
+      const c1Args = { text: fixtures.pytestLog, maxLines: 25 };
+      const c1Rpc = await session.callRpc('tools/call', { name: 'trim_compress_log', arguments: c1Args });
       const c1Text = c1Rpc.response.result.content[0].text;
       const refId = c1Text.match(/refId=(log-\d+-[0-9a-f]+)/)[1];
       const tbSpan = c1Text.match(/test_divide_zero.*?\[traceback raw L(\d+)-L(\d+)\]/);
@@ -449,25 +451,37 @@ async function runProfileBenchmark(profileName, fixtures, tmpDir) {
       const c2Text = c2Rpc.response.result.content[0].text;
       assert.ok(c1Text.includes("ModuleNotFoundError: No module named 'nonexistent_pkg'"));
       assert.ok(c2Text.includes('>       assert result == 4'));
+      const rawArgTokens = estimateTokens(JSON.stringify({ name: 'trim_compress_log', arguments: c1Args }));
       return [
-        { name: 'trim_compress_log(compress)', outChars: c1Text.length, estTokens: estimateTokens(c1Text), elapsedMs: c1Rpc.elapsedMs },
-        { name: 'trim_compress_log(refId)', outChars: c2Text.length, estTokens: estimateTokens(JSON.stringify(c2Args)) + estimateTokens(c2Text), elapsedMs: c2Rpc.elapsedMs },
+        {
+          name: 'trim_compress_log(compress)',
+          outChars: c1Text.length,
+          estTokens: estimateTokens(c1Text),
+          inModelArgTokens: rawArgTokens,
+          elapsedMs: c1Rpc.elapsedMs,
+        },
+        {
+          name: 'trim_compress_log(refId)',
+          outChars: c2Text.length,
+          estTokens: estimateTokens(JSON.stringify(c2Args)) + estimateTokens(c2Text),
+          inModelArgTokens: 0,
+          elapsedMs: c2Rpc.elapsedMs,
+        },
       ];
     };
 
     const t3NewCalls = await runPytestCompressFlow();
-    // In v2.10.0, refId existed in tool description, so best-case v2.10.0 uses the same 2 calls;
-    // without refId guidance, a fallback model re-reads the raw log directly (baselineLogTokens).
     const t3OldBestCalls = await runPytestCompressFlow();
 
     const sumTokens = (arr) => arr.reduce((a, c) => a + c.estTokens, 0);
+    const sumInModelTokens = (arr) => arr.reduce((a, c) => a + c.estTokens + (c.inModelArgTokens || 0), 0);
     const sumMs = (arr) => Number(arr.reduce((a, c) => a + c.elapsedMs, 0).toFixed(1));
 
     const tasks = [
       {
         id: 'pdf',
         label: '30-page PDF evidence (p.23 + p.30 scan)',
-        baselineEstTokens: baselinePdfTokens,
+        referenceEstTokens: baselinePdfTokens,
         v2100Calls: t1OldCalls.length,
         v2100PayloadTokens: sumTokens(t1OldCalls),
         v2100Ms: sumMs(t1OldCalls),
@@ -480,7 +494,7 @@ async function runProfileBenchmark(profileName, fixtures, tmpDir) {
       {
         id: 'symbol',
         label: '600-line TS declaration (reconcileInvoice)',
-        baselineEstTokens: baselineCodeTokens,
+        referenceEstTokens: baselineCodeTokens,
         v2100Calls: t2OldCalls.length,
         v2100PayloadTokens: sumTokens(t2OldCalls),
         v2100Ms: sumMs(t2OldCalls),
@@ -493,21 +507,26 @@ async function runProfileBenchmark(profileName, fixtures, tmpDir) {
       {
         id: 'pytest',
         label: '160-line failing pytest + refId traceback',
-        baselineEstTokens: baselineLogTokens,
+        referenceEstTokens: baselineLogTokens,
         v2100Calls: t3OldBestCalls.length,
         v2100PayloadTokens: sumTokens(t3OldBestCalls),
+        v2100InModelTurn1Tokens: sumInModelTokens(t3OldBestCalls),
         v2100Ms: sumMs(t3OldBestCalls),
         v2101Calls: t3NewCalls.length,
         v2101PayloadTokens: sumTokens(t3NewCalls),
+        v2101InModelTurn1Tokens: sumInModelTokens(t3NewCalls),
         v2101Ms: sumMs(t3NewCalls),
         answerOk: true,
         citationOk: true,
       },
     ];
 
-    const baselineSessionTokens = tasks.reduce((a, t) => a + t.baselineEstTokens, 0);
+    const referenceSessionTokens = tasks.reduce((a, t) => a + t.referenceEstTokens, 0);
     const v2100SessionTokens = overheadV2100.totalEstTokens + tasks.reduce((a, t) => a + t.v2100PayloadTokens, 0);
     const v2101SessionTokens = overheadV2101.totalEstTokens + tasks.reduce((a, t) => a + t.v2101PayloadTokens, 0);
+    const v2101InModelSessionTokens =
+      overheadV2101.totalEstTokens +
+      tasks.reduce((a, t) => a + (t.v2101InModelTurn1Tokens !== undefined ? t.v2101InModelTurn1Tokens : t.v2101PayloadTokens), 0);
 
     return {
       profile: profileName,
@@ -517,14 +536,16 @@ async function runProfileBenchmark(profileName, fixtures, tmpDir) {
       instructionDeltaEstTokens: overheadV2101.instructionsEstTokens - overheadV2100.instructionsEstTokens,
       tasks,
       sessionTotals: {
-        baselineEstTokens: baselineSessionTokens,
+        referenceEstTokens: referenceSessionTokens,
         v2100Calls: tasks.reduce((a, t) => a + t.v2100Calls, 0),
         v2100EstTokens: v2100SessionTokens,
         v2100Ms: Number(tasks.reduce((a, t) => a + t.v2100Ms, 0).toFixed(1)),
         v2101Calls: tasks.reduce((a, t) => a + t.v2101Calls, 0),
         v2101EstTokens: v2101SessionTokens,
+        v2101InModelTurn1EstTokens: v2101InModelSessionTokens,
         v2101Ms: Number(tasks.reduce((a, t) => a + t.v2101Ms, 0).toFixed(1)),
-        savedVsBaselinePct: Math.round((1 - v2101SessionTokens / baselineSessionTokens) * 100),
+        savedVsReferencePct: Math.round((1 - v2101SessionTokens / referenceSessionTokens) * 100),
+        savedInModelTurn1VsReferencePct: Math.round((1 - v2101InModelSessionTokens / referenceSessionTokens) * 100),
         deltaV2101VsV2100Tokens: v2101SessionTokens - v2100SessionTokens,
       },
     };
@@ -597,18 +618,18 @@ async function main() {
       return;
     }
 
-    console.log(`TRIM Benchmark v${report.version} (${report.platform}, Node ${report.nodeVersion}, pdfEngine=${report.pdfEngine})`);
-    console.log(`Note: Token figures are local estimates [est.] (${report.tokenEstimator}); includes instructions + tools/list schema + tool payloads + refId re-reads.\n`);
+    console.log(`TRIM Scripted Protocol Benchmark v${report.version} (${report.platform}, Node ${report.nodeVersion}, pdfEngine=${report.pdfEngine})`);
+    console.log(`Note: Token figures are local estimates [est.] (${report.tokenEstimator}); compares scripted multi-step vs. direct-jump call paths on the same MCP server.\n`);
 
-    console.log('=== 1. v2.10.0 -> v2.10.1 Instruction & Net Session Comparison (3 tasks combined) ===');
+    console.log('=== 1. Scripted Multi-Step (v2.10.0) -> Direct-Jump (v2.10.1) (3-task session, incl. instructions + schema) ===');
     for (const r of results) {
       const s = r.sessionTotals;
       console.log(
         `${r.profile.padEnd(12)} | instr: ${r.overheadV2100.instructionsChars}->${r.overheadV2101.instructionsChars} chars (${r.instructionDeltaEstTokens >= 0 ? '+' : ''}${r.instructionDeltaEstTokens} est.tok)` +
         ` | schema: ${r.overheadV2101.schemaEstTokens} est.tok` +
         ` | calls: ${s.v2100Calls}->${s.v2101Calls}` +
-        ` | total est.tok: ${s.v2100EstTokens}->${s.v2101EstTokens} (${s.deltaV2101VsV2100Tokens >= 0 ? '+' : ''}${s.deltaV2101VsV2100Tokens})` +
-        ` | vs baseline (${s.baselineEstTokens}): -${s.savedVsBaselinePct}% | mcpTime: ${s.v2101Ms}ms`
+        ` | pre-ctx log total: ${s.v2100EstTokens}->${s.v2101EstTokens} (${s.deltaV2101VsV2100Tokens >= 0 ? '+' : ''}${s.deltaV2101VsV2100Tokens}, -${s.savedVsReferencePct}% vs ${s.referenceEstTokens})` +
+        ` | in-model log turn-1 total: ${s.v2101InModelTurn1EstTokens} (-${s.savedInModelTurn1VsReferencePct}%) | mcpTime: ${s.v2101Ms}ms`
       );
     }
 
@@ -616,13 +637,17 @@ async function main() {
     console.log(`\n=== 2. Per-Task Breakdown (${primary.profile} profile, cold 1-task includes full ${primary.overheadV2101.totalEstTokens} est.tok overhead) ===`);
     for (const t of primary.tasks) {
       const coldNew = primary.overheadV2101.totalEstTokens + t.v2101PayloadTokens;
-      const coldSavedPct = Math.round((1 - coldNew / t.baselineEstTokens) * 100);
-      const amortSavedPct = Math.round((1 - t.v2101PayloadTokens / t.baselineEstTokens) * 100);
+      const coldSavedPct = Math.round((1 - coldNew / t.referenceEstTokens) * 100);
+      const amortSavedPct = Math.round((1 - t.v2101PayloadTokens / t.referenceEstTokens) * 100);
+      const extraInModel =
+        t.v2101InModelTurn1Tokens !== undefined
+          ? ` | in-model turn-1 (incl. raw arg): ${t.v2101InModelTurn1Tokens} tok (${t.v2101InModelTurn1Tokens >= t.referenceEstTokens ? '+' : ''}${Math.round(((t.v2101InModelTurn1Tokens - t.referenceEstTokens) / t.referenceEstTokens) * 100)}%)`
+          : '';
       console.log(
-        `${t.label.padEnd(44)} | base: ${String(t.baselineEstTokens).padStart(5)} est.tok` +
-        ` | v2.10.0: ${t.v2100Calls} calls / ${String(t.v2100PayloadTokens).padStart(4)} tok` +
-        ` | v2.10.1: ${t.v2101Calls} calls / ${String(t.v2101PayloadTokens).padStart(4)} tok (${t.v2101Ms}ms)` +
-        ` | payload: -${amortSavedPct}% | cold-1-task: -${coldSavedPct}% | accuracy: ${t.answerOk && t.citationOk ? 'PASS' : 'FAIL'}`
+        `${t.label.padEnd(44)} | full-text ref: ${String(t.referenceEstTokens).padStart(5)} est.tok` +
+        ` | multi-step: ${t.v2100Calls} calls / ${String(t.v2100PayloadTokens).padStart(4)} tok` +
+        ` | direct-jump: ${t.v2101Calls} calls / ${String(t.v2101PayloadTokens).padStart(4)} tok (${t.v2101Ms}ms)` +
+        ` | output-only: -${amortSavedPct}% | cold-1-task: -${coldSavedPct}%${extraInModel} | accuracy: ${t.answerOk && t.citationOk ? 'PASS' : 'FAIL'}`
       );
     }
   } finally {

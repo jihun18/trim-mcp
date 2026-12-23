@@ -71,13 +71,13 @@ bash "$HOME/.trim-mcp-src/install.sh" --target auto
 
 ## Benchmark (`v2.10.1`)
 
-Measured against a live `mcp-server.js` stdio process across a 30-page PDF (`p.23` evidence + `p.30` scan warning), a 599-line TypeScript module (`symbol`), and a 160-line failing `pytest` log (`refId` verbatim traceback recovery), **including** `initialize.instructions` and the full 6-tool `tools/list` schema (`[est.]` local token estimates). See [docs/BENCHMARK.md](docs/BENCHMARK.md) for full methodology and per-profile tables.
+Scripted local MCP stdio comparison across 1 representative fixture per task (30-page PDF `p.23` + `p.30` scan warning, 599-line TS module `symbol`, 160-line failing `pytest` log with `refId` traceback), **including** `initialize.instructions` and the 6-tool `tools/list` schema (`[est.]` local estimates; exact figures vary slightly by PDF engine/OS). See [docs/BENCHMARK.md](docs/BENCHMARK.md) for per-profile tables, log timing split (pre-context vs. in-model turn-1), and methodology limits.
 
-| Comparison (3-Task Session, `claude` profile) | Accuracy & Citation | Tool Calls | Total Input `[est.]` | Savings |
+| 3-Task Session (`claude` profile, scripted paths) | Accuracy & Citation | Calls | Pre-Context Log Total `[est.]` | In-Model Log Turn-1 Total `[est.]` *(incl. raw log arg)* |
 |---|---:|---:|---:|---:|
-| **Host Baseline** (full PDF + full TS file + raw log) | 3/3 PASS | — | 24,516 tok | — |
-| **TRIM `v2.10.0`** (`search`→`excerpt`→`range`, `outline`→`range`, `compress`→`refId`) | 3/3 PASS | 7 | 4,377 tok *(incl. 1,447 overhead)* | -82% |
-| **TRIM `v2.10.1`** (`search`→`page`, `symbol`, `compress`→`refId`) | **3/3 PASS** | **5** | **2,879 tok** *(incl. 1,442 overhead)* | **-88%** |
+| **Full-Text Reference** *(assumed full PDF text + full TS file + raw log)* | 3/3 PASS | — | 24,516 tok | 24,516 tok |
+| **TRIM `v2.10.0` multi-step flow** (`search`→`excerpt`→`range`, `outline`→`range`, `compress`→`refId`) | 3/3 PASS | 7 | 4,377 tok *(-82%)* | 8,263 tok *(-66%)* |
+| **TRIM `v2.10.1` direct-jump flow** (`search`→`page`, `symbol`, `compress`→`refId`) | **3/3 PASS** | **5** | **2,879 tok (-88%)** | **6,765 tok (-72%)** |
 
 ```bash
 npm run bench
