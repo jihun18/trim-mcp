@@ -3011,7 +3011,24 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
 
   const SESSION_START_RE = /^=+\s*test session starts\s*=+$/i;
   const SECTION_RE = /^=+\s*(ERRORS|FAILURES|short test summary info|warnings summary)\s*=+$/i;
-  const BLOCK_HEADER_RE = /^_+\s+(.+?)\s+_+$/;
+  const matchBlockHeader = (trimmed) => {
+    const m = trimmed.match(/^(_+)\s+(.+?)\s+(_+)$/);
+    if (!m) return null;
+    const left = m[1];
+    const inner = m[2].trim();
+    const right = m[3];
+    // Ignore pure underscore/space dividers (e.g. `_ _ _ _ _ _`, `___ ___ ___`)
+    if (!inner || /^[_\s]+$/.test(inner)) return null;
+    // Ignore pytest multi-frame traceback dividers built with sepchar "_ "
+    // (e.g. `_ _ _ _ _ helper_name _ _ _ _ _` or `_  very_long_helper  _`)
+    if (
+      (left.length === 1 && (/^_\s/.test(inner) || /^_\s{2,}/.test(trimmed))) ||
+      (right.length === 1 && (/\s_$/.test(inner) || /\s{2,}_$/.test(trimmed)))
+    ) {
+      return null;
+    }
+    return inner;
+  };
   const FINAL_SUMMARY_RE = /^=+\s*((?:\d+\s+(?:failed|passed|skipped|errors?|xfailed|xpassed|warnings?|deselected)[\s,]*)+)\s+in\s+([\d.]+s).*?=+$/i;
   const INTERRUPTED_RE = /^!+\s*(Interrupted:.+?)\s*!+$/i;
   const SHORT_FAILED_RE = /^FAILED\s+(\S+)(?:\s+-\s+(.+))?$/;
@@ -3062,7 +3079,7 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
   if (!hasSessionStart && !hasSection && !finalSummary) {
     return null;
   }
-  if (!hasSessionStart && !finalSummary && !lines.some((l) => BLOCK_HEADER_RE.test(l.trim()) || SHORT_FAILED_RE.test(l.trim()) || SHORT_ERROR_RE.test(l.trim()))) {
+  if (!hasSessionStart && !finalSummary && !lines.some((l) => Boolean(matchBlockHeader(l.trim())) || SHORT_FAILED_RE.test(l.trim()) || SHORT_ERROR_RE.test(l.trim()))) {
     return null;
   }
 
@@ -3129,10 +3146,10 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
     }
 
     if (activeSection === 'ERRORS' || activeSection === 'FAILURES') {
-      const bh = trimmed.match(BLOCK_HEADER_RE);
-      if (bh) {
+      const bhTitle = matchBlockHeader(trimmed);
+      if (bhTitle) {
         flushBlock(i);
-        currentBlock = { section: activeSection, title: bh[1].trim(), rawStartLine: i + 1 };
+        currentBlock = { section: activeSection, title: bhTitle, rawStartLine: i + 1 };
       }
       continue;
     }

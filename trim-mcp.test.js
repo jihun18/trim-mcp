@@ -465,7 +465,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.11.2');
+    assert.equal(initRes.result.serverInfo.version, '2.11.3');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -4777,6 +4777,124 @@ test('v2.11.1 dashboard audit scan limits: depth limit (>maxDepth) and >2 MiB CL
       assert.equal(bigMcp.structuredContent.instructionAudit.truncated, true);
       assert.ok(bigMcp.content[0].text.includes('some files not counted (size-limit)'), bigMcp.content[0].text);
       assert.ok(bigMcp.content[0].text.includes('CLAUDE.md: skipped (exceeds size limit'), bigMcp.content[0].text);
+    } finally {
+      child.kill();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.11.3 pytest multi-frame underscore dividers (_ _ _ _) are not counted as separate failures/errors and preserve full traceback refId span', async () => {
+  const { compressLogText, readCachedLogRange, clearLogCache } = require('./trim-core');
+  clearLogCache();
+
+  const pytestMultiFrame = [
+    '============================= test session starts =============================',
+    'platform win32 -- Python 3.12.4, pytest-8.4.2, pluggy-1.5.0',
+    'rootdir: C:\\work\\demo',
+    'collected 12 items / 1 error',
+    '',
+    '=================================== ERRORS ====================================',
+    '______________ ERROR collecting tests/test_broken_loader.py ___________________',
+    'tests/test_broken_loader.py:4: in <module>',
+    '    load_inventory_defaults()',
+    '_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _',
+    'tests/loader_helper.py:9: in load_inventory_defaults',
+    '    import missing_inventory_driver',
+    'E   ModuleNotFoundError: No module named \'missing_inventory_driver\'',
+    '================================== FAILURES ===================================',
+    '_______________________________ test_inventory ________________________________',
+    '',
+    '    def test_inventory():',
+    '>       assert total_inventory([{"quantity": 2}, {"qty": 3}]) == 5',
+    '',
+    'test_trim_inventory_demo.py:8: ',
+    '_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _',
+    '_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ total_inventory _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _',
+    '',
+    'items = [{\'quantity\': 2}, {\'qty\': 3}]',
+    '',
+    '    def total_inventory(items):',
+    '>       return sum(item["quantity"] for item in items)',
+    'E       KeyError: \'quantity\'',
+    '',
+    'test_trim_inventory_demo.py:2: KeyError',
+    '=========================== short test summary info ===========================',
+    'ERROR tests/test_broken_loader.py',
+    'FAILED test_trim_inventory_demo.py::test_inventory - KeyError: \'quantity\'',
+    '==================== 1 failed, 11 passed, 1 error in 0.42s ====================',
+  ].join('\n');
+
+  const res = compressLogText(pytestMultiFrame, 80);
+  assert.equal(res.mode, 'cli-pytest');
+  assert.equal(res.failedCount, 1, `must count 1 failure, not underscore dividers: ${res.text}`);
+  assert.equal(res.errorCount, 1, `must count 1 collection error, not underscore dividers: ${res.text}`);
+  assert.equal(res.partialParse, false, `partialParse must be false when counts match: ${res.text}`);
+  assert.ok(res.refId, 'must attach refId for raw recovery');
+  assert.ok(res.text.includes('KeyError: \'quantity\''), res.text);
+  assert.ok(res.text.includes('ModuleNotFoundError'), res.text);
+  assert.ok(res.text.includes('test_trim_inventory_demo.py:2'), res.text);
+
+  // Extract raw traceback span for the failure and verify it spans BOTH frames including `_ _ _ _` dividers
+  const failSpanMatch = res.text.match(/test_inventory[^\n]*\[traceback raw L(\d+)-L(\d+)\]/);
+  assert.ok(failSpanMatch, `expected traceback raw span for test_inventory in:\n${res.text}`);
+  const failStart = Number(failSpanMatch[1]);
+  const failEnd = Number(failSpanMatch[2]);
+  const rawFail = readCachedLogRange(res.refId, failStart, failEnd);
+  assert.ok(rawFail.text.includes('test_trim_inventory_demo.py:8:'), 'raw span must include caller frame');
+  assert.ok(rawFail.text.includes('_ _ _ _ _ _ _ _'), 'raw span must preserve underscore frame divider');
+  assert.ok(rawFail.text.includes('total_inventory'), 'raw span must preserve named frame divider');
+  assert.ok(rawFail.text.includes('test_trim_inventory_demo.py:2: KeyError'), 'raw span must include callee frame and exception');
+
+  // Extract raw traceback span for the collection error and verify both frames are included
+  const errSpanMatch = res.text.match(/test_broken_loader\.py[^\n]*\[traceback raw L(\d+)-L(\d+)\]/);
+  assert.ok(errSpanMatch, `expected traceback raw span for test_broken_loader.py in:\n${res.text}`);
+  const rawErr = readCachedLogRange(res.refId, Number(errSpanMatch[1]), Number(errSpanMatch[2]));
+  assert.ok(rawErr.text.includes('load_inventory_defaults()'), 'error span must include outer frame');
+  assert.ok(rawErr.text.includes('missing_inventory_driver'), 'error span must include inner frame');
+
+  // Live MCP E2E verification
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v2113-test-'));
+  try {
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: path.join(tmpDir, 'cp.json'), TRIM_STATS_FILE: path.join(tmpDir, 'stats.jsonl') },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (msg) => child.stdin.write(`${JSON.stringify(msg)}\n`);
+    const waitForId = (id) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const t = setInterval(() => {
+          const found = responses.find((r) => r.id === id);
+          if (found) { clearInterval(t); resolve(found); }
+          else if (Date.now() - start > 5000) { clearInterval(t); reject(new Error(`Timeout id=${id}`)); }
+        }, 15);
+      });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'codex', version: '1.0' } } });
+      await waitForId(1);
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { text: pytestMultiFrame } } });
+      const mcpComp = (await waitForId(2)).result.content[0].text;
+      assert.ok(mcpComp.includes('TRIM pytest: 1F/1E/11P'), `MCP header must show exact 1F/1E/11P without partial parse:\n${mcpComp}`);
+      assert.ok(!mcpComp.includes('partial parse'), `MCP header must not flag partial parse:\n${mcpComp}`);
+
+      const refM = mcpComp.match(/refId=([a-z0-9-]+)/);
+      assert.ok(refM, `expected refId in:\n${mcpComp}`);
+      send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { refId: refM[1], startLine: failStart, endLine: failEnd } } });
+      const mcpRaw = (await waitForId(3)).result.content[0].text;
+      assert.ok(mcpRaw.includes('test_trim_inventory_demo.py:8:') && mcpRaw.includes('test_trim_inventory_demo.py:2: KeyError'), mcpRaw);
     } finally {
       child.kill();
     }
