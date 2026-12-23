@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.4.10');
+    assert.equal(initRes.result.serverInfo.version, '2.4.11');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -1680,6 +1680,64 @@ test('v2.4.10 audit round-11 regressions: Courier fixed-pitch iiiillll, Tz horiz
     // In first line (150 Tz), 4 digits span 40.032pt so adjacent -> 12345678.
     // After Q (100 Tz restored), 4 digits span 26.688pt so 112.032 has 13.34pt gap -> 1234 5678.
     assert.equal(readFileExcerpt(p5, '', 1200).text, '12345678\n1234 5678');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.4.11 audit round-12 regressions: Times-Roman & Helvetica-Bold iiiiiiiillll, fi ligature glyph-code advance fifififi word', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-r12-test-'));
+  const makeFontPdf = (fontDict, ops, extraObjs = '') => {
+    const st = zlib.deflateSync(Buffer.from(ops, 'latin1'));
+    return Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Type /Font ${fontDict} >>\nendobj\n`, 'latin1'),
+      Buffer.from(`5 0 obj\n<< /Length ${st.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), st, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.isBuffer(extraObjs) ? extraObjs : Buffer.from(extraObjs, 'latin1'),
+      Buffer.from('%%EOF\n', 'latin1'),
+    ]);
+  };
+  try {
+    // 1. Times-Roman 12pt: 'i' width = 278 -> 8 * 278/1000 * 12 = 26.688pt
+    const pTimes = path.join(tmpDir, 'times-iiiillll.pdf');
+    fs.writeFileSync(
+      pTimes,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /Times-Roman',
+        'BT /F1 12 Tf 1 0 0 1 72 720 Tm (iiiiiiii) Tj 1 0 0 1 98.688 720 Tm (llll) Tj ET'
+      )
+    );
+    assert.equal(readFileExcerpt(pTimes, '', 1200).text, 'iiiiiiiillll');
+
+    // 2. Helvetica-Bold 12pt: 'i' width = 278 -> 8 * 278/1000 * 12 = 26.688pt
+    const pHBold = path.join(tmpDir, 'hbold-iiiillll.pdf');
+    fs.writeFileSync(
+      pHBold,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /Helvetica-Bold',
+        'BT /F1 12 Tf 1 0 0 1 72 720 Tm (iiiiiiii) Tj 1 0 0 1 98.688 720 Tm (llll) Tj ET'
+      )
+    );
+    assert.equal(readFileExcerpt(pHBold, '', 1200).text, 'iiiiiiiillll');
+
+    // 3. Ligature glyph <01> -> "fi" (width 500 -> 4 glyphs = 24pt at 12pt), followed by "word" at x = 72 + 24 + 4 = 100
+    const ligCmap = zlib.deflateSync(Buffer.from('begincmap\n1 beginbfchar\n<01> <00660069>\nendbfchar\nendcmap', 'latin1'));
+    const cmapObj = Buffer.concat([
+      Buffer.from(`6 0 obj\n<< /Length ${ligCmap.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      ligCmap,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+    ]);
+    const pLig = path.join(tmpDir, 'ligature-fi.pdf');
+    fs.writeFileSync(
+      pLig,
+      makeFontPdf(
+        '/Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R /FirstChar 1 /LastChar 1 /Widths [500]',
+        'BT /F1 12 Tf 1 0 0 1 72 720 Tm <01010101> Tj 1 0 0 1 100 720 Tm (word) Tj ET',
+        cmapObj
+      )
+    );
+    assert.equal(readFileExcerpt(pLig, '', 1200).text, 'fifififi word');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

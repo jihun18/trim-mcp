@@ -815,24 +815,80 @@ function tokenizePdfContent(cleaned) {
 
 const MONOSPACE_FONT_RE = /(?:courier|mono|consolas|menlo|monaco|fixed|typewriter|d2coding)/i;
 
-// Standard Helvetica/proportional glyph widths in 1/1000 em units (fallback when /Widths is absent)
-const PROPORTIONAL_ASCII_WIDTHS = {
-  ' ': 278, '!': 278, '"': 355, '#': 556, '$': 556, '%': 889, '&': 667, "'": 191,
-  '(': 333, ')': 333, '*': 389, '+': 584, ',': 278, '-': 333, '.': 278, '/': 278,
-  ':': 278, ';': 278, '<': 584, '=': 584, '>': 584, '?': 556, '@': 1015,
-  '[': 278, '\\': 278, ']': 278, '^': 469, '_': 556, '`': 333, '{': 334, '|': 260, '}': 334, '~': 584,
-  A: 667, B: 667, C: 722, D: 722, E: 667, F: 611, G: 778, H: 722, I: 278, J: 500, K: 667, L: 556, M: 833,
-  N: 722, O: 778, P: 667, Q: 778, R: 722, S: 667, T: 611, U: 722, V: 667, W: 944, X: 667, Y: 667, Z: 611,
-  a: 556, b: 556, c: 500, d: 556, e: 556, f: 278, g: 556, h: 556, i: 222, j: 222, k: 500, l: 222, m: 833,
-  n: 556, o: 556, p: 556, q: 556, r: 333, s: 500, t: 278, u: 556, v: 500, w: 722, x: 500, y: 500, z: 500,
-  '0': 556, '1': 556, '2': 556, '3': 556, '4': 556, '5': 556, '6': 556, '7': 556, '8': 556, '9': 556,
+// Exact Adobe AFM Standard-14 glyph widths for ASCII 32..126 (1/1000 em units)
+const STD14_WIDTHS = {
+  helvetica: [
+    278,278,355,556,556,889,667,191,333,333,389,584,278,333,278,278,
+    556,556,556,556,556,556,556,556,556,556,278,278,584,584,584,556,
+    1015,667,667,722,722,667,611,778,722,278,500,667,556,833,722,778,
+    667,778,722,667,611,722,667,944,667,667,611,278,278,278,469,556,
+    333,556,556,500,556,556,278,556,556,222,222,500,222,833,556,556,
+    556,556,333,500,278,556,500,722,500,500,500,334,260,334,584,
+  ],
+  helveticaBold: [
+    278,333,474,556,556,889,722,238,333,333,389,584,278,333,278,278,
+    556,556,556,556,556,556,556,556,556,556,333,333,584,584,584,611,
+    975,722,722,722,722,667,611,778,722,278,556,722,611,833,722,778,
+    667,778,722,667,611,722,667,944,667,667,611,333,278,333,584,556,
+    333,556,611,556,611,556,333,611,611,278,278,556,278,889,611,611,
+    611,611,389,556,333,611,556,778,556,556,500,389,280,389,584,
+  ],
+  timesRoman: [
+    250,333,408,500,500,833,778,180,333,333,500,564,250,333,250,278,
+    500,500,500,500,500,500,500,500,500,500,278,278,564,564,564,444,
+    921,722,667,667,722,611,556,722,722,333,389,722,611,889,722,722,
+    556,722,667,556,611,722,722,944,722,722,611,333,278,333,469,500,
+    333,444,500,444,500,444,333,500,500,278,278,500,278,778,500,500,
+    500,500,333,389,278,500,500,722,500,500,444,480,200,480,541,
+  ],
+  timesBold: [
+    250,333,555,500,500,1000,833,278,333,333,500,570,250,333,250,278,
+    500,500,500,500,500,500,500,500,500,500,333,333,570,570,570,500,
+    930,722,667,722,722,667,611,778,778,389,500,778,667,944,722,778,
+    611,778,722,556,667,722,722,1000,722,722,667,333,278,333,581,500,
+    333,500,556,444,556,444,333,500,556,278,333,556,278,833,556,500,
+    556,556,444,389,333,556,500,722,500,500,444,394,220,394,520,
+  ],
+  timesItalic: [
+    250,333,420,500,500,833,778,214,333,333,500,675,250,333,250,278,
+    500,500,500,500,500,500,500,500,500,500,333,333,675,675,675,500,
+    920,611,611,667,722,611,611,722,722,333,444,667,556,833,667,722,
+    611,722,611,500,556,722,611,833,611,556,556,389,278,389,422,500,
+    333,500,500,444,500,444,278,500,500,278,278,444,278,722,500,500,
+    500,500,389,389,278,500,444,667,444,444,389,400,275,400,541,
+  ],
+  timesBoldItalic: [
+    250,389,555,500,500,833,778,278,333,333,500,570,250,333,250,278,
+    500,500,500,500,500,500,500,500,500,500,333,333,570,570,570,500,
+    832,667,667,667,722,667,667,722,778,389,500,667,611,889,722,722,
+    611,722,667,556,611,722,667,889,667,611,611,333,278,333,570,500,
+    333,500,500,444,500,444,333,500,556,278,278,500,278,778,556,500,
+    500,500,389,389,278,556,444,667,500,444,389,348,220,348,570,
+  ],
 };
+
+function selectStd14Widths(baseFont) {
+  const f = String(baseFont || '').replace(/^[A-Z]{6}\+/, '').toLowerCase();
+  if (/times/.test(f)) {
+    const bold = /bold/.test(f);
+    const italic = /italic|oblique/.test(f);
+    if (bold && italic) return STD14_WIDTHS.timesBoldItalic;
+    if (bold) return STD14_WIDTHS.timesBold;
+    if (italic) return STD14_WIDTHS.timesItalic;
+    return STD14_WIDTHS.timesRoman;
+  }
+  if (/helvetica|arial|nimbus.*sans/.test(f)) {
+    if (/bold/.test(f)) return STD14_WIDTHS.helveticaBold;
+    return STD14_WIDTHS.helvetica;
+  }
+  return null;
+}
 
 function parseFontWidths(fontBody, objects) {
   const baseFontMatch = fontBody.match(/\/BaseFont\s*\/([^\s/<>\[\]()%{}]+)/);
   const baseFont = baseFontMatch ? decodePdfName(baseFontMatch[1]) : '';
   let isMonospace = MONOSPACE_FONT_RE.test(baseFont);
-  const isTimes = /times/i.test(baseFont);
+  const std14Widths = selectStd14Widths(baseFont);
 
   let firstChar = 0;
   const fcMatch = fontBody.match(/\/FirstChar\s+(\d+)/);
@@ -887,7 +943,7 @@ function parseFontWidths(fontBody, objects) {
     }
   }
 
-  return { baseFont, isMonospace, isTimes, widthsMap, defaultWidth };
+  return { baseFont, isMonospace, std14Widths, widthsMap, defaultWidth };
 }
 
 function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = null, xobjCtx = null) {
@@ -938,35 +994,52 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
     return !last || /\s$/.test(last);
   };
 
-  const getCharWidth1000 = (ch, rawCode, fontInfo) => {
-    if (fontInfo && fontInfo.widthsMap && rawCode !== null && fontInfo.widthsMap.has(rawCode)) {
+  const getGlyphWidth1000 = (rawCode, fontInfo) => {
+    if (fontInfo && fontInfo.widthsMap && fontInfo.widthsMap.has(rawCode)) {
       return fontInfo.widthsMap.get(rawCode);
     }
     if (fontInfo && fontInfo.isMonospace) {
       return fontInfo.defaultWidth || 600;
     }
-    if (fontInfo && fontInfo.isTimes && ch >= '0' && ch <= '9') {
-      return 500;
+    if (fontInfo && fontInfo.encodingDiffs && fontInfo.encodingDiffs.has(rawCode)) {
+      const mapped = fontInfo.encodingDiffs.get(rawCode);
+      if (mapped === 'fi' || mapped === 'fl') return 500;
+      if (mapped === 'ffi' || mapped === 'ffl') return 833;
+      if (mapped && mapped.length === 1) {
+        const cc = mapped.charCodeAt(0);
+        if (cc >= 32 && cc <= 126) {
+          const table = fontInfo.std14Widths || STD14_WIDTHS.helvetica;
+          return table[cc - 32];
+        }
+      }
     }
-    const code = ch.charCodeAt(0);
-    if (code >= 0x1100) return (fontInfo && fontInfo.defaultWidth) || 1000;
-    if (Object.prototype.hasOwnProperty.call(PROPORTIONAL_ASCII_WIDTHS, ch)) {
-      return PROPORTIONAL_ASCII_WIDTHS[ch];
+    if (fontInfo && fontInfo.map && fontInfo.keyLens && fontInfo.keyLens.length > 0) {
+      const key = rawCode.toString(16).toUpperCase().padStart(fontInfo.keyLens[0], '0');
+      const mapped = fontInfo.map.get(key);
+      if (mapped) {
+        if (mapped === 'fi' || mapped === 'fl') return 500;
+        if (mapped === 'ffi' || mapped === 'ffl') return 833;
+        if (mapped.charCodeAt(0) >= 0x1100) return 1000;
+      }
+    }
+    if (rawCode >= 32 && rawCode <= 126) {
+      const table = (fontInfo && fontInfo.std14Widths) || STD14_WIDTHS.helvetica;
+      return table[rawCode - 32];
     }
     if (fontInfo && fontInfo.defaultWidth) return fontInfo.defaultWidth;
-    return 556;
+    return rawCode > 0xFF ? 1000 : 556;
   };
 
-  const computeStringAdvance = (decoded, rawCodes, fontInfo) => {
+  // Advance cursor strictly per RAW GLYPH CODE (not decoded Unicode length) so ligatures (fi/fl/ffi) never double-count width
+  const computeGlyphAdvance = (rawCodes, fontInfo) => {
+    if (!rawCodes || rawCodes.length === 0) return 0;
     const th = horizScale / 100;
     const sx = textScaleX;
     let total = 0;
-    const chars = [...String(decoded || '')];
-    for (let i = 0; i < chars.length; i++) {
-      const ch = chars[i];
-      const rawCode = rawCodes && i < rawCodes.length ? rawCodes[i] : ch.charCodeAt(0);
-      const w0 = getCharWidth1000(ch, rawCode, fontInfo);
-      const tw = (rawCode === 0x20 || ch === ' ') ? wordSpacing : 0;
+    for (let i = 0; i < rawCodes.length; i++) {
+      const code = rawCodes[i];
+      const w0 = getGlyphWidth1000(code, fontInfo);
+      const tw = code === 0x20 ? wordSpacing : 0;
       total += ((w0 / 1000) * activeFontSize + charSpacing + tw) * th * sx;
     }
     return total;
@@ -978,7 +1051,15 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
     let rawCodes = null;
     if (tok.type === 'literal') {
       const rawBytes = decodePdfLiteralBytes(tok.value);
-      rawCodes = [...rawBytes];
+      const byteStep = fontInfo && fontInfo.keyLens && fontInfo.keyLens.length > 0 ? Math.max(1, fontInfo.keyLens[0] / 2) : 1;
+      if (byteStep === 2 && rawBytes.length % 2 === 0) {
+        rawCodes = [];
+        for (let i = 0; i < rawBytes.length; i += 2) {
+          rawCodes.push((rawBytes[i] << 8) | rawBytes[i + 1]);
+        }
+      } else {
+        rawCodes = [...rawBytes];
+      }
       decoded = decodePdfLiteral(
         tok.value,
         fontInfo ? fontInfo.map : null,
@@ -1008,7 +1089,7 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
       lineParts.push(' ');
     }
     if (textX === null) textX = lineX;
-    textX += (-pendingTjAdjust / 1000) * activeFontSize * th * textScaleX + computeStringAdvance(decoded, rawCodes, fontInfo);
+    textX += (-pendingTjAdjust / 1000) * activeFontSize * th * textScaleX + computeGlyphAdvance(rawCodes, fontInfo);
     pendingTjAdjust = 0;
     lineParts.push(decoded);
   };
