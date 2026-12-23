@@ -60,7 +60,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.7.0',
+  version: '2.7.1',
 };
 
 const DASHBOARD_URI = 'ui://trim/dashboard.html';
@@ -183,7 +183,8 @@ function buildToolsForProfile(profile) {
           },
           startLine: { type: 'number', description: '1-based start line of original raw log (with refId).' },
           endLine: { type: 'number', description: '1-based end line of original raw log (with refId).' },
-          maxChars: { type: 'number', description: 'Max output chars when reading raw lines via refId (default 12000).' },
+          charOffset: { type: 'number', description: '0-based char offset within startLine to continue reading a truncated long line (with refId).' },
+          maxChars: { type: 'number', description: 'Max output chars when reading raw lines via refId (default 12000, max 24000).' },
         },
       },
     },
@@ -496,7 +497,10 @@ function handleRequest(req) {
           if (hasText && String(args.text) !== '') {
             throw new Error('Provide either "text" to compress or "refId" to read cached raw lines, not both.');
           }
-          const res = readCachedLogRange(args.refId, args.startLine, args.endLine, { maxChars: args.maxChars });
+          const res = readCachedLogRange(args.refId, args.startLine, args.endLine, {
+            charOffset: args.charOffset,
+            maxChars: args.maxChars,
+          });
           recordTrimStat({
             tool: toolName,
             profile: activeProfile.name,
@@ -507,8 +511,15 @@ function handleRequest(req) {
             cached: true,
             estimated: false,
           });
-          const truncTag = res.truncated ? ' · TRUNCATED' : '';
-          const meta = `TRIM Raw Log: refId=${res.refId} · L${res.startLine}-L${res.endLine}/${res.totalLines} (-${res.savedPct}%)${truncTag}`;
+          const offsetTag = res.truncated && res.nextStartLine === res.endLine && res.nextCharOffset > 0
+            ? ` · chars=${res.charOffset}..${res.endCharOffset}`
+            : (res.charOffset > 0 ? ` · charOffset=${res.charOffset}` : '');
+          const nextTag = res.truncated
+            ? (res.nextCharOffset > 0
+                ? ` · TRUNCATED · next: startLine=${res.nextStartLine}, charOffset=${res.nextCharOffset}`
+                : ` · TRUNCATED · next: startLine=${res.nextStartLine}`)
+            : '';
+          const meta = `TRIM Raw Log: refId=${res.refId} · L${res.startLine}-L${res.endLine}/${res.totalLines}${offsetTag} (-${res.savedPct}%)${nextTag}`;
           textResult = formatToolOutput(activeProfile, 'log', meta, res.text);
         } else {
           if (!hasText) {

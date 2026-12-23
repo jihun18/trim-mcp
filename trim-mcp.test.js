@@ -463,7 +463,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.7.0');
+    assert.equal(initRes.result.serverInfo.version, '2.7.1');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -3310,19 +3310,18 @@ test('v2.7.0 Phase 1: trim_compress_log session refId cache, exact raw line-rang
     assert.ok(comp.text.includes('76 non-error lines omitted, L16-L91'), `expected exact omitted span L16-L91 in:\n${comp.text}`);
     assert.ok(comp.text.includes('repeated 8 more times, L98-L105'), `expected exact tail repeat span L98-L105 in:\n${comp.text}`);
 
-    // Re-read folded stack frames + ANSI line verbatim
+    // Re-read folded stack frames + ANSI line verbatim (exact raw slice with original EOLs, no prefix injection)
     const rawRange = readCachedLogRange(comp.refId, 11, 15, { now: t0 + 1000 });
     assert.equal(rawRange.startLine, 11);
     assert.equal(rawRange.endLine, 15);
     assert.equal(rawRange.totalLines, 105);
     assert.equal(rawRange.truncated, false);
-    assert.equal(rawRange.rawText, rawLines.slice(10, 15).join('\n'), 'must preserve exact raw ANSI & trailing spaces verbatim');
-    assert.ok(rawRange.text.includes('11: \x1b[31mTypeError: cannot read properties of undefined\x1b[0m   '));
-    assert.ok(rawRange.text.includes('13:     at Layer.handle (node_modules/express/lib/router/layer.js:95:5)'));
+    assert.equal(rawRange.rawText, rawLines.slice(10, 15).join('\n') + '\n', 'must preserve exact raw ANSI, trailing spaces, and line endings verbatim');
+    assert.equal(rawRange.text, rawRange.rawText, 'text must be pure raw slice without injected line-number prefixes');
 
     // Re-read omitted middle record verbatim
     const midRange = readCachedLogRange(comp.refId, 70, 72, { now: t0 + 2000 });
-    assert.equal(midRange.rawText, 'DETAIL_RECORD_70 payload=raw_token_70\nDETAIL_RECORD_71 payload=raw_token_71\nDETAIL_RECORD_72 payload=raw_token_72');
+    assert.equal(midRange.rawText, 'DETAIL_RECORD_70 payload=raw_token_70\nDETAIL_RECORD_71 payload=raw_token_71\nDETAIL_RECORD_72 payload=raw_token_72\n');
 
     // Out-of-bounds and invalid args throw clear errors
     assert.throws(() => readCachedLogRange(comp.refId, 200, 210, { now: t0 + 2000 }), /exceeds total lines/);
@@ -3342,10 +3341,10 @@ test('v2.7.0 Phase 1: trim_compress_log session refId cache, exact raw line-rang
     const a = compressLogText('alpha\n'.repeat(30), 20, { now: t0, maxEntries: 2, maxEntryBytes: 512, maxTotalBytes: 1024 });
     const b = compressLogText('bravo\n'.repeat(30), 20, { now: t0 + 1, maxEntries: 2, maxEntryBytes: 512, maxTotalBytes: 1024 });
     // Touch `a` so `b` becomes LRU
-    assert.ok(readCachedLogRange(a.refId, 1, 2, { now: t0 + 2 }).text.includes('1: alpha'));
+    assert.equal(readCachedLogRange(a.refId, 1, 2, { now: t0 + 2 }).text, 'alpha\nalpha\n');
     const c = compressLogText('charlie\n'.repeat(30), 20, { now: t0 + 3, maxEntries: 2, maxEntryBytes: 512, maxTotalBytes: 1024 });
     assert.ok(c.refId);
-    assert.ok(readCachedLogRange(a.refId, 1, 1, { now: t0 + 4 }).text.includes('1: alpha'), 'recently read entry must stay cached');
+    assert.equal(readCachedLogRange(a.refId, 1, 1, { now: t0 + 4 }).text, 'alpha\n', 'recently read entry must stay cached');
     assert.throws(
       () => readCachedLogRange(b.refId, 1, 1, { now: t0 + 4 }),
       (err) => err.code === 'LOG_REF_EVICTED' && /evicted/i.test(err.message)
@@ -3434,9 +3433,13 @@ test('v2.7.0 Phase 1: trim_compress_log session refId cache, exact raw line-rang
       const rangeRes = await waitForId(4);
       assert.equal(rangeRes.result.isError, undefined);
       const rangeText = rangeRes.result.content[0].text;
-      assert.ok(rangeText.includes(`TRIM Raw Log: refId=${liveRefId} · L11-L15/105`), rangeText);
-      assert.ok(rangeText.includes('11: \x1b[31mTypeError: cannot read properties of undefined\x1b[0m   '), 'MCP refId read must return exact verbatim ANSI line');
-      assert.ok(rangeText.includes('13:     at Layer.handle (node_modules/express/lib/router/layer.js:95:5)'), 'MCP refId read must return folded stack frame verbatim');
+      const sep = rangeText.indexOf('\n\n');
+      assert.ok(sep > 0, rangeText);
+      const header = rangeText.slice(0, sep);
+      const body = rangeText.slice(sep + 2);
+      assert.ok(header.includes(`TRIM Raw Log: refId=${liveRefId} · L11-L15/105`), header);
+      assert.ok(!header.includes('TRUNCATED') && !header.includes('next:'), `short read must not emit continuation noise: ${header}`);
+      assert.equal(body, rawLines.slice(10, 15).join('\n') + '\n', 'MCP refId body must match exact verbatim raw slice');
 
       // Guard: passing both text and refId returns isError
       send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { text: 'hello', refId: liveRefId } } });
@@ -3455,6 +3458,158 @@ test('v2.7.0 Phase 1: trim_compress_log session refId cache, exact raw line-rang
       const expiredRes = await waitForId(7);
       assert.equal(expiredRes.result.isError, true, 'expired refId must return isError=true');
       assert.ok(/expired/i.test(expiredRes.result.content[0].text), `expired refId message must explain expiry: ${expiredRes.result.content[0].text}`);
+    } finally {
+      child.kill();
+    }
+  } finally {
+    clearLogCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.7.1 refId lossless fidelity: preserves mixed LF/CRLF line endings verbatim and supports charOffset continuation across >24,000-char single-line JSON via MCP', async () => {
+  clearLogCache();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v271-test-'));
+  try {
+    // 1. Mixed CRLF + LF + blank line + trailing spaces + ANSI + no-final-EOL
+    const mixedLog =
+      'L1 CRLF line\r\n' +
+      '\x1b[33mL2 LF line  \x1b[0m\n' +
+      '\r\n' +
+      'L4 CRLF after blank\r\n' +
+      'L5 final without eol';
+    const cMixed = compressLogText(mixedLog, 20);
+    assert.ok(cMixed.refId);
+    const fullMixed = readCachedLogRange(cMixed.refId, 1, 5);
+    assert.equal(fullMixed.text, mixedLog, 'full mixed LF/CRLF range must match input bit-for-bit');
+    const part1 = readCachedLogRange(cMixed.refId, 1, 2);
+    const part2 = readCachedLogRange(cMixed.refId, 3, 5);
+    assert.equal(part1.text, 'L1 CRLF line\r\n\x1b[33mL2 LF line  \x1b[0m\n');
+    assert.equal(part2.text, '\r\nL4 CRLF after blank\r\nL5 final without eol');
+    assert.equal(part1.text + part2.text, mixedLog, 'adjacent slices must concatenate back to exact original');
+
+    // 2. Unit test: >30,000-char single-line JSON with emoji surrogate pair right at 24,000-char boundary
+    const padPrefix = '{"marker":"start","blob":"' + 'x'.repeat(23973) + '😀' + 'y'.repeat(6500) + '","end":true}';
+    assert.ok(padPrefix.length > 30000, `expected >30k JSON, got ${padPrefix.length}`);
+    const cLong = compressLogText(padPrefix, 20);
+    let reconstructed = '';
+    let curLine = 1;
+    let curOffset = 0;
+    let hops = 0;
+    while (true) {
+      hops += 1;
+      assert.ok(hops <= 5, 'must finish in bounded calls');
+      const chunk = readCachedLogRange(cLong.refId, curLine, 1, { charOffset: curOffset, maxChars: 24000 });
+      reconstructed += chunk.text;
+      if (!chunk.truncated) {
+        assert.equal(chunk.nextStartLine, null);
+        assert.equal(chunk.nextCharOffset, null);
+        break;
+      }
+      assert.equal(chunk.nextStartLine, 1);
+      assert.ok(chunk.nextCharOffset > curOffset, 'must make strictly positive progress');
+      curLine = chunk.nextStartLine;
+      curOffset = chunk.nextCharOffset;
+    }
+    assert.equal(hops, 2, '30k JSON at 24k maxChars should reconstruct in 2 chunks');
+    assert.equal(reconstructed, padPrefix, 'reconstructed 30k JSON must match input verbatim including surrogate pair');
+    assert.equal(JSON.parse(reconstructed).end, true);
+
+    // 2b. CRLF boundary at exact maxChars must not split \r and \n across chunks
+    const crlfBoundary = 'A'.repeat(199) + '\r\n' + 'B'.repeat(20);
+    const cBoundary = compressLogText(crlfBoundary, 20);
+    const b1 = readCachedLogRange(cBoundary.refId, 1, 2, { maxChars: 200 });
+    assert.equal(b1.truncated, true);
+    assert.equal(b1.text, 'A'.repeat(199), 'must not leave dangling \\r at end of chunk');
+    const b2 = readCachedLogRange(cBoundary.refId, b1.nextStartLine, 2, { charOffset: b1.nextCharOffset, maxChars: 200 });
+    assert.equal(b2.truncated, false);
+    assert.equal(b1.text + b2.text, crlfBoundary);
+
+    // 2c. Out-of-range charOffset throws clear error
+    assert.throws(() => readCachedLogRange(cBoundary.refId, 1, 2, { charOffset: 500 }), /charOffset .* out of range/);
+
+    // 3. Live MCP stdio E2E test: mixed LF/CRLF verbatim check + 30,000-char JSON chunked reconstruction
+    const cpFile = path.join(tmpDir, 'cp.json');
+    const statsFile = path.join(tmpDir, 'stats.jsonl');
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: cpFile, TRIM_STATS_FILE: statsFile },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (msg) => child.stdin.write(`${JSON.stringify(msg)}\n`);
+    const waitForId = (id) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const t = setInterval(() => {
+          const found = responses.find((r) => r.id === id);
+          if (found) { clearInterval(t); resolve(found); }
+          else if (Date.now() - start > 5000) { clearInterval(t); reject(new Error(`Timeout id=${id}`)); }
+        }, 15);
+      });
+    const parseMcpBody = (mcpText) => {
+      const idx = mcpText.indexOf('\n\n');
+      assert.ok(idx > 0, `expected metadata header + blank line: ${mcpText.slice(0, 120)}`);
+      return { header: mcpText.slice(0, idx), body: mcpText.slice(idx + 2) };
+    };
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'codex', version: '1.0' } } });
+      await waitForId(1);
+
+      // Verify exact 6 model-visible tools still unchanged
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+      const listRes = await waitForId(2);
+      const modelTools = listRes.result.tools.filter((t) => !(t._meta && t._meta.ui && Array.isArray(t._meta.ui.visibility) && !t._meta.ui.visibility.includes('model')));
+      assert.equal(modelTools.length, 6);
+
+      // 3a. Mixed LF/CRLF over MCP
+      send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { text: mixedLog } } });
+      const mixedCompText = (await waitForId(3)).result.content[0].text;
+      const mixedRef = mixedCompText.match(/refId=(log-\d+-[0-9a-f]+)/)[1];
+
+      send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { refId: mixedRef, startLine: 1, endLine: 5 } } });
+      const mixedRead = parseMcpBody((await waitForId(4)).result.content[0].text);
+      assert.ok(!mixedRead.header.includes('TRUNCATED'));
+      assert.equal(mixedRead.body, mixedLog, 'MCP mixed LF/CRLF body must match input bit-for-bit');
+
+      // 3b. 30,000+ char single-line JSON reconstructed over MCP via next: startLine/charOffset
+      send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { text: padPrefix } } });
+      const longCompText = (await waitForId(5)).result.content[0].text;
+      const longRef = longCompText.match(/refId=(log-\d+-[0-9a-f]+)/)[1];
+
+      let mcpJoined = '';
+      let nextLine = 1;
+      let nextOffset = 0;
+      let reqId = 10;
+      let chunks = 0;
+      while (true) {
+        chunks += 1;
+        assert.ok(chunks <= 5, 'MCP chunked read must converge quickly');
+        const callArgs = { refId: longRef, startLine: nextLine, endLine: 1, maxChars: 24000 };
+        if (nextOffset > 0) callArgs.charOffset = nextOffset;
+        send({ jsonrpc: '2.0', id: reqId, method: 'tools/call', params: { name: 'trim_compress_log', arguments: callArgs } });
+        const resp = await waitForId(reqId++);
+        assert.equal(resp.result.isError, undefined);
+        const parsed = parseMcpBody(resp.result.content[0].text);
+        mcpJoined += parsed.body;
+        if (!parsed.header.includes('TRUNCATED')) break;
+        const m = parsed.header.match(/next: startLine=(\d+)(?:, charOffset=(\d+))?/);
+        assert.ok(m, `truncated header must expose continuation position: ${parsed.header}`);
+        nextLine = Number(m[1]);
+        nextOffset = m[2] ? Number(m[2]) : 0;
+      }
+      assert.equal(chunks, 2);
+      assert.equal(mcpJoined, padPrefix, 'MCP chunked reconstruction of 30k JSON must match original verbatim');
+      assert.equal(JSON.parse(mcpJoined).marker, 'start');
     } finally {
       child.kill();
     }

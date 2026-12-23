@@ -1531,6 +1531,25 @@ function pruneExpiredLogs(now = Date.now()) {
   }
 }
 
+function splitRawLinesPreservingEol(rawStr) {
+  const lines = [];
+  const n = rawStr.length;
+  let start = 0;
+  for (let i = 0; i < n; i++) {
+    const ch = rawStr.charCodeAt(i);
+    if (ch === 0x0A) {
+      lines.push({ content: rawStr.slice(start, i), eol: '\n', raw: rawStr.slice(start, i + 1) });
+      start = i + 1;
+    } else if (ch === 0x0D && i + 1 < n && rawStr.charCodeAt(i + 1) === 0x0A) {
+      lines.push({ content: rawStr.slice(start, i), eol: '\r\n', raw: rawStr.slice(start, i + 2) });
+      i += 1;
+      start = i + 1;
+    }
+  }
+  lines.push({ content: rawStr.slice(start), eol: '', raw: rawStr.slice(start) });
+  return lines;
+}
+
 function storeLogInCache(rawText, meta = {}, options = {}) {
   const cfg = resolveLogCacheConfig(options);
   const now = Number.isFinite(options.now) ? options.now : Date.now();
@@ -1563,7 +1582,7 @@ function storeLogInCache(rawText, meta = {}, options = {}) {
     recordRetiredLogRef(oldestId, 'evicted');
   }
 
-  const lines = rawStr.split(/\r?\n/);
+  const lines = splitRawLinesPreservingEol(rawStr);
   const refId = `log-${++logCacheSeq}-${crypto.randomBytes(2).toString('hex')}`;
   const entry = {
     refId,
@@ -1631,6 +1650,14 @@ function readCachedLogRange(refId, startLine = 1, endLine, options = {}) {
     }
     return n;
   };
+  const parseNonNegIntArg = (val, name, defaultVal) => {
+    if (val === undefined || val === null || val === '') return defaultVal;
+    const n = Number(val);
+    if (!Number.isFinite(n) || !Number.isInteger(n) || n < 0) {
+      throw new Error(`${name} must be a non-negative integer (received: ${val})`);
+    }
+    return n;
+  };
 
   const reqStart = parseLineArg(startLine, 'startLine', 1);
   const reqEnd = parseLineArg(endLine, 'endLine', Math.min(totalLines, reqStart + 99));
@@ -1643,70 +1670,64 @@ function readCachedLogRange(refId, startLine = 1, endLine, options = {}) {
 
   const s = reqStart;
   const e = Math.min(totalLines, reqEnd);
-  const limit = Math.max(200, Math.min(24000, Number(options.maxChars) || 12000));
+  const startLineObj = entry.lines[s - 1];
+  const reqOffset = parseNonNegIntArg(options.charOffset, 'charOffset', 0);
+  if (reqOffset > 0 && reqOffset >= startLineObj.raw.length) {
+    throw new Error(`charOffset (${reqOffset}) out of range for L${s} (length ${startLineObj.raw.length}) in refId "${key}"`);
+  }
 
-  let fullLen = 0;
-  let fitsAll = true;
+  const limit = Math.max(200, Math.min(24000, Number(options.maxChars) || 12000));
+  const parts = [];
+  let used = 0;
+  let actualEnd = s;
+  let endCharOffset = reqOffset;
+  let truncated = false;
+  let nextStartLine = null;
+  let nextCharOffset = null;
+
   for (let i = s; i <= e; i++) {
-    fullLen += (i > s ? 1 : 0) + String(i).length + 2 + entry.lines[i - 1].length;
-    if (fullLen > limit) {
-      fitsAll = false;
+    const lineRaw = entry.lines[i - 1].raw;
+    const offsetInLine = i === s ? reqOffset : 0;
+    const remaining = offsetInLine > 0 ? lineRaw.slice(offsetInLine) : lineRaw;
+
+    if (used + remaining.length <= limit) {
+      parts.push(remaining);
+      used += remaining.length;
+      actualEnd = i;
+      endCharOffset = lineRaw.length;
+      continue;
+    }
+
+    if (parts.length > 0) {
+      truncated = true;
+      nextStartLine = i;
+      nextCharOffset = 0;
       break;
     }
-  }
 
-  const numbered = [];
-  let used = 0;
-  let actualEnd = s - 1;
-  let truncatedByChars = false;
-
-  if (fitsAll) {
-    for (let i = s; i <= e; i++) {
-      numbered.push(`${i}: ${entry.lines[i - 1]}`);
-      actualEnd = i;
-    }
-  } else {
-    for (let i = s; i <= e; i++) {
-      const formatted = `${i}: ${entry.lines[i - 1]}`;
-      const sepLen = numbered.length > 0 ? 1 : 0;
-      const truncNotice = `\n... (truncated at L${Math.max(s, i - 1)} due to maxChars=${limit})`;
-      const maxAllowedWithThis = limit - truncNotice.length;
-
-      if (used + sepLen + formatted.length > maxAllowedWithThis) {
-        if (numbered.length === 0) {
-          const suffix = `... (line truncated at maxChars=${limit})`;
-          const sliceLen = Math.max(10, limit - suffix.length);
-          numbered.push(formatted.slice(0, sliceLen) + suffix);
-          actualEnd = i;
-        } else {
-          const noticeLine = `... (truncated at L${actualEnd} due to maxChars=${limit})`;
-          while (numbered.length > 0 && numbered.join('\n').length + 1 + noticeLine.length > limit) {
-            numbered.pop();
-            actualEnd = Math.max(s, actualEnd - 1);
-          }
-          const finalNotice = `... (truncated at L${actualEnd} due to maxChars=${limit})`;
-          if (numbered.length === 0) {
-            const sliceLen = Math.max(10, limit - finalNotice.length - 1);
-            numbered.push(formatted.slice(0, sliceLen));
-          }
-          numbered.push(finalNotice);
-        }
-        truncatedByChars = true;
-        break;
+    // Single line exceeds maxChars: emit maximal safe UTF-16/CRLF prefix and report exact continuation offset
+    let take = Math.min(limit, remaining.length);
+    if (take < remaining.length && take > 1) {
+      const lastCode = remaining.charCodeAt(take - 1);
+      const nextCode = remaining.charCodeAt(take);
+      if (lastCode >= 0xD800 && lastCode <= 0xDBFF && nextCode >= 0xDC00 && nextCode <= 0xDFFF) {
+        take -= 1;
       }
-      numbered.push(formatted);
-      used += sepLen + formatted.length;
-      actualEnd = i;
+      if (take > 1 && remaining.charCodeAt(take - 1) === 0x0D && remaining.charCodeAt(take) === 0x0A) {
+        take -= 1;
+      }
     }
+    parts.push(remaining.slice(0, take));
+    used += take;
+    actualEnd = i;
+    endCharOffset = offsetInLine + take;
+    truncated = true;
+    nextStartLine = i;
+    nextCharOffset = offsetInLine + take;
+    break;
   }
 
-  let out = numbered.join('\n');
-  if (out.length > limit) {
-    out = out.slice(0, limit);
-    truncatedByChars = true;
-  }
-
-  const rawSlice = entry.lines.slice(s - 1, Math.max(s, actualEnd)).join('\n');
+  const out = parts.join('');
   const savedPct = entry.rawText.length > 0
     ? Math.max(0, Math.round((1 - out.length / entry.rawText.length) * 100))
     : 0;
@@ -1716,12 +1737,17 @@ function readCachedLogRange(refId, startLine = 1, endLine, options = {}) {
     mode: 'raw-range',
     sourceMode: entry.mode,
     text: out,
-    rawText: rawSlice,
+    rawText: out,
     startLine: s,
     endLine: actualEnd,
+    charOffset: reqOffset,
+    endCharOffset,
     totalLines,
-    sliced: s > 1 || actualEnd < totalLines || truncatedByChars,
-    truncated: truncatedByChars,
+    sliced: s > 1 || reqOffset > 0 || actualEnd < totalLines || truncated,
+    truncated,
+    hasMore: truncated,
+    nextStartLine,
+    nextCharOffset,
     originalChars: entry.rawText.length,
     outputChars: out.length,
     savedPct,
