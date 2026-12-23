@@ -464,7 +464,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.8.1');
+    assert.equal(initRes.result.serverInfo.version, '2.9.0');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -4006,6 +4006,155 @@ test('v2.8.1+ symbol regressions: regex after for-await and labeled/switch block
     assert.ok(r3.text.includes('17:   return [v, x];'), r3.text);
   } finally {
     clearFileCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.9.0 CLI output compression (tsc & eslint): preserves file/line/col/code-or-rule and recovers omitted frames/issues verbatim via refId over MCP', async () => {
+  clearLogCache();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v290-test-'));
+  try {
+    // 1. Realistic tsc --pretty output with ANSI colors, code frames, squiggles, and 26 errors across 2 files
+    const tscBlocks = [];
+    for (let i = 1; i <= 26; i++) {
+      const file = i <= 18 ? 'src/auth.ts' : 'src/billing.ts';
+      const code = i % 3 === 0 ? 'TS2322' : 'TS2345';
+      tscBlocks.push(
+        `\x1b[96m${file}\x1b[0m:\x1b[93m${i * 10}\x1b[0m:\x1b[93m${i + 2}\x1b[0m - \x1b[91merror\x1b[0m \x1b[90m${code}:\x1b[0m Argument #${i} mismatch.\r\n` +
+        `\r\n` +
+        `\x1b[7m${i * 10}\x1b[0m   const v${i}: number = badCall(${i});\r\n` +
+        `\x1b[7m   \x1b[0m \x1b[91m                    ~~~~~~~~~~\x1b[0m\r\n`
+      );
+    }
+    const rawTsc = tscBlocks.join('\r\n') + '\r\nFound 26 errors in 2 files.\r\n\r\nErrors  Files\r\n    18  src/auth.ts:10\r\n     8  src/billing.ts:190';
+
+    const tscRes = compressLogText(rawTsc, 20);
+    assert.equal(tscRes.mode, 'cli-tsc');
+    assert.equal(tscRes.errorCount, 26);
+    assert.equal(tscRes.fileCount, 2);
+    assert.ok(tscRes.refId);
+    assert.ok(tscRes.savedPct >= 50, `expected strong tsc compression, got -${tscRes.savedPct}%`);
+    assert.ok(tscRes.text.includes('src/auth.ts:'), tscRes.text);
+    assert.ok(tscRes.text.includes('10:3 error TS2345: Argument #1 mismatch. [raw L1-L4]'), tscRes.text);
+    assert.ok(tscRes.text.includes('more tsc diagnostics omitted'), tscRes.text);
+
+    // Recover the omitted pretty code frame for error #1 (L1-L4) verbatim (with ANSI + CRLF!)
+    const rawFrame1 = readCachedLogRange(tscRes.refId, 1, 4);
+    assert.ok(rawFrame1.text.includes('\x1b[96msrc/auth.ts\x1b[0m:\x1b[93m10\x1b[0m:\x1b[93m3\x1b[0m'));
+    assert.ok(rawFrame1.text.includes('~~~~~~~~~~') && rawFrame1.text.includes('\r\n'));
+
+    // Also verify standard `file(line,col): error TSxxxx:` format
+    const rawTscStd = [
+      'C:\\repo\\src\\index.ts(12,7): error TS2339: Property \'foo\' does not exist on type \'Bar\'.',
+      '  Did you mean \'forEach\'?',
+      'C:\\repo\\src\\index.ts(45,1): warning TS6133: \'unused\' is declared but its value is never read.',
+    ].join('\n');
+    const tscStdRes = compressLogText(rawTscStd, 20);
+    assert.equal(tscStdRes.mode, 'cli-tsc');
+    assert.equal(tscStdRes.errorCount, 1);
+    assert.equal(tscStdRes.warningCount, 1);
+    assert.ok(tscStdRes.text.includes('12:7 error TS2339:'));
+    assert.ok(tscStdRes.text.includes('45:1 warning TS6133:'));
+    assert.ok(tscStdRes.text.includes('[raw L1-L2]'));
+
+    // 2. Realistic ESLint stylish output with ANSI colors: 2 errors + 30 warnings -> errors prioritized, warnings omitted with raw span
+    const eslintLines = ['\x1b[4m/workspace/src/app.ts\x1b[24m'];
+    eslintLines.push('  \x1b[2m12:5\x1b[22m   \x1b[31merror\x1b[39m    \'token\' is not defined                                   \x1b[2mno-undef\x1b[22m');
+    for (let w = 1; w <= 30; w++) {
+      eslintLines.push(`  \x1b[2m${20 + w}:3\x1b[22m   \x1b[33mwarning\x1b[39m  Unexpected console statement #${w}                         \x1b[2mno-console\x1b[22m`);
+    }
+    eslintLines.push('  \x1b[2m99:1\x1b[22m   \x1b[31merror\x1b[39m    Unexpected any. Specify a different type                 \x1b[2m@typescript-eslint/no-explicit-any\x1b[22m');
+    eslintLines.push('');
+    eslintLines.push('\x1b[31m✖ 32 problems (2 errors, 30 warnings)\x1b[39m');
+    eslintLines.push('  0 errors and 10 warnings potentially fixable with the `--fix` option.');
+    const rawEslint = eslintLines.join('\n');
+
+    const esRes = compressLogText(rawEslint, 20);
+    assert.equal(esRes.mode, 'cli-eslint');
+    assert.equal(esRes.errorCount, 2);
+    assert.equal(esRes.warningCount, 30);
+    assert.ok(esRes.refId);
+    assert.ok(esRes.text.includes('/workspace/src/app.ts:'), esRes.text);
+    assert.ok(esRes.text.includes('12:5 error no-undef:'), 'error #1 must be preserved');
+    assert.ok(esRes.text.includes('99:1 error @typescript-eslint/no-explicit-any:'), 'error #2 must be prioritized over warnings');
+    assert.ok(esRes.text.includes('more eslint issues omitted (no-console x'), esRes.text);
+
+    // Also verify ESLint compact and unix formatters
+    const rawCompact = 'src/a.js: line 5, col 9, Error - Unexpected var, use let or const instead. (no-var)\nsrc/a.js: line 8, col 1, Warning - Unexpected console statement. (no-console)';
+    const compactRes = compressLogText(rawCompact, 20);
+    assert.equal(compactRes.mode, 'cli-eslint');
+    assert.ok(compactRes.text.includes('5:9 error no-var:') && compactRes.text.includes('8:1 warning no-console:'));
+
+    const rawUnix = 'src/b.ts:14:2: Missing semicolon. [Error/semi]';
+    const unixRes = compressLogText(rawUnix, 20);
+    assert.equal(unixRes.mode, 'cli-eslint');
+    assert.ok(unixRes.text.includes('14:2 error semi: Missing semicolon.'));
+
+    // 3. Live MCP stdio E2E test: compress tsc & eslint -> parse omitted raw span -> recover verbatim via refId
+    const cpFile = path.join(tmpDir, 'cp.json');
+    const statsFile = path.join(tmpDir, 'stats.jsonl');
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: cpFile, TRIM_STATS_FILE: statsFile },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (msg) => child.stdin.write(`${JSON.stringify(msg)}\n`);
+    const waitForId = (id) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const t = setInterval(() => {
+          const found = responses.find((r) => r.id === id);
+          if (found) { clearInterval(t); resolve(found); }
+          else if (Date.now() - start > 5000) { clearInterval(t); reject(new Error(`Timeout id=${id}`)); }
+        }, 15);
+      });
+    const parseMcpBody = (mcpText) => {
+      const idx = mcpText.indexOf('\n\n');
+      assert.ok(idx > 0);
+      return { header: mcpText.slice(0, idx), body: mcpText.slice(idx + 2) };
+    };
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'codex', version: '1.0' } } });
+      await waitForId(1);
+
+      // 3a. tsc over MCP -> recover omitted billing.ts diagnostics via refId
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { text: rawTsc, maxLines: 20 } } });
+      const tscMcp = parseMcpBody((await waitForId(2)).result.content[0].text);
+      assert.ok(tscMcp.header.includes('TRIM tsc: 26E'), tscMcp.header);
+      const tscRef = tscMcp.header.match(/refId=(log-\d+-[0-9a-f]+)/)[1];
+      const tscOmitSpan = tscMcp.body.match(/more tsc diagnostics omitted .*?, raw L(\d+)-L(\d+)/);
+      assert.ok(tscOmitSpan, `expected omitted tsc raw span: ${tscMcp.body}`);
+
+      send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { refId: tscRef, startLine: Number(tscOmitSpan[1]), endLine: Number(tscOmitSpan[2]) } } });
+      const tscRawRecovered = parseMcpBody((await waitForId(3)).result.content[0].text);
+      assert.ok(tscRawRecovered.body.includes('src/billing.ts') && tscRawRecovered.body.includes('Argument #26 mismatch'), 'refId must recover omitted tsc diagnostics verbatim');
+
+      // 3b. eslint over MCP -> recover omitted warnings verbatim via refId
+      send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { text: rawEslint, maxLines: 20 } } });
+      const esMcp = parseMcpBody((await waitForId(4)).result.content[0].text);
+      assert.ok(esMcp.header.includes('TRIM eslint: 2E/30W'), esMcp.header);
+      const esRef = esMcp.header.match(/refId=(log-\d+-[0-9a-f]+)/)[1];
+      const esOmitSpan = esMcp.body.match(/more eslint issues omitted .*?, raw L(\d+)-L(\d+)/);
+      assert.ok(esOmitSpan, `expected omitted eslint raw span: ${esMcp.body}`);
+
+      send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { refId: esRef, startLine: Number(esOmitSpan[1]), endLine: Number(esOmitSpan[2]) } } });
+      const esRawRecovered = parseMcpBody((await waitForId(5)).result.content[0].text);
+      assert.ok(esRawRecovered.body.includes('\x1b[33mwarning\x1b[39m') && esRawRecovered.body.includes('Unexpected console statement #30'), 'refId must recover omitted eslint warnings with original ANSI codes verbatim');
+    } finally {
+      child.kill();
+    }
+  } finally {
+    clearLogCache();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

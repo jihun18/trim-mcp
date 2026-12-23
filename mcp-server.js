@@ -60,7 +60,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.8.1',
+  version: '2.9.0',
 };
 
 const DASHBOARD_URI = 'ui://trim/dashboard.html';
@@ -540,7 +540,13 @@ function handleRequest(req) {
           recordTrimStat({
             tool: toolName,
             profile: activeProfile.name,
-            target: res.mode === 'lossless-json' ? 'json-array' : res.mode === 'json-unmodified' ? 'json-raw' : res.mode === 'git-diff' ? `git-diff (${res.originalLines}L)` : `${res.originalLines} lines`,
+            target:
+              res.mode === 'lossless-json' ? 'json-array'
+                : res.mode === 'json-unmodified' ? 'json-raw'
+                : res.mode === 'git-diff' ? `git-diff (${res.originalLines}L)`
+                : res.mode === 'cli-tsc' ? `tsc (${res.errorCount}E)`
+                : res.mode === 'cli-eslint' ? `eslint (${res.errorCount}E/${res.warningCount}W)`
+                : `${res.originalLines} lines`,
             originalChars: rawText.length,
             outputChars: res.text.length,
             savedTokens: Math.max(0, estimateTokens(rawText) - estimateTokens(res.text)),
@@ -557,7 +563,11 @@ function handleRequest(req) {
                 ? `TRIM JSON (unmodified for exact fidelity)${refTag}`
                 : res.mode === 'git-diff'
                   ? `TRIM Git Diff: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%${res.lockfilesCollapsed ? `, ${res.lockfilesCollapsed} lockfile collapsed` : ''})${refTag}`
-                  : `TRIM Compressed Log: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)${refTag}`;
+                  : res.mode === 'cli-tsc'
+                    ? `TRIM tsc: ${res.errorCount}E${res.warningCount ? `/${res.warningCount}W` : ''} · ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)${refTag}`
+                    : res.mode === 'cli-eslint'
+                      ? `TRIM eslint: ${res.errorCount}E/${res.warningCount}W · ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)${refTag}`
+                      : `TRIM Compressed Log: ${res.originalLines} -> ${res.outputLines} lines (-${res.savedPct}%)${refTag}`;
           textResult = formatToolOutput(activeProfile, 'log', meta, res.text);
         }
       } else if (toolName === 'trim_budget_check') {

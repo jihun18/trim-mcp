@@ -2428,6 +2428,393 @@ function getLogCacheStats(now = Date.now()) {
   };
 }
 
+function formatTopCounts(countMap, maxItems = 5) {
+  return [...countMap.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, maxItems)
+    .map(([k, v]) => `${k} x${v}`)
+    .join(', ');
+}
+
+function formatRawSpan(startLine, endLine) {
+  return startLine === endLine ? `L${startLine}` : `L${startLine}-L${endLine}`;
+}
+
+function formatRawSpans(ranges, lines = null, maxRanges = 4) {
+  if (!Array.isArray(ranges) || ranges.length === 0) return '';
+  const sorted = [...ranges].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const onlyBlanksBetween = (afterLine, beforeLine) => {
+    if (!Array.isArray(lines)) return false;
+    for (let ln = afterLine + 1; ln < beforeLine; ln++) {
+      if ((lines[ln - 1] || '').trim() !== '') return false;
+    }
+    return true;
+  };
+  const merged = [];
+  for (const [s, e] of sorted) {
+    if (merged.length === 0) {
+      merged.push([s, e]);
+    } else {
+      const prev = merged[merged.length - 1];
+      if (s <= prev[1] + 1 || onlyBlanksBetween(prev[1], s)) {
+        if (e > prev[1]) prev[1] = e;
+      } else {
+        merged.push([s, e]);
+      }
+    }
+  }
+  const shown = merged.slice(0, maxRanges).map(([s, e]) => formatRawSpan(s, e));
+  if (merged.length > maxRanges) shown.push(`+${merged.length - maxRanges} more`);
+  return shown.join(', ');
+}
+
+/**
+ * Deterministic TypeScript (`tsc` standard & `--pretty`) CLI output compressor.
+ * Preserves file, line, column, severity, TS error code, and message; collapses pretty code frames,
+ * squiggles, and summary tables with exact raw line spans so any omitted detail is recoverable via `refId`.
+ */
+function tryCompressTscOutput(rawInput, maxLines = 80) {
+  const clean = String(rawInput || '').replace(ANSI_RE, '').replace(/\r\n/g, '\n');
+  const lines = clean.split('\n');
+  const limit = Math.max(20, Math.min(300, Number(maxLines) || 80));
+
+  const TSC_STD_RE = /^([^\s].*?)\((\d+),(\d+)\):\s+(error|warning)\s+(TS\d{4,5}):\s*(.+)$/;
+  const TSC_PRETTY_RE = /^([^\s].*?):(\d+):(\d+)\s+-\s+(error|warning)\s+(TS\d{4,5}):\s*(.+)$/;
+  const TSC_GLOBAL_RE = /^(error|warning)\s+(TS\d{4,5}):\s*(.+)$/;
+  const TSC_SUMMARY_RE = /^Found\s+\d+\s+errors?(?:\s+in\s+\d+\s+files?)?\.?\s*$/i;
+
+  const diags = [];
+  let summaryLineIdx = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (TSC_SUMMARY_RE.test(line.trim())) {
+      if (summaryLineIdx === -1) summaryLineIdx = i;
+      continue;
+    }
+    let m = line.match(TSC_STD_RE);
+    if (!m) m = line.match(TSC_PRETTY_RE);
+    if (m) {
+      diags.push({
+        file: m[1].trim(),
+        line: Number(m[2]),
+        col: Number(m[3]),
+        severity: m[4].toLowerCase(),
+        code: m[5],
+        message: m[6].trim(),
+        rawStartLine: i + 1,
+        rawEndLine: i + 1,
+      });
+      continue;
+    }
+    const gm = line.match(TSC_GLOBAL_RE);
+    if (gm) {
+      diags.push({
+        file: '(global)',
+        line: 0,
+        col: 0,
+        severity: gm[1].toLowerCase(),
+        code: gm[2],
+        message: gm[3].trim(),
+        rawStartLine: i + 1,
+        rawEndLine: i + 1,
+      });
+    }
+  }
+
+  const fileLocatedCount = diags.filter((d) => d.file !== '(global)').length;
+  if (diags.length === 0 || (fileLocatedCount === 0 && summaryLineIdx === -1 && diags.length < 2)) {
+    return null;
+  }
+
+  // Determine exact raw end line (including --pretty code frames / multi-line elaboration) for each diagnostic
+  for (let dIdx = 0; dIdx < diags.length; dIdx++) {
+    const cur = diags[dIdx];
+    const nextStart = dIdx + 1 < diags.length
+      ? diags[dIdx + 1].rawStartLine - 1
+      : (summaryLineIdx !== -1 && summaryLineIdx + 1 > cur.rawStartLine ? summaryLineIdx : lines.length);
+    let end = nextStart;
+    while (end > cur.rawStartLine && lines[end - 1].trim() === '') {
+      end -= 1;
+    }
+    cur.rawEndLine = Math.max(cur.rawStartLine, end);
+  }
+
+  let errorCount = 0;
+  let warningCount = 0;
+  const codeCounts = new Map();
+  const byFile = new Map();
+  for (const d of diags) {
+    if (d.severity === 'warning') warningCount += 1;
+    else errorCount += 1;
+    codeCounts.set(d.code, (codeCounts.get(d.code) || 0) + 1);
+    if (!byFile.has(d.file)) byFile.set(d.file, []);
+    byFile.get(d.file).push(d);
+  }
+
+  const fileCount = byFile.size;
+  const codeSummary = formatTopCounts(codeCounts, 6);
+  const header = `tsc: ${errorCount} error${errorCount === 1 ? '' : 's'}${warningCount ? `, ${warningCount} warning${warningCount === 1 ? '' : 's'}` : ''} in ${fileCount} file${fileCount === 1 ? '' : 's'} (${codeSummary})`;
+
+  const outLines = [header];
+  const omitted = [];
+  const fileEntries = [...byFile.entries()];
+
+  for (let fIdx = 0; fIdx < fileEntries.length; fIdx++) {
+    const [file, items] = fileEntries[fIdx];
+    const hasMoreFiles = fIdx < fileEntries.length - 1;
+    if (outLines.length + 2 > limit - (hasMoreFiles || omitted.length > 0 ? 1 : 0)) {
+      omitted.push(...items);
+      continue;
+    }
+    outLines.push(`${file}:`);
+    for (let k = 0; k < items.length; k++) {
+      const d = items[k];
+      const remainingInFile = items.length - k;
+      const slotsLeft = limit - outLines.length;
+      if (slotsLeft <= 1 && (remainingInFile > 1 || hasMoreFiles || omitted.length > 0)) {
+        omitted.push(...items.slice(k));
+        break;
+      }
+      const loc = d.line > 0 ? `${d.line}:${d.col} ` : '';
+      const rawSpan = formatRawSpan(d.rawStartLine, d.rawEndLine);
+      outLines.push(`  ${loc}${d.severity} ${d.code}: ${d.message} [raw ${rawSpan}]`);
+    }
+  }
+
+  if (omitted.length > 0) {
+    const omCodes = new Map();
+    const omRanges = [];
+    for (const d of omitted) {
+      omCodes.set(d.code, (omCodes.get(d.code) || 0) + 1);
+      omRanges.push([d.rawStartLine, d.rawEndLine]);
+    }
+    outLines.push(`... [${omitted.length} more tsc diagnostics omitted (${formatTopCounts(omCodes, 5)}), raw ${formatRawSpans(omRanges, lines)}] ...`);
+  }
+
+  const out = outLines.join('\n');
+  const savedPct = rawInput.length > 0 ? Math.max(0, Math.round((1 - out.length / rawInput.length) * 100)) : 0;
+  return {
+    text: out,
+    originalLines: lines.length,
+    outputLines: outLines.length,
+    errorCount,
+    warningCount,
+    fileCount,
+    savedPct,
+    mode: 'cli-tsc',
+  };
+}
+
+/**
+ * Deterministic ESLint (`stylish`, `compact`, `unix`) CLI output compressor.
+ * Preserves file, line, column, severity, rule ID, and message; strips column padding / `--fix` noise,
+ * prioritizes errors over warnings when over maxLines, and emits exact raw line spans for `refId` recovery.
+ */
+function tryCompressEslintOutput(rawInput, maxLines = 80) {
+  const clean = String(rawInput || '').replace(ANSI_RE, '').replace(/\r\n/g, '\n');
+  const lines = clean.split('\n');
+  const limit = Math.max(20, Math.min(300, Number(maxLines) || 80));
+
+  const STYLISH_ISSUE_RE = /^\s+(\d+):(\d+)\s+(error|warning)\s+(.+?)\s{2,}([@a-z0-9_/-]+)\s*$/i;
+  const STYLISH_PARSE_ERR_RE = /^\s+(\d+):(\d+)\s+(error|warning)\s+(Parsing error:.+?)\s*$/i;
+  const COMPACT_RE = /^([^\s].+?):\s+line\s+(\d+),\s+col\s+(\d+),\s+(Error|Warning)\s+-\s+(.+?)\s+\(([@a-z0-9_/-]+)\)\s*$/i;
+  const UNIX_RE = /^([^\s].+?):(\d+):(\d+):\s+(.+?)\s+\[(Error|Warning)\/([@a-z0-9_/-]+)\]\s*$/i;
+  const SUMMARY_RE = /^[✖×]\s+\d+\s+problems?\s+\(\d+\s+errors?,\s+\d+\s+warnings?\)/i;
+
+  const issues = [];
+  let currentFile = null;
+  let currentFileHeaderLine = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed) {
+      currentFile = null;
+      continue;
+    }
+    if (SUMMARY_RE.test(trimmed)) {
+      currentFile = null;
+      continue;
+    }
+
+    let m = line.match(COMPACT_RE);
+    if (m) {
+      issues.push({
+        file: m[1].trim(),
+        line: Number(m[2]),
+        col: Number(m[3]),
+        severity: m[4].toLowerCase(),
+        message: m[5].trim(),
+        rule: m[6].trim(),
+        rawLine: i + 1,
+        fileHeaderLine: i + 1,
+      });
+      continue;
+    }
+
+    m = line.match(UNIX_RE);
+    if (m) {
+      issues.push({
+        file: m[1].trim(),
+        line: Number(m[2]),
+        col: Number(m[3]),
+        severity: m[5].toLowerCase(),
+        message: m[4].trim(),
+        rule: m[6].trim(),
+        rawLine: i + 1,
+        fileHeaderLine: i + 1,
+      });
+      continue;
+    }
+
+    if (currentFile) {
+      m = line.match(STYLISH_ISSUE_RE);
+      if (m) {
+        issues.push({
+          file: currentFile,
+          line: Number(m[1]),
+          col: Number(m[2]),
+          severity: m[3].toLowerCase(),
+          message: m[4].trim(),
+          rule: m[5].trim(),
+          rawLine: i + 1,
+          fileHeaderLine: currentFileHeaderLine,
+        });
+        continue;
+      }
+      m = line.match(STYLISH_PARSE_ERR_RE);
+      if (m) {
+        issues.push({
+          file: currentFile,
+          line: Number(m[1]),
+          col: Number(m[2]),
+          severity: m[3].toLowerCase(),
+          message: m[4].trim(),
+          rule: 'parse-error',
+          rawLine: i + 1,
+          fileHeaderLine: currentFileHeaderLine,
+        });
+        continue;
+      }
+    }
+
+    // Potential stylish file header line: non-indented path followed by an indented eslint issue line
+    if (!/^\s/.test(line) && !/^[>$#✖×]/.test(trimmed) && i + 1 < lines.length) {
+      const next = lines[i + 1];
+      if (STYLISH_ISSUE_RE.test(next) || STYLISH_PARSE_ERR_RE.test(next)) {
+        currentFile = trimmed;
+        currentFileHeaderLine = i + 1;
+      }
+    }
+  }
+
+  if (issues.length === 0) return null;
+
+  let errorCount = 0;
+  let warningCount = 0;
+  const ruleCounts = new Map();
+  const byFile = new Map();
+  for (const it of issues) {
+    if (it.severity === 'error') errorCount += 1;
+    else warningCount += 1;
+    ruleCounts.set(it.rule, (ruleCounts.get(it.rule) || 0) + 1);
+    if (!byFile.has(it.file)) byFile.set(it.file, []);
+    byFile.get(it.file).push(it);
+  }
+
+  const fileCount = byFile.size;
+  const header = `eslint: ${errorCount} error${errorCount === 1 ? '' : 's'}, ${warningCount} warning${warningCount === 1 ? '' : 's'} in ${fileCount} file${fileCount === 1 ? '' : 's'} (${formatTopCounts(ruleCounts, 6)})`;
+
+  // Decide which issues to display within `limit` (prioritize errors over warnings when over budget)
+  const totalNeededLines = 1 + fileCount + issues.length;
+  const keepSet = new Set();
+  if (totalNeededLines <= limit) {
+    for (let idx = 0; idx < issues.length; idx++) keepSet.add(idx);
+  } else {
+    // Budget for issue lines after header, file headers, and omission markers
+    const maxKeptIssues = Math.max(5, limit - Math.min(fileCount, 12) - 4);
+    const errorIndices = [];
+    const warnIndices = [];
+    for (let idx = 0; idx < issues.length; idx++) {
+      if (issues[idx].severity === 'error') errorIndices.push(idx);
+      else warnIndices.push(idx);
+    }
+    for (const idx of errorIndices) {
+      if (keepSet.size >= maxKeptIssues) break;
+      keepSet.add(idx);
+    }
+    for (const idx of warnIndices) {
+      if (keepSet.size >= maxKeptIssues) break;
+      keepSet.add(idx);
+    }
+  }
+
+  const issueIndexMap = new Map();
+  issues.forEach((it, idx) => issueIndexMap.set(it, idx));
+
+  const outLines = [header];
+  const skippedFilesIssues = [];
+  const skippedFileSet = new Set();
+
+  for (const [file, items] of byFile.entries()) {
+    const keptInFile = items.filter((it) => keepSet.has(issueIndexMap.get(it)));
+    const omittedInFile = items.filter((it) => !keepSet.has(issueIndexMap.get(it)));
+
+    if (keptInFile.length === 0) {
+      skippedFileSet.add(file);
+      skippedFilesIssues.push(...omittedInFile);
+      continue;
+    }
+
+    // Reserve space if we're near limit
+    const needed = 1 + keptInFile.length + (omittedInFile.length > 0 ? 1 : 0);
+    if (outLines.length + needed > limit - (skippedFilesIssues.length > 0 ? 1 : 0) && outLines.length > 1) {
+      skippedFileSet.add(file);
+      skippedFilesIssues.push(...items);
+      continue;
+    }
+
+    outLines.push(`${file}:`);
+    for (const it of keptInFile) {
+      outLines.push(`  ${it.line}:${it.col} ${it.severity} ${it.rule}: ${it.message} [raw L${it.rawLine}]`);
+    }
+    if (omittedInFile.length > 0) {
+      const omRules = new Map();
+      const omRanges = [];
+      for (const it of omittedInFile) {
+        omRules.set(it.rule, (omRules.get(it.rule) || 0) + 1);
+        omRanges.push([it.rawLine, it.rawLine]);
+      }
+      outLines.push(`  ... [${omittedInFile.length} more eslint issues omitted (${formatTopCounts(omRules, 4)}), raw ${formatRawSpans(omRanges, lines)}] ...`);
+    }
+  }
+
+  if (skippedFilesIssues.length > 0) {
+    const omRules = new Map();
+    const omRanges = [];
+    for (const it of skippedFilesIssues) {
+      omRules.set(it.rule, (omRules.get(it.rule) || 0) + 1);
+      const startL = Math.min(it.fileHeaderLine || it.rawLine, it.rawLine);
+      omRanges.push([startL, it.rawLine]);
+    }
+    outLines.push(`... [${skippedFilesIssues.length} more eslint issues across ${skippedFileSet.size} file${skippedFileSet.size === 1 ? '' : 's'} omitted (${formatTopCounts(omRules, 5)}), raw ${formatRawSpans(omRanges, lines)}] ...`);
+  }
+
+  const out = outLines.join('\n');
+  const savedPct = rawInput.length > 0 ? Math.max(0, Math.round((1 - out.length / rawInput.length) * 100)) : 0;
+  return {
+    text: out,
+    originalLines: lines.length,
+    outputLines: outLines.length,
+    errorCount,
+    warningCount,
+    fileCount,
+    savedPct,
+    mode: 'cli-eslint',
+  };
+}
+
 function compressLogText(logText, maxLines = 80, options = {}) {
   const rawInput = String(logText || '');
   const attachCache = (result) => {
@@ -2450,6 +2837,12 @@ function compressLogText(logText, maxLines = 80, options = {}) {
 
   const diffCompact = tryCompressGitDiff(rawInput, maxLines);
   if (diffCompact) return attachCache(diffCompact);
+
+  const tscCompact = tryCompressTscOutput(rawInput, maxLines);
+  if (tscCompact) return attachCache(tscCompact);
+
+  const eslintCompact = tryCompressEslintOutput(rawInput, maxLines);
+  if (eslintCompact) return attachCache(eslintCompact);
 
   const raw = rawInput.replace(ANSI_RE, '').replace(/\r\n/g, '\n');
   const lines = raw.split('\n');
