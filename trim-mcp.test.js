@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.6.7');
+    assert.equal(initRes.result.serverInfo.version, '2.6.8');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -3160,6 +3160,84 @@ test('v2.6.7 CI release-gate: concise human-readable warning notes in MCP output
     } finally {
       child.kill();
     }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.6.8 Windows pdftotext compatibility: passes real temp .pdf file (not stdin -), cleans up temp file, and falls back to builtin on 0-byte shim', () => {
+  const { extractDocumentText } = require('./doc-parser');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v268-test-'));
+  try {
+    const samplePdf = Buffer.concat([
+      Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+      Buffer.from('5 0 obj\n<< /Length 44 >>\nstream\nBT /F1 12 Tf 72 720 Td (Windows PDF OK) Tj ET\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+
+    // 1. Mock pdftotext verifies input arg is a real existing .pdf file (not '-') with identical bytes
+    const recordPath = path.join(tmpDir, 'recorded-arg.txt');
+    const mockFileReader = path.join(tmpDir, 'mock-file-reader.js');
+    fs.writeFileSync(
+      mockFileReader,
+      `const fs = require('fs');\n` +
+      `if (process.argv.includes('-v')) { process.stderr.write('pdftotext version 25.03.0\\n'); process.exit(0); }\n` +
+      `const args = process.argv.slice(2);\n` +
+      `const inPath = args[args.length - 2];\n` +
+      `const outTarget = args[args.length - 1];\n` +
+      `const exists = inPath !== '-' && fs.existsSync(inPath);\n` +
+      `const size = exists ? fs.statSync(inPath).size : -1;\n` +
+      `fs.writeFileSync(${JSON.stringify(recordPath)}, JSON.stringify({ inPath, outTarget, exists, size }), 'utf8');\n` +
+      `if (!exists) { process.exit(2); }\n` +
+      `process.stdout.write('Windows PDF OK\\n\\f');\n` +
+      `process.exit(0);\n`,
+      'utf8'
+    );
+    const res1 = extractDocumentText(samplePdf, 'win-ok.pdf', {
+      maxChars: 0,
+      pdfEngine: 'pdftotext',
+      pdftotextBin: [process.execPath, mockFileReader],
+    });
+    assert.equal(res1.engine, 'pdftotext');
+    assert.equal(res1.text, 'Windows PDF OK');
+    const rec = JSON.parse(fs.readFileSync(recordPath, 'utf8'));
+    assert.equal(rec.exists, true, 'pdftotext must receive a real temp PDF file path, not stdin "-"');
+    assert.equal(rec.size, samplePdf.length, 'temp PDF bytes must match input buffer exactly');
+    assert.equal(rec.outTarget, '-');
+    assert.equal(fs.existsSync(rec.inPath), false, 'temp PDF file must be deleted after pdftotext exits');
+
+    // 2. Broken shim that exits 0 with 0-byte stdout falls back cleanly to builtin
+    const mockEmptyShim = path.join(tmpDir, 'mock-empty-shim.js');
+    fs.writeFileSync(
+      mockEmptyShim,
+      `if (process.argv.includes('-v')) { process.stderr.write('pdftotext version 25.03.0\\n'); process.exit(0); }\n` +
+      `process.exit(0);\n`,
+      'utf8'
+    );
+    const res2 = extractDocumentText(samplePdf, 'win-fallback.pdf', {
+      maxChars: 0,
+      pdfEngine: 'auto',
+      pdftotextBin: [process.execPath, mockEmptyShim],
+    });
+    assert.equal(res2.engine, 'builtin', '0-byte stdout shim must fall back to builtin');
+    assert.ok(res2.text.includes('Windows PDF OK'), `builtin fallback must recover text: ${res2.text}`);
+
+    // 3. Unrelated binary whose -v exits non-zero without poppler/pdftotext banner is rejected
+    const mockNonPoppler = path.join(tmpDir, 'mock-non-poppler.js');
+    fs.writeFileSync(
+      mockNonPoppler,
+      `process.stderr.write('unknown option -v\\n'); process.exit(1);\n`,
+      'utf8'
+    );
+    const res3 = extractDocumentText(samplePdf, 'win-non-poppler.pdf', {
+      maxChars: 0,
+      pdfEngine: 'auto',
+      pdftotextBin: [process.execPath, mockNonPoppler],
+    });
+    assert.equal(res3.engine, 'builtin');
+    assert.ok(res3.text.includes('Windows PDF OK'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

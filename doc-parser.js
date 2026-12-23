@@ -1,5 +1,7 @@
 'use strict';
 
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 const { spawnSync } = require('child_process');
@@ -8,6 +10,7 @@ const MAX_EXTRACTED_CHARS = 12000;
 const MAX_INFLATE_BYTES = 16 * 1024 * 1024;
 const MAX_TOTAL_ZIP_BYTES = 24 * 1024 * 1024;
 const cachedPdftotextByBin = new Map();
+let tmpPdfSeq = 0;
 
 const TEXT_EXTENSIONS = new Set([
   '.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.jsonl', '.xml', '.yaml', '.yml', '.toml', '.ini', '.log',
@@ -3014,15 +3017,18 @@ function resolvePdftotextCommand(customBin = null) {
 function isPdftotextAvailable(customBin = null) {
   const { cmd, prefixArgs, cacheKey } = resolvePdftotextCommand(customBin);
   if (cacheKey && cachedPdftotextByBin.has(cacheKey)) return cachedPdftotextByBin.get(cacheKey);
-  const probe = spawnSync(cmd, [...prefixArgs, '-v'], { stdio: 'ignore', timeout: 3000, windowsHide: true });
-  const ok = !probe.error;
+  const probe = spawnSync(cmd, [...prefixArgs, '-v'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
+  const versionText = `${probe.stdout || ''}\n${probe.stderr || ''}`;
+  const ok = !probe.error && (probe.status === 0 || /pdftotext|poppler|xpdf/i.test(versionText));
   if (cacheKey) cachedPdftotextByBin.set(cacheKey, ok);
   return ok;
 }
 
 /**
  * Precision PDF extraction via Poppler `pdftotext` when installed (zero npm deps).
- * Keeps form-feed (\f) page boundaries internally to produce per-page text + status records, then strips \f cleanly.
+ * Passes a temporary binary PDF file path (not stdin `-`) so Windows MSVC text-mode stdin
+ * never corrupts binary zlib streams at 0x1A / CRLF. Keeps form-feed (\f) page boundaries internally
+ * to produce per-page text + status records, then strips \f cleanly.
  * Surfaces Poppler stderr stream/filter errors as partial/failed page statuses even when Poppler exits 0.
  * Returns extracted text string, or `null` to signal fallback to the builtin JS parser.
  */
@@ -3037,12 +3043,20 @@ function extractPdfWithPdftotext(buf, state = null) {
   const maxBuf = (state && Number.isFinite(state.maxPageBytes) && state.maxPageBytes > 0)
     ? state.maxPageBytes
     : MAX_TOTAL_ZIP_BYTES;
-  const res = spawnSync(cmd, [...prefixArgs, '-enc', 'UTF-8', '-', '-'], {
-    input: buf,
-    maxBuffer: maxBuf,
-    timeout: 15000,
-    windowsHide: true,
-  });
+  const tmpPdfPath = path.join(os.tmpdir(), `trim-pdf-${process.pid}-${Date.now()}-${++tmpPdfSeq}.pdf`);
+  let res;
+  try {
+    fs.writeFileSync(tmpPdfPath, buf);
+    res = spawnSync(cmd, [...prefixArgs, '-enc', 'UTF-8', tmpPdfPath, '-'], {
+      maxBuffer: maxBuf,
+      timeout: 15000,
+      windowsHide: true,
+    });
+  } catch {
+    return null;
+  } finally {
+    try { fs.unlinkSync(tmpPdfPath); } catch {}
+  }
 
   if (res.error) {
     if (res.error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || res.error.code === 'ENOBUFS') {
@@ -3087,8 +3101,8 @@ function extractPdfWithPdftotext(buf, state = null) {
     ? `pdf-pdftotext-stream-error:${popplerErrMatch[0].trim().replace(/[^A-Za-z0-9]+/g, '-').toLowerCase()}`
     : null;
 
-  // Synthetic minimal PDFs without MediaBox may cause Poppler to emit empty output + Syntax Error -> fall back to builtin
-  if (!outText && !popplerStreamError && /Syntax Error|Missing or invalid MediaBox/i.test(stderrStr)) {
+  // Synthetic minimal PDFs without MediaBox or broken shims may cause pdftotext to emit 0 bytes (not even \f) -> fall back to builtin
+  if (!outText && !popplerStreamError && (rawStdout.length === 0 || /Syntax Error|Missing or invalid MediaBox/i.test(stderrStr))) {
     return null;
   }
 

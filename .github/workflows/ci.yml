@@ -60,7 +60,23 @@ jobs:
         with:
           node-version: 22
 
-      - name: Run test suite
+      - name: Check Windows PDF tools
+        shell: pwsh
+        run: |
+          $cmd = Get-Command pdftotext -ErrorAction SilentlyContinue
+          if ($cmd) {
+            Write-Host "Found pdftotext at: $($cmd.Source)"
+            & pdftotext -v
+          } else {
+            Write-Host "pdftotext not installed on runner"
+          }
+
+      - name: Run test suite (auto engine)
+        run: npm test
+
+      - name: Run test suite (builtin engine)
+        env:
+          TRIM_PDF_ENGINE: builtin
         run: npm test
 
       - name: Verify npm package dry-run
