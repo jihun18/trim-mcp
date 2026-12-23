@@ -656,7 +656,58 @@ function inflatePdfStream(rawStr) {
   }
 }
 
+function decodePdfName(name) {
+  return String(name || '').replace(/#([0-9A-Fa-f]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+}
+
+/**
+ * Strip PDF comments (% ... EOL) outside literal (...) and hex <...> strings.
+ */
+function stripPdfComments(content) {
+  const s = String(content || '');
+  let out = '';
+  let parenDepth = 0;
+  let inHex = false;
+  let escaped = false;
+
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (parenDepth > 0) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '(') parenDepth += 1;
+      else if (ch === ')') parenDepth -= 1;
+      continue;
+    }
+    if (inHex) {
+      out += ch;
+      if (ch === '>') inHex = false;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth = 1;
+      out += ch;
+      continue;
+    }
+    if (ch === '<' && s[i + 1] !== '<') {
+      inHex = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '%') {
+      // Skip until newline
+      while (i < s.length && s[i] !== '\n' && s[i] !== '\r') i += 1;
+      if (i < s.length) out += s[i];
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
 function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = null, xobjCtx = null) {
+  const cleanedContent = stripPdfComments(content);
   const pieces = [];
   let activeFontName = null;
   const hasExplicitFontTable = Boolean(fontCmaps && fontCmaps.size > 0);
@@ -671,24 +722,24 @@ function extractTextFromPdfContent(content, fontCmaps = null, fallbackCmap = nul
   };
 
   // Tokenize both BT...ET blocks and Form XObject `/Name Do` invocations in exact visual order
-  const topRegex = /BT([\s\S]*?)ET|\/([A-Za-z0-9_.-]+)\s+Do\b/g;
+  const topRegex = /BT([\s\S]*?)ET|\/([^\s/<>\[\]()%{}]+)\s+Do\b/g;
   let m;
-  while ((m = topRegex.exec(content)) !== null) {
+  while ((m = topRegex.exec(cleanedContent)) !== null) {
     if (m[2] !== undefined) {
       if (xobjCtx && typeof xobjCtx.invoke === 'function') {
-        const formText = xobjCtx.invoke(m[2], fontCmaps);
+        const formText = xobjCtx.invoke(decodePdfName(m[2]), fontCmaps);
         if (formText) pieces.push(formText);
       }
       continue;
     }
     const block = m[1];
     // Match font switch (/F1 12 Tf), TJ arrays, (...) Tj, <hex> Tj, or T*/Td line breaks in exact order
-    const opRegex = /\/([A-Za-z0-9_.-]+)\s+-?\d+(?:\.\d+)?\s+Tf\b|\[((?:[^\]\\]|\\.)*)\]\s*TJ|\(((?:[^)\\]|\\.)*)\)\s*(?:Tj|'|")|<([0-9A-Fa-f\s]+)>\s*(?:Tj|'|")|(\bT\*|\b-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?\s+T[dD]\b)/g;
+    const opRegex = /\/([^\s/<>\[\]()%{}]+)\s+-?\d+(?:\.\d+)?\s+Tf\b|\[((?:[^\]\\]|\\.)*)\]\s*TJ|\(((?:[^)\\]|\\.)*)\)\s*(?:Tj|'|")|<([0-9A-Fa-f\s]+)>\s*(?:Tj|'|")|(\bT\*|\b-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?\s+T[dD]\b)/g;
     let om;
     const lineParts = [];
     while ((om = opRegex.exec(block)) !== null) {
       if (om[1] !== undefined) {
-        activeFontName = om[1];
+        activeFontName = decodePdfName(om[1]);
       } else if (om[2] !== undefined) {
         const cur = resolveActiveCmap();
         const arrRegex = /\(((?:[^)\\]|\\.)*)\)|<([0-9A-Fa-f\s]+)>/g;
@@ -734,6 +785,7 @@ function extractPdfText(buf) {
   const cmapByObjId = new Map();
   const mergedMap = new Map();
   const mergedKeyLens = new Set();
+  const allDecodedStreams = new Map();
   const decodedContentStreams = [];
   let totalInflated = 0;
 
@@ -745,7 +797,8 @@ function extractPdfText(buf) {
     if (!decoded) continue;
     totalInflated += decoded.length;
 
-    if (decoded.includes('beginbfchar') || decoded.includes('beginbfrange')) {
+    const isCmap = decoded.includes('beginbfchar') || decoded.includes('beginbfrange');
+    if (isCmap) {
       const map = new Map();
       const lens = new Set();
       parseToUnicodeCMap(decoded, map, lens);
@@ -753,6 +806,8 @@ function extractPdfText(buf) {
       cmapByObjId.set(objId, { map, keyLens });
       for (const [k, v] of map.entries()) mergedMap.set(k, v);
       for (const l of lens) mergedKeyLens.add(l);
+    } else if (!/\/Subtype\s*\/Image\b/.test(body)) {
+      allDecodedStreams.set(objId, { objId, text: decoded });
     }
     if (decoded.includes('BT') || /\bDo\b/.test(decoded)) {
       decodedContentStreams.push({ objId, text: decoded });
@@ -790,19 +845,19 @@ function extractPdfText(buf) {
   const objXObjMaps = new Map();
 
   const extractFontDictBindings = (dictStr, targetMap) => {
-    const pairRe = /\/([A-Za-z0-9_.-]+)\s+(\d+)\s+\d+\s+R/g;
+    const pairRe = /\/([^\s/<>\[\]()%{}]+)\s+(\d+)\s+\d+\s+R/g;
     let pm;
     while ((pm = pairRe.exec(dictStr)) !== null) {
       const fontObjId = Number(pm[2]);
       const fontInfo = fontObjToInfo.get(fontObjId) || null;
-      targetMap.set(pm[1], fontInfo);
+      targetMap.set(decodePdfName(pm[1]), fontInfo);
     }
   };
   const extractXObjDictBindings = (dictStr, targetMap) => {
-    const pairRe = /\/([A-Za-z0-9_.-]+)\s+(\d+)\s+\d+\s+R/g;
+    const pairRe = /\/([^\s/<>\[\]()%{}]+)\s+(\d+)\s+\d+\s+R/g;
     let pm;
     while ((pm = pairRe.exec(dictStr)) !== null) {
-      targetMap.set(pm[1], Number(pm[2]));
+      targetMap.set(decodePdfName(pm[1]), Number(pm[2]));
     }
   };
   const collectResourcesFromBody = (bodyStr, fontTarget, xobjTarget) => {
@@ -830,10 +885,7 @@ function extractPdfText(buf) {
     }
   };
 
-  const streamByObjId = new Map();
-  for (const s of decodedContentStreams) {
-    if (s.objId >= 0) streamByObjId.set(s.objId, s);
-  }
+  const streamByObjId = allDecodedStreams;
 
   // Resolve /Contents whether it is a direct stream ref, inline array, or indirect array object
   const resolveContentsStreamIds = (bodyStr) => {
@@ -981,17 +1033,18 @@ function extractPdfText(buf) {
 
   const chunks = [];
   if (pageNodesFound > 0) {
-    // Valid Page Tree exists: strictly emit each page's referenced streams (+ invoked Form XObjects) in exact Page Tree order.
-    // Do NOT fall back to scanning unreferenced streams if pages are intentionally empty.
+    // Valid Page Tree exists: concatenate each page's /Contents streams into ONE continuous operator stream
+    // so BT...ET pairs spanning multiple streams work identically to standard PDF viewers.
     for (const page of orderedPageEntries) {
-      const pageParts = [];
+      const rawParts = [];
       for (const sid of page.streamIds) {
         const s = streamByObjId.get(sid);
-        if (!s) continue;
-        const txt = extractTextFromPdfContent(s.text, page.fonts, fallbackCmap, makeXObjContext(page.xobjs));
-        if (txt) pageParts.push(txt);
+        if (s && s.text) rawParts.push(s.text);
       }
-      if (pageParts.length > 0) chunks.push(pageParts.join('\n'));
+      if (rawParts.length === 0) continue;
+      const combinedPageStream = rawParts.join('\n');
+      const txt = extractTextFromPdfContent(combinedPageStream, page.fonts, fallbackCmap, makeXObjContext(page.xobjs));
+      if (txt) chunks.push(txt);
     }
   } else {
     // Synthetic minimal PDF without /Pages tree: process decoded content streams (and raw fallback if none)

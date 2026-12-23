@@ -460,7 +460,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.4.5');
+    assert.equal(initRes.result.serverInfo.version, '2.4.6');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -1397,6 +1397,61 @@ test('v2.4.5 audit round-6 regressions: PDF Form XObject Do, empty page + orphan
     const outToml = fs.readFileSync(cfgPath, 'utf8');
     assert.ok(outToml.includes('val = "a"') && outToml.includes('val = "b"'));
     assert.ok(outToml.includes('[mcp_servers.trim]'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.4.6 audit round-7 regressions: split BT/ET across /Contents streams, PDF % comments ignored, #XX hex-escaped PDF XObject/Font names', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-r7-test-'));
+  try {
+    // 1. Page with BT in stream 4 and ET in stream 5
+    const s1 = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (Part One ) Tj', 'latin1'));
+    const s2 = zlib.deflateSync(Buffer.from('(Part Two) Tj ET', 'latin1'));
+    const splitPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n', 'latin1'),
+      Buffer.from('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents [4 0 R 5 0 R] >>\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Length ${s1.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), s1, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`5 0 obj\n<< /Length ${s2.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), s2, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const splitPath = path.join(tmpDir, 'split-bt-et.pdf');
+    fs.writeFileSync(splitPath, splitPdf);
+    const splitRes = readFileExcerpt(splitPath, '', 1200);
+    assert.equal(splitRes.text, 'Part One Part Two', 'BT..ET spanning two /Contents streams must extract cleanly');
+
+    // 2. Commented `% /Fm1 Do` must NOT invoke Form XObject, while literal `(100% ok)` stays intact
+    const commentPage = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (Visible 100% ok) Tj ET\n% /Fm1 Do\n', 'latin1'));
+    const hiddenForm = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (Text In Form) Tj ET', 'latin1'));
+    const commentPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n', 'latin1'),
+      Buffer.from('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Fm1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Length ${commentPage.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), commentPage, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`5 0 obj\n<< /Type /XObject /Subtype /Form /Length ${hiddenForm.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), hiddenForm, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const commentPath = path.join(tmpDir, 'comment-do.pdf');
+    fs.writeFileSync(commentPath, commentPdf);
+    const commentRes = readFileExcerpt(commentPath, '', 1200);
+    assert.equal(commentRes.text, 'Visible 100% ok', 'commented % /Fm1 Do must be ignored while literal % is kept');
+
+    // 3. Hex-escaped PDF Name `/Fm#31 Do` invoking `/Fm1` Form XObject
+    const escPage = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (Header) Tj ET\n/Fm#31 Do\n', 'latin1'));
+    const escForm = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (Text In Escaped Form) Tj ET', 'latin1'));
+    const escPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n', 'latin1'),
+      Buffer.from('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Fm1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Length ${escPage.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), escPage, Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`5 0 obj\n<< /Type /XObject /Subtype /Form /Length ${escForm.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), escForm, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const escPath = path.join(tmpDir, 'escaped-xobj.pdf');
+    fs.writeFileSync(escPath, escPdf);
+    const escRes = readFileExcerpt(escPath, '', 1200);
+    assert.ok(escRes.text.includes('Header') && escRes.text.includes('Text In Escaped Form'), '/Fm#31 Do must resolve to /Fm1');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
