@@ -128,7 +128,9 @@ Scripted local MCP stdio comparison across 1 representative fixture per task (30
 npm run bench
 ```
 
-**Observed Live Host Check (OpenAI Codex, `v2.12.0`):** On a 150-line failing `pytest` log (`7,008 chars`) with a plain natural-language prompt (no tool names mentioned), Codex performed **0 shell raw reads → 1 `trim_compress_log(filePath)` (`339 chars`) → 1 `refId` traceback re-read (`765 chars`)**, totaling **`1,104 chars` (-84% vs. raw log)** in `16s` (down from `22s` before `filePath`) with exact failure/error counts and verbatim traceback lines.
+**Observed Live Host Checks (plain natural-language prompts, no tool names mentioned):**
+- **OpenAI Codex (`v2.12.0`, Windows):** On a 150-line failing `pytest` log (`7,008 chars`), Codex performed **0 shell raw reads → 1 `trim_compress_log(filePath)` (`339 chars`) → 1 `refId` traceback re-read (`765 chars`)**, totaling **`1,104 chars` (-84% vs. raw log)** in `16s` (down from `22s` before `filePath`) with exact failure/error counts and verbatim traceback lines.
+- **Claude Desktop (Free plan, `.mcpb` `v2.14.2`, Windows):** Across 3 natural-language tasks in one session (mixed PDF/PPTX/XLSX evidence + scan/image warnings, TS `reconcileInvoice` symbol read, and 150-line `pytest` log recovery), Claude auto-selected TRIM on all 3 tasks with exact citations (`p.23` + `p.30` OCR warning, `Slide 2` table/notes + `Slide 3` visual warning, `매출!B10`/`C10` + `운영시간!B2` `36:00:00`, L238–250 symbol, verbatim tracebacks) and reported **`~36.4K → ~6,972` est. tokens (-81%, 5.2×)** in the inline MCP App dashboard *(single-session local estimate; not provider API billing)*.
 
 ---
 
