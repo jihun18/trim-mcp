@@ -3954,33 +3954,46 @@ function getTrimStats(options = {}) {
 
   let totalOriginalChars = 0;
   let totalOutputChars = 0;
-  let totalSavedChars = 0;
-  let measuredSavedChars = 0;
-  let estimatedSavedChars = 0;
-  let totalSavedTokens = 0;
+  let measuredOriginalChars = 0;
+  let measuredOutputChars = 0;
+  let estimatedOriginalChars = 0;
+  let estimatedOutputChars = 0;
   const byTool = {};
 
+  // Sum signed original/output across ALL operations first so losing operations
+  // offset gains honestly instead of being clamped to 0 per operation.
   for (const g of opGroups) {
-    const netSavedChars = Math.max(0, g.originalChars - g.outputChars);
-    const netSavedTokens = Math.round(netSavedChars * 0.35);
-
     totalOriginalChars += g.originalChars;
     totalOutputChars += g.outputChars;
-    totalSavedChars += netSavedChars;
-    if (g.estimated) estimatedSavedChars += netSavedChars;
-    else measuredSavedChars += netSavedChars;
-    totalSavedTokens += netSavedTokens;
+    if (g.estimated) {
+      estimatedOriginalChars += g.originalChars;
+      estimatedOutputChars += g.outputChars;
+    } else {
+      measuredOriginalChars += g.originalChars;
+      measuredOutputChars += g.outputChars;
+    }
 
     if (!byTool[g.tool]) {
       byTool[g.tool] = { calls: 0, ops: 0, savedTokens: 0, savedChars: 0, originalChars: 0, outputChars: 0, estimated: g.estimated };
     }
     byTool[g.tool].calls += g.calls;
     byTool[g.tool].ops += 1;
-    byTool[g.tool].savedTokens += netSavedTokens;
-    byTool[g.tool].savedChars += netSavedChars;
     byTool[g.tool].originalChars += g.originalChars;
     byTool[g.tool].outputChars += g.outputChars;
   }
+
+  for (const tKey of Object.keys(byTool)) {
+    const t = byTool[tKey];
+    t.savedChars = Math.max(0, t.originalChars - t.outputChars);
+    t.savedTokens = Math.round(t.savedChars * 0.35);
+  }
+
+  const totalSavedChars = Math.max(0, totalOriginalChars - totalOutputChars);
+  const measuredDelta = measuredOriginalChars - measuredOutputChars;
+  const estimatedDelta = estimatedOriginalChars - estimatedOutputChars;
+  const measuredSavedChars = Math.max(0, Math.min(totalSavedChars, measuredDelta));
+  const estimatedSavedChars = Math.max(0, Math.min(totalSavedChars, estimatedDelta));
+  const totalSavedTokens = Math.round(totalSavedChars * 0.35);
 
   const avgSavedPct = totalOriginalChars > 0
     ? Math.max(0, Math.round((totalSavedChars / totalOriginalChars) * 100))

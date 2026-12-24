@@ -1,7 +1,7 @@
 {
   "name": "trim-mcp",
   "displayName": "TRIM Token Saver",
-  "version": "2.12.5",
+  "version": "2.12.6",
   "description": "Zero-dependency, zero-friction MCP server, interactive MCP App dashboard, and Agent Skill that automatically cuts tokens without losing quality (adaptive Claude/Antigravity/Gemini/ChatGPT profiles, Korean PDF CMap & EUC-KR parsing, BM25/outline/range reading, lossless JSON, 5-min cache tracking, and cross-chat checkpoints).",
   "author": "jihun18",
   "license": "MIT",

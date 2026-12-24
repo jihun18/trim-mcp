@@ -11,6 +11,7 @@
  * - Local telemetry (stats.jsonl) & 5-min prompt cache observation
  */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const {
@@ -62,7 +63,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.12.5',
+  version: '2.12.6',
 };
 
 let lastDashboardAuditDir = null;
@@ -480,11 +481,15 @@ function handleRequest(req) {
           (res.pageStatus && res.pageStatus !== 'ok' && res.pageStatus !== 'empty')
         );
         const isVerbatimMode = res.mode === 'page' || res.mode === 'symbol' || res.mode === 'range';
+        const normPathKey = process.platform === 'win32'
+          ? String(res.path || res.file || '').toLowerCase()
+          : String(res.path || res.file || '');
+        const pathHash = crypto.createHash('sha256').update(normPathKey).digest('hex').slice(0, 12);
         recordTrimStat({
           tool: toolName,
           profile: activeProfile.name,
           target: `${res.file} (${res.mode})`,
-          opId: res.originalChars > 0 ? `file:${res.file}:${res.originalChars}` : undefined,
+          opId: res.originalChars > 0 ? `file:${pathHash}:${res.originalChars}` : undefined,
           originalChars: res.originalChars,
           outputChars: res.outputChars,
           savedPct: res.savedPct,

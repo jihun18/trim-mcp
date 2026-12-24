@@ -465,7 +465,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.12.5');
+    assert.equal(initRes.result.serverInfo.version, '2.12.6');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -5293,6 +5293,115 @@ test('v2.12.5 per-operation net savings (no double-counting on refId re-reads), 
     assert.ok(!resetHandlerMatch[1].includes('trim_app_clear_stats'), 'resetBtn must open confirmation bar instead of calling trim_app_clear_stats directly');
     const confirmHandlerMatch = html.match(/getElementById\('confirmResetBtn'\)\.addEventListener\('click',([\s\S]*?)\}\);/);
     assert.ok(confirmHandlerMatch && confirmHandlerMatch[1].includes('trim_app_clear_stats'), 'confirmResetBtn must invoke trim_app_clear_stats');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.12.6 distinct same-name/same-length files stay separate ops and net savings sums signed deltas across all ops before clamping', async () => {
+  const { recordTrimStat, getTrimStats } = require('./trim-core');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v2126-agg-'));
+  try {
+    // 1. Signed net savings across ops: Op1 (1,000 -> 100, +900) + Op2 (1,000 -> 3,000, -2,000)
+    // Total original = 2,000, total output = 3,100 => net saved = 0 (0%), NOT 900 (45%)!
+    const statsLoss = path.join(tmpDir, 'stats-loss.jsonl');
+    const cpPath = path.join(tmpDir, 'cp.json');
+    recordTrimStat({
+      tool: 'trim_compress_log',
+      target: 'ok.log (50 lines)',
+      opId: 'log:log-1-1111',
+      originalChars: 1000,
+      outputChars: 100,
+      savedPct: 90,
+    }, statsLoss);
+    recordTrimStat({
+      tool: 'trim_compress_log',
+      target: 'expanded.log (50 lines)',
+      opId: 'log:log-2-2222',
+      originalChars: 1000,
+      outputChars: 3000,
+      savedPct: 0,
+    }, statsLoss);
+    const resLoss = getTrimStats({ statsPath: statsLoss, checkpointPath: cpPath });
+    assert.equal(resLoss.totalOps, 2);
+    assert.equal(resLoss.totalOriginalChars, 2000);
+    assert.equal(resLoss.totalOutputChars, 3100);
+    assert.equal(resLoss.totalSavedChars, 0, 'net saved chars must be 0 when total output exceeds total original');
+    assert.equal(resLoss.totalSavedTokens, 0);
+    assert.equal(resLoss.avgSavedPct, 0, 'avgSavedPct must be 0%, never 45%');
+    assert.equal(resLoss.measuredSavedChars, 0);
+    assert.equal(resLoss.byTool.trim_compress_log.savedChars, 0);
+
+    // Partial offset: Op1 (1,000 -> 100, +900) + Op2 (1,000 -> 1,300, -300) => net +600 (30%)
+    const statsPartial = path.join(tmpDir, 'stats-partial.jsonl');
+    recordTrimStat({ tool: 'trim_compress_log', target: 'a.log', opId: 'log:log-3-aaaa', originalChars: 1000, outputChars: 100, savedPct: 90 }, statsPartial);
+    recordTrimStat({ tool: 'trim_compress_log', target: 'b.log', opId: 'log:log-4-bbbb', originalChars: 1000, outputChars: 1300, savedPct: 0 }, statsPartial);
+    const resPartial = getTrimStats({ statsPath: statsPartial, checkpointPath: cpPath });
+    assert.equal(resPartial.totalOriginalChars, 2000);
+    assert.equal(resPartial.totalOutputChars, 1400);
+    assert.equal(resPartial.totalSavedChars, 600);
+    assert.equal(resPartial.avgSavedPct, 30);
+
+    // 2. Live MCP E2E: two distinct README.md files in different subfolders with IDENTICAL byte length (929 chars)
+    // must be counted as 2 separate operations totaling 1,858 originalChars (NOT merged into 929)
+    const dirA = path.join(tmpDir, 'pkg-a');
+    const dirB = path.join(tmpDir, 'pkg-b');
+    fs.mkdirSync(dirA, { recursive: true });
+    fs.mkdirSync(dirB, { recursive: true });
+    const contentA = ('# Package Alpha\n' + 'alpha-line-0123456789\n'.repeat(42)).slice(0, 929);
+    const contentB = ('# Package Bravo\n' + 'bravo-line-0123456789\n'.repeat(42)).slice(0, 929);
+    assert.equal(contentA.length, 929);
+    assert.equal(contentB.length, 929);
+    const readmeA = path.join(dirA, 'README.md');
+    const readmeB = path.join(dirB, 'README.md');
+    fs.writeFileSync(readmeA, contentA, 'utf8');
+    fs.writeFileSync(readmeB, contentB, 'utf8');
+
+    const mcpStats = path.join(tmpDir, 'mcp-readme-stats.jsonl');
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: cpPath, TRIM_STATS_FILE: mcpStats },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (c) => {
+      buf += c.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (m) => child.stdin.write(`${JSON.stringify(m)}\n`);
+    const wait = (id) => new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      const iv = setInterval(() => {
+        const hit = responses.find((r) => r.id === id);
+        if (hit) { clearInterval(iv); resolve(hit); }
+        else if (Date.now() - t0 > 5000) { clearInterval(iv); reject(new Error(`Timeout id=${id}`)); }
+      }, 15);
+    });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'codex', version: '1.0' } } });
+      await wait(1);
+
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: readmeA, mode: 'range', startLine: 1, endLine: 5 } } });
+      await wait(2);
+      send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: readmeB, mode: 'range', startLine: 1, endLine: 5 } } });
+      await wait(3);
+      // Re-reading readmeA again SHOULD still merge into readmeA's existing op (totalOps stays 2, totalOriginalChars stays 1,858)
+      send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: readmeA, mode: 'range', startLine: 6, endLine: 10 } } });
+      await wait(4);
+
+      send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'trim_dashboard', arguments: {} } });
+      const dash = (await wait(5)).result.structuredContent;
+      assert.equal(dash.totalCalls, 3);
+      assert.equal(dash.totalOps, 2, 'two distinct README.md files must be 2 separate ops (and second read of pkg-a merges into op 1)');
+      assert.equal(dash.totalOriginalChars, 1858, 'two distinct 929-char README.md files must sum to 1,858 originalChars');
+    } finally {
+      child.kill();
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
