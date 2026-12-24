@@ -3768,13 +3768,15 @@ function recordTrimStat(event = {}, customPath) {
     fs.mkdirSync(path.dirname(statsPath), { recursive: true });
     const originalChars = Math.max(0, Number(event.originalChars) || 0);
     const outputChars = Math.max(0, Number(event.outputChars) || 0);
-    const savedChars = Math.max(0, originalChars - outputChars);
-    const savedTokens = event.savedTokens !== undefined
-      ? Math.max(0, Number(event.savedTokens) || 0)
-      : Math.max(0, estimateTokens('a'.repeat(savedChars)) - (savedChars === 0 ? 0 : 0));
-    const exactSavedTokens = event.savedTokens !== undefined
-      ? Math.max(0, Number(event.savedTokens) || 0)
-      : Math.round(savedChars * 0.35);
+    const followUp = Boolean(event.followUp);
+    const savedChars = followUp
+      ? 0
+      : (event.savedChars !== undefined ? Math.max(0, Number(event.savedChars) || 0) : Math.max(0, originalChars - outputChars));
+    const exactSavedTokens = followUp
+      ? 0
+      : (event.savedTokens !== undefined
+          ? Math.max(0, Number(event.savedTokens) || 0)
+          : Math.round(savedChars * 0.35));
 
     const record = {
       ts: Date.now(),
@@ -3784,11 +3786,17 @@ function recordTrimStat(event = {}, customPath) {
       originalChars,
       outputChars,
       savedChars,
-      savedTokens: exactSavedTokens || savedTokens,
-      savedPct: Math.max(0, Math.min(100, Number(event.savedPct) || 0)),
+      savedTokens: exactSavedTokens,
+      savedPct: followUp ? 0 : Math.max(0, Math.min(100, Number(event.savedPct) || 0)),
       cached: Boolean(event.cached),
       estimated: Boolean(event.estimated),
     };
+    if (typeof event.opId === 'string' && event.opId.trim()) {
+      record.opId = event.opId.trim().slice(0, 160);
+    }
+    if (followUp) {
+      record.followUp = true;
+    }
     if (typeof event.fidelity === 'string' && event.fidelity.trim()) {
       record.fidelity = event.fidelity.trim().slice(0, 32);
     }
@@ -3834,25 +3842,24 @@ function getTrimStats(options = {}) {
     }
   }
 
-  let totalOriginalChars = 0;
-  let totalOutputChars = 0;
-  let totalSavedChars = 0;
-  let measuredSavedChars = 0;
-  let estimatedSavedChars = 0;
-  let totalSavedTokens = 0;
   let cacheHits = 0;
   let verbatimReads = 0;
   let rawRecoveries = 0;
   let losslessStructured = 0;
   let warningsSurfaced = 0;
   const recentWarnings = [];
-  const byTool = {};
+
+  // Aggregate net savings by logical operation (opId) so refId re-reads and multi-page
+  // reads of the same file within a session count originalChars ONCE and sum all outputChars.
+  const OP_SESSION_WINDOW_MS = 30 * 60 * 1000;
+  const opGroups = [];
+  const activeOpByKey = new Map();
+  const recentLogOps = []; // fallback matcher for legacy stats.jsonl rows lacking opId
 
   for (const e of events) {
-    const orig = Number(e.originalChars) || 0;
-    const out = Number(e.outputChars) || 0;
-    const saved = Math.max(0, Number(e.savedChars) || (orig - out));
-    const tok = Math.max(0, Number(e.savedTokens) || 0);
+    const orig = Math.max(0, Number(e.originalChars) || 0);
+    const out = Math.max(0, Number(e.outputChars) || 0);
+    const ts = Number(e.ts) || 0;
     const tool = e.tool || 'unknown';
     const target = String(e.target || '');
     // Classify legacy v2.3.x rows lacking `estimated` accurately by tool type
@@ -3860,44 +3867,119 @@ function getTrimStats(options = {}) {
       ? Boolean(e.estimated)
       : (tool === 'trim_search_files' || tool === 'trim_checkpoint');
 
-    // Classify quality-guardrail fidelity (explicit field or inferred cleanly from legacy targets)
+    if (e.cached) cacheHits += 1;
+
+    // Classify quality-guardrail fidelity (verified facts only: warned/incomplete reads are NEVER verbatim)
     let fidelity = typeof e.fidelity === 'string' ? e.fidelity : '';
     if (!fidelity) {
       if (tool === 'trim_read_excerpt' && /\((?:page|symbol|range)\)$/.test(target)) {
-        fidelity = 'verbatim';
+        fidelity = e.warningFlagged ? 'partial-warning' : 'verbatim';
       } else if (tool === 'trim_compress_log' && target.startsWith('raw:')) {
         fidelity = 'raw-recovery';
       } else if (tool === 'trim_compress_log' && /(?:json-array|json-raw|git-diff)/.test(target)) {
         fidelity = 'lossless';
       }
     }
-    if (fidelity === 'verbatim') verbatimReads += 1;
+    if (fidelity === 'verbatim' && !e.warningFlagged) verbatimReads += 1;
     else if (fidelity === 'raw-recovery') rawRecoveries += 1;
-    else if (fidelity === 'lossless') losslessStructured += 1;
+    else if (fidelity === 'lossless' && !e.warningFlagged) losslessStructured += 1;
 
     if (e.warningFlagged) {
       warningsSurfaced += 1;
       recentWarnings.push({
-        ts: e.ts || 0,
+        ts,
         tool,
         target,
         detail: String(e.warningDetail || 'partial/unverified content flagged'),
       });
     }
 
-    totalOriginalChars += orig;
-    totalOutputChars += out;
-    totalSavedChars += saved;
-    if (isEstimated) estimatedSavedChars += saved;
-    else measuredSavedChars += saved;
-    totalSavedTokens += tok;
-    if (e.cached) cacheHits += 1;
+    // Resolve logical operation group
+    let group = null;
+    const explicitOpId = typeof e.opId === 'string' && e.opId.trim() ? e.opId.trim() : '';
+    if (explicitOpId) {
+      const existing = activeOpByKey.get(explicitOpId);
+      const withinWindow = existing && (explicitOpId.startsWith('log:') || Math.abs(ts - existing.lastTs) <= OP_SESSION_WINDOW_MS);
+      if (withinWindow) {
+        group = existing;
+      } else {
+        group = { key: explicitOpId, tool, estimated: isEstimated, calls: 0, originalChars: 0, outputChars: 0, lastTs: ts };
+        opGroups.push(group);
+        activeOpByKey.set(explicitOpId, group);
+      }
+    } else if (tool === 'trim_compress_log' && target.startsWith('raw:')) {
+      const refKey = `log:${target.slice(4)}`;
+      if (activeOpByKey.has(refKey)) {
+        group = activeOpByKey.get(refKey);
+      } else {
+        // Legacy fallback: pair raw:<refId> with most recent compress_log op of identical originalChars within window
+        for (let k = recentLogOps.length - 1; k >= 0; k--) {
+          const cand = recentLogOps[k];
+          if (cand.originalChars === orig && Math.abs(ts - cand.lastTs) <= OP_SESSION_WINDOW_MS) {
+            group = cand;
+            activeOpByKey.set(refKey, group);
+            break;
+          }
+        }
+        if (!group) {
+          group = { key: refKey, tool, estimated: isEstimated, calls: 0, originalChars: 0, outputChars: 0, lastTs: ts };
+          opGroups.push(group);
+          activeOpByKey.set(refKey, group);
+        }
+      }
+    } else if (tool === 'trim_read_excerpt' && orig > 0) {
+      const baseTarget = target.replace(/\s*\([^)]+\)\s*$/, '').trim() || target;
+      const fileKey = `file:${baseTarget}:${orig}`;
+      const existing = activeOpByKey.get(fileKey);
+      if (existing && Math.abs(ts - existing.lastTs) <= OP_SESSION_WINDOW_MS) {
+        group = existing;
+      } else {
+        group = { key: fileKey, tool, estimated: isEstimated, calls: 0, originalChars: 0, outputChars: 0, lastTs: ts };
+        opGroups.push(group);
+        activeOpByKey.set(fileKey, group);
+      }
+    } else {
+      group = { key: `op:${opGroups.length}`, tool, estimated: isEstimated, calls: 0, originalChars: 0, outputChars: 0, lastTs: ts };
+      opGroups.push(group);
+      if (tool === 'trim_compress_log' && orig > 0) {
+        recentLogOps.push(group);
+      }
+    }
 
-    if (!byTool[tool]) byTool[tool] = { calls: 0, savedTokens: 0, savedChars: 0, originalChars: 0, estimated: isEstimated };
-    byTool[tool].calls += 1;
-    byTool[tool].savedTokens += tok;
-    byTool[tool].savedChars += saved;
-    byTool[tool].originalChars += orig;
+    group.calls += 1;
+    group.originalChars = Math.max(group.originalChars, orig);
+    group.outputChars += out;
+    if (ts > group.lastTs) group.lastTs = ts;
+  }
+
+  let totalOriginalChars = 0;
+  let totalOutputChars = 0;
+  let totalSavedChars = 0;
+  let measuredSavedChars = 0;
+  let estimatedSavedChars = 0;
+  let totalSavedTokens = 0;
+  const byTool = {};
+
+  for (const g of opGroups) {
+    const netSavedChars = Math.max(0, g.originalChars - g.outputChars);
+    const netSavedTokens = Math.round(netSavedChars * 0.35);
+
+    totalOriginalChars += g.originalChars;
+    totalOutputChars += g.outputChars;
+    totalSavedChars += netSavedChars;
+    if (g.estimated) estimatedSavedChars += netSavedChars;
+    else measuredSavedChars += netSavedChars;
+    totalSavedTokens += netSavedTokens;
+
+    if (!byTool[g.tool]) {
+      byTool[g.tool] = { calls: 0, ops: 0, savedTokens: 0, savedChars: 0, originalChars: 0, outputChars: 0, estimated: g.estimated };
+    }
+    byTool[g.tool].calls += g.calls;
+    byTool[g.tool].ops += 1;
+    byTool[g.tool].savedTokens += netSavedTokens;
+    byTool[g.tool].savedChars += netSavedChars;
+    byTool[g.tool].originalChars += g.originalChars;
+    byTool[g.tool].outputChars += g.outputChars;
   }
 
   const avgSavedPct = totalOriginalChars > 0
@@ -3924,6 +4006,7 @@ function getTrimStats(options = {}) {
 
   return {
     totalCalls: events.length,
+    totalOps: opGroups.length,
     totalOriginalChars,
     totalOutputChars,
     totalSavedChars,

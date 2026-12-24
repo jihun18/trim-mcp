@@ -62,7 +62,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.12.4',
+  version: '2.12.5',
 };
 
 let lastDashboardAuditDir = null;
@@ -473,18 +473,28 @@ function handleRequest(req) {
           symbol: args.symbol,
           allowedRoots: cliAllowedRoots,
         });
+        const hasQualityWarning = Boolean(
+          res.warning ||
+          res.ocrNeeded ||
+          res.truncated ||
+          (res.pageStatus && res.pageStatus !== 'ok' && res.pageStatus !== 'empty')
+        );
+        const isVerbatimMode = res.mode === 'page' || res.mode === 'symbol' || res.mode === 'range';
         recordTrimStat({
           tool: toolName,
           profile: activeProfile.name,
           target: `${res.file} (${res.mode})`,
+          opId: res.originalChars > 0 ? `file:${res.file}:${res.originalChars}` : undefined,
           originalChars: res.originalChars,
           outputChars: res.outputChars,
           savedPct: res.savedPct,
           cached: res.cached,
           estimated: false,
-          fidelity: (res.mode === 'page' || res.mode === 'symbol' || res.mode === 'range') ? 'verbatim' : 'summary',
-          warningFlagged: Boolean(res.warning || res.ocrNeeded),
-          warningDetail: res.warning || undefined,
+          fidelity: isVerbatimMode
+            ? (hasQualityWarning ? 'partial-warning' : 'verbatim')
+            : (hasQualityWarning ? 'partial-warning' : 'summary'),
+          warningFlagged: hasQualityWarning,
+          warningDetail: res.warning || (res.truncated ? 'output truncated' : (res.pageStatus && res.pageStatus !== 'ok' && res.pageStatus !== 'empty' ? `page status=${res.pageStatus}` : undefined)),
         });
         const cacheTag = res.cached ? ' · cached' : '';
         const encTag = res.encoding && res.encoding !== 'utf-8' ? ` · ${res.encoding}` : '';
@@ -573,9 +583,11 @@ function handleRequest(req) {
             tool: toolName,
             profile: activeProfile.name,
             target: `raw:${res.refId}`,
+            opId: `log:${res.refId}`,
+            followUp: true,
             originalChars: res.originalChars,
             outputChars: res.outputChars,
-            savedPct: res.savedPct,
+            savedPct: 0,
             cached: true,
             estimated: false,
             fidelity: 'raw-recovery',
@@ -608,6 +620,7 @@ function handleRequest(req) {
             tool: toolName,
             profile: activeProfile.name,
             target: res.file ? `${res.file} (${modeLabel})` : modeLabel,
+            opId: res.refId ? `log:${res.refId}` : undefined,
             originalChars,
             outputChars: res.text.length,
             savedPct: res.savedPct,

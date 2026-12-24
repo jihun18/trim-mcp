@@ -176,6 +176,34 @@
     border-color: var(--border);
   }
   .btn.standalone:hover { background: var(--bg-subtle); }
+  .btn.danger-solid {
+    background: var(--danger);
+    border-color: var(--danger);
+    color: #ffffff;
+  }
+  .btn.danger-solid:hover { opacity: 0.9; }
+
+  /* Inline 2-step reset confirmation bar */
+  .confirm-bar {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    background: var(--danger-bg);
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    border-radius: var(--radius-md);
+    padding: 10px 14px;
+    font-size: 12px;
+    color: var(--text);
+  }
+  .confirm-bar.open { display: flex; }
+  .confirm-actions {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    flex-shrink: 0;
+  }
 
   /* KPI Grid */
   .kpi-grid {
@@ -312,6 +340,9 @@
     background: linear-gradient(90deg, var(--brand-purple), var(--brand-blue), var(--success));
     min-width: 6px;
   }
+  .compare-fill-after.no-savings {
+    background: var(--warn);
+  }
   .compare-val {
     text-align: right;
     font-weight: 650;
@@ -370,35 +401,35 @@
     border-color: rgba(245, 158, 11, 0.35);
   }
   .qg-label {
-    font-size: 11px;
+    font-size: 11.5px;
     font-weight: 600;
     color: var(--text-muted);
   }
   .qg-value {
-    font-size: 16px;
+    font-size: 17px;
     font-weight: 750;
     color: var(--text);
     font-variant-numeric: tabular-nums;
   }
   .qg-tile.warn-active .qg-value { color: var(--warn); }
   .qg-desc {
-    font-size: 10.5px;
+    font-size: 11.5px;
     color: var(--text-muted);
-    line-height: 1.35;
+    line-height: 1.4;
   }
   .qg-warnings {
     border-top: 1px solid var(--border);
-    padding-top: 8px;
+    padding-top: 9px;
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 6px;
   }
   .qg-warn-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    font-size: 11px;
+    font-size: 12px;
     color: var(--text-muted);
   }
   .qg-warn-main {
@@ -696,13 +727,15 @@
     line-height: 1.5;
   }
 
-  /* Subtle methodology footnote */
+  /* Readable methodology footer box */
   .footnote {
-    font-size: 11px;
+    font-size: 12px;
     color: var(--text-muted);
-    text-align: center;
-    padding: 2px 8px 0;
-    line-height: 1.45;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 9px 13px;
+    line-height: 1.5;
   }
 </style>
 </head>
@@ -735,7 +768,7 @@
         <div class="title-text">
           <div class="title-row">
             <h1>TRIM Token Saver</h1>
-            <span class="ver-chip" id="verChip">v2.12.4</span>
+            <span class="ver-chip" id="verChip">v2.12.5</span>
           </div>
           <div class="subtitle" id="subtitle">Zero-loss automatic token reduction</div>
         </div>
@@ -746,8 +779,16 @@
         <div class="btn-group">
           <button class="btn" id="langBtn" aria-label="Toggle language">한국어</button>
           <button class="btn" id="refreshBtn">Refresh</button>
-          <button class="btn danger" id="resetBtn">Reset</button>
         </div>
+        <button class="btn standalone danger" id="resetBtn">Reset Stats</button>
+      </div>
+    </div>
+
+    <div class="confirm-bar" id="resetConfirmBar" role="alertdialog" aria-live="polite">
+      <span id="resetConfirmText">Clear all accumulated TRIM stats history? (Saved checkpoints are kept.)</span>
+      <div class="confirm-actions">
+        <button class="btn standalone" id="cancelResetBtn">Cancel</button>
+        <button class="btn danger-solid" id="confirmResetBtn">Confirm Reset</button>
       </div>
     </div>
 
@@ -889,7 +930,10 @@
     en: {
       toggleBtn: '한국어',
       refreshBtn: 'Refresh',
-      resetBtn: 'Reset',
+      resetBtn: 'Reset Stats',
+      resetConfirmText: 'Clear all accumulated TRIM stats history? (Saved checkpoints are kept.)',
+      confirmResetBtn: 'Confirm Reset',
+      cancelResetBtn: 'Cancel',
       defaultSubtitle: 'Zero-loss automatic token reduction',
       activeOn: (label) => 'Active on ' + label,
       profilePill: (p) => 'profile: ' + p,
@@ -897,37 +941,38 @@
       timerExpired: '5m timer: expired',
       timerIdle: '5m timer: idle',
       waiting: 'Waiting for data...',
-      lblTokens: 'Saved Tokens (local est.)',
+      lblTokens: 'Net Saved Tokens (local est.)',
       kpiChars: (m, e) => m + ' measured · ' + e + ' est. chars',
-      lblPct: 'Avg Reduction',
-      lblQuality: 'quality preserved',
+      lblPct: 'Net Reduction',
+      lblQuality: 'per-operation net',
       lblCalls: 'Auto Tool Calls',
-      kpiCacheHits: (n) => n + ' file cache hits',
+      kpiCacheHits: (n, ops) => ops ? ops + ' ops · ' + n + ' cache hits' : n + ' file cache hits',
       lblCps: 'Checkpoints',
       lblHandoffs: 'cross-chat handoffs',
       impactEmpty: 'No calls recorded yet — before/after comparison will appear automatically.',
-      impactHeadline: (sentPct, ratioStr) => 'Only <span class="hl-green">' + sentPct + '%</span> of original payload sent' + (ratioStr ? ' (' + ratioStr + ')' : ''),
+      impactNoSavings: (sentPct) => 'Total sent including re-reads is <span style="color:var(--warn)">' + sentPct + '%</span> of original (no net savings)',
+      impactHeadline: (sentPct, ratioStr) => 'Net across operations: <span class="hl-green">' + sentPct + '%</span> of original sent' + (ratioStr ? ' (' + ratioStr + ')' : ''),
       ratioText: (r) => r + '× smaller',
-      equivA4: (pages) => '~<strong>' + pages + '</strong> A4 pages saved',
+      equivA4: (pages) => '~<strong>' + pages + '</strong> A4 pages',
       equivCtx: (n) => '~<strong>' + n + '×</strong> 200K chats',
-      lblBefore: 'Without TRIM',
-      lblAfter: 'Sent via TRIM',
+      lblBefore: 'Original (1×/op)',
+      lblAfter: 'Total Sent (incl. re-reads)',
       tokShort: (n) => '~' + n + ' tok',
-      qgTitle: 'Quality Guardrail (How Accuracy Was Protected)',
-      qgSub: 'Verified verbatim reads & surfaced warnings (never a guessed AI answer score).',
-      qgLblVerbatim: 'Verbatim Reads',
-      qgDescVerbatim: 'Exact PDF pages, symbols & line ranges',
+      qgTitle: 'Quality Guardrail (Verified Facts Only)',
+      qgSub: 'Recorded exact-span reads & surfaced warnings (never a guessed AI answer score).',
+      qgLblVerbatim: 'Exact Span Reads',
+      qgDescVerbatim: 'Verified PDF pages, symbols & line ranges (no warnings)',
       qgLblRecovery: 'Raw Log Recovery',
       qgDescRecovery: 'Exact tracebacks restored via refId',
       qgLblLossless: 'Lossless Structure',
       qgDescLossless: 'Zero-loss git diff & JSON compaction',
-      qgLblWarn: 'Scan / Partial Warnings',
-      qgDescWarnIdle: 'No unread scans or partial parses',
+      qgLblWarn: 'Warnings Recorded',
+      qgDescWarnIdle: 'No warnings recorded',
       qgDescWarnActive: 'Flagged to AI (not silently dropped)',
       qgCountUnit: (n) => fmtNum(n),
       qgWarnBadge: 'flagged to AI',
       secTools: 'Where Tokens Were Saved',
-      toolsHint: 'Before → After (local est.)',
+      toolsHint: 'Per-op net · Before → Total Sent',
       noTools: 'No tool calls recorded yet.',
       tokUnit: 'tok',
       measuredTag: 'measured',
@@ -960,10 +1005,15 @@
       deleteBtn: 'Delete',
       secRecent: 'Recent Trimmed Operations',
       recentCount: (n) => 'latest ' + n,
-      bestWinTag: 'Top win',
+      bestWinReadTag: 'Selected span',
+      bestWinLogTag: 'Log compressed',
+      selectedPctText: (pct) => 'read ' + pct + '% of file',
+      followUpBadge: (out) => 'raw re-read · ' + out + ' chars',
+      followUpSub: (out, orig, ago) => 'Follow-up raw read (+' + out + ' of ' + orig + ' chars) · ' + ago,
+      warnRowBadge: 'warning',
       noRecent: 'No recent operations yet.',
-      recentSub: (orig, out, ratioHtml, cached, ago) =>
-        orig + ' → ' + out + ' chars' + (ratioHtml ? ' · ' + ratioHtml : '') + (cached ? ' · cached' : '') + ' · ' + ago,
+      recentSub: (orig, out, extraHtml, cached, ago) =>
+        orig + ' → ' + out + ' chars' + (extraHtml ? ' · ' + extraHtml : '') + (cached ? ' · cached' : '') + ' · ' + ago,
       agoSec: (s) => s + 's ago',
       agoMin: (m) => m + 'm ago',
       agoHr: (h) => h + 'h ago',
@@ -984,12 +1034,15 @@
         }
         return { main: 'Ready — no TRIM tool calls recorded yet', hint: 'Local timer (not API telemetry)' };
       },
-      footnote: 'ⓘ Local estimate (chars × 0.35 · A4 ≈ 1,500 chars · not provider API billing). Excerpt/log diffs are measured; search/checkpoint baselines are heuristic estimates.',
+      footnote: 'ⓘ Measurement basis: Per-operation net local estimate (chars × 0.35 · not provider API billing). Original size is counted once per log/file session; refId re-reads and extra pages add to total sent output. Excerpt/log diffs are measured; search/checkpoint baselines are heuristic.',
     },
     ko: {
       toggleBtn: 'EN',
       refreshBtn: '새로고침',
-      resetBtn: '초기화',
+      resetBtn: '통계 초기화',
+      resetConfirmText: '누적된 TRIM 통계 이력을 모두 삭제할까요? (저장된 체크포인트는 유지됩니다)',
+      confirmResetBtn: '삭제 확인',
+      cancelResetBtn: '취소',
       defaultSubtitle: '품질 저하 없는 자동 토큰 절감',
       activeOn: (label) => label + '에서 활성',
       profilePill: (p) => '프로필: ' + p,
@@ -999,35 +1052,36 @@
       waiting: '데이터를 불러오는 중...',
       lblTokens: '절감 토큰 (로컬 추정)',
       kpiChars: (m, e) => '실측 ' + m + '자 · 추정 ' + e + '자',
-      lblPct: '평균 압축률',
-      lblQuality: '품질 유지',
+      lblPct: '순절감률',
+      lblQuality: '작업 단위 합산',
       lblCalls: '자동 도구 호출',
-      kpiCacheHits: (n) => '파일 캐시 적중 ' + n + '회',
+      kpiCacheHits: (n, ops) => ops ? ops + '개 작업 · 캐시 적중 ' + n + '회' : '파일 캐시 적중 ' + n + '회',
       lblCps: '체크포인트',
       lblHandoffs: '새 채팅 이어받기',
-      impactEmpty: '아직 기록이 없습니다. 작업을 시작하면 전/후 절감 비교가 자동으로 표시됩니다.',
-      impactHeadline: (sentPct, ratioStr) => '원본의 <span class="hl-green">' + sentPct + '%</span>만 전달해 토큰을 아꼈습니다' + (ratioStr ? ' (' + ratioStr + ')' : ''),
+      impactEmpty: '아직 기록이 없습니다. 작업을 시작하면 전/후 순절감 비교가 자동으로 표시됩니다.',
+      impactNoSavings: (sentPct) => '재조회 포함 총 전송량이 원본의 <span style="color:var(--warn)">' + sentPct + '%</span>입니다 (순절감 없음)',
+      impactHeadline: (sentPct, ratioStr) => '작업 단위 순절감: 원본의 <span class="hl-green">' + sentPct + '%</span>만 전달' + (ratioStr ? ' (' + ratioStr + ')' : ''),
       ratioText: (r) => r + '배 압축',
-      equivA4: (pages) => 'A4 약 <strong>' + pages + '장</strong> 분량 절약',
+      equivA4: (pages) => 'A4 약 <strong>' + pages + '장</strong>',
       equivCtx: (n) => '200K 대화창 약 <strong>' + n + '회분</strong>',
-      lblBefore: '원래 보낼 분량',
-      lblAfter: 'TRIM 실제 전송',
+      lblBefore: '원본 분량 (작업당 1회)',
+      lblAfter: '총 전송 (재조회 포함)',
       tokShort: (n) => '약 ' + n + ' 토큰',
-      qgTitle: '품질 보호 현황 (정확도를 어떻게 지켰나요?)',
-      qgSub: 'AI 답변 점수를 임의 추정하지 않고, 실제 무손실 원문 확인·경고 전달 기록만 표시합니다.',
-      qgLblVerbatim: '무손실 원문 읽기',
-      qgDescVerbatim: 'PDF 페이지·함수 선언·정확한 줄 범위',
+      qgTitle: '품질 보호 현황 (확인된 기록 기준)',
+      qgSub: 'AI 답변 점수를 임의 추정하지 않고, 실제 기록된 원문 확인·경고 전달 건수만 표시합니다.',
+      qgLblVerbatim: '원문 범위 읽기',
+      qgDescVerbatim: '경고 없이 확인된 PDF 페이지·함수·줄 범위',
       qgLblRecovery: '로그 원문 복원',
-      qgDescRecovery: '압축 후 필요한 traceback만 refId 복원',
+      qgDescRecovery: '압축 후 필요한 traceback만 refId 재조회',
       qgLblLossless: '무손실 구조 압축',
       qgDescLossless: '코드·수치 손실 없는 git diff·JSON',
       qgLblWarn: '누락·스캔 경고 감지',
-      qgDescWarnIdle: '미확인 스캔·부분 누락 없음',
+      qgDescWarnIdle: '기록된 경고 없음',
       qgDescWarnActive: '숨기지 않고 AI에 명시 경고 전달됨',
       qgCountUnit: (n) => fmtNum(n) + '건',
       qgWarnBadge: 'AI에 경고 전달',
       secTools: '어디서 토큰을 아꼈나요?',
-      toolsHint: '원래 → 실제 전송 (로컬 추정)',
+      toolsHint: '작업 단위 순절감 · 원본 → 총 전송',
       noTools: '아직 기록된 도구 호출이 없습니다.',
       tokUnit: '토큰',
       measuredTag: '실측',
@@ -1060,10 +1114,15 @@
       deleteBtn: '삭제',
       secRecent: '최근 압축 작업',
       recentCount: (n) => '최근 ' + n + '건',
-      bestWinTag: '최대 절감',
+      bestWinReadTag: '선택 범위 읽기',
+      bestWinLogTag: '로그 압축 사례',
+      selectedPctText: (pct) => '전체의 ' + pct + '%만 읽음',
+      followUpBadge: (out) => '원문 재조회 · ' + out + '자',
+      followUpSub: (out, orig, ago) => '추가 원문 확인 (+' + out + '자 / 원본 ' + orig + '자) · ' + ago,
+      warnRowBadge: '경고 감지',
       noRecent: '최근 작업 내역이 없습니다.',
-      recentSub: (orig, out, ratioHtml, cached, ago) =>
-        orig + ' → ' + out + '자' + (ratioHtml ? ' · ' + ratioHtml : '') + (cached ? ' · 캐시됨' : '') + ' · ' + ago,
+      recentSub: (orig, out, extraHtml, cached, ago) =>
+        orig + ' → ' + out + '자' + (extraHtml ? ' · ' + extraHtml : '') + (cached ? ' · 캐시됨' : '') + ' · ' + ago,
       agoSec: (s) => s + '초 전',
       agoMin: (m) => m + '분 전',
       agoHr: (h) => h + '시간 전',
@@ -1084,7 +1143,7 @@
         }
         return { main: '대기 중 — 아직 기록된 TRIM 호출이 없습니다', hint: '로컬 타이머 기준 (API 실측 아님)' };
       },
-      footnote: 'ⓘ 계산 기준: 로컬 추정치(글자 수×0.35 · A4 1장≈1,500자 · API 실제 과금과 별개). 발췌·로그 압축은 실측 문자 차이, 검색·체크포인트는 휴리스틱 기준입니다.',
+      footnote: 'ⓘ 측정 기준: 작업 단위 순절감 로컬 추정치(글자 수×0.35 · API 실제 과금과 별개). 같은 로그의 refId 재조회와 같은 파일의 추가 읽기는 원본 크기를 1회만 세고 총 전송량에 합산합니다. 발췌·로그는 실측 문자 차이, 검색·체크포인트는 휴리스틱 기준입니다.',
     },
   };
 
@@ -1210,6 +1269,9 @@
     document.getElementById('langBtn').textContent = s.toggleBtn;
     document.getElementById('refreshBtn').textContent = s.refreshBtn;
     document.getElementById('resetBtn').textContent = s.resetBtn;
+    document.getElementById('resetConfirmText').textContent = s.resetConfirmText;
+    document.getElementById('confirmResetBtn').textContent = s.confirmResetBtn;
+    document.getElementById('cancelResetBtn').textContent = s.cancelResetBtn;
     document.getElementById('lblTokens').textContent = s.lblTokens;
     document.getElementById('lblPct').textContent = s.lblPct;
     document.getElementById('lblQuality').textContent = s.lblQuality;
@@ -1253,7 +1315,7 @@
     lastData = data;
     const s = t();
     applyStaticLabels();
-    document.getElementById('verChip').textContent = 'v' + (data.version || '2.12.4');
+    document.getElementById('verChip').textContent = 'v' + (data.version || '2.12.5');
     document.getElementById('subtitle').textContent = s.activeOn(data.profileLabel || data.profile || 'auto');
     document.getElementById('profilePill').textContent = s.profilePill(data.profile || 'auto');
 
@@ -1263,34 +1325,45 @@
       s.kpiChars(fmtNum(data.measuredSavedChars || 0), fmtNum(data.estimatedSavedChars || 0));
     document.getElementById('kpiPct').textContent = (data.avgSavedPct || 0) + '%';
     document.getElementById('kpiCalls').textContent = fmtNum(data.totalCalls);
-    document.getElementById('kpiCacheHits').textContent = s.kpiCacheHits(fmtNum(data.cacheHits));
+    document.getElementById('kpiCacheHits').textContent = s.kpiCacheHits(fmtNum(data.cacheHits), data.totalOps ? fmtNum(data.totalOps) : '');
     const cps = Array.isArray(data.checkpoints) ? data.checkpoints : [];
     document.getElementById('kpiCps').textContent = String(cps.length);
 
-    // Before vs. After Impact Comparison
+    // Before vs. After Impact Comparison (per-operation net)
     const origChars = Number(data.totalOriginalChars || 0);
     const outChars = Number(data.totalOutputChars || 0);
     const savedChars = Number(data.totalSavedChars || 0);
     const savedTok = Number(data.totalSavedTokens || 0);
-    const origTok = Math.max(savedTok, Math.round(origChars * 0.35));
-    const sentTok = Math.max(0, origTok - savedTok);
+    const origTok = Math.round(origChars * 0.35);
+    const sentTok = Math.round(outChars * 0.35);
     const chipsEl = document.getElementById('impactChips');
+    const barAfterEl = document.getElementById('barAfter');
     if (origChars > 0) {
-      const sentPct = Math.max(1, Math.min(100, Math.round((outChars / origChars) * 100)));
-      const ratioVal = fmtRatio(origChars, outChars);
-      document.getElementById('impactHeadline').innerHTML = s.impactHeadline(sentPct, ratioVal ? s.ratioText(ratioVal) : '');
-      document.getElementById('barAfter').style.width = Math.max(2, sentPct) + '%';
+      const sentPctRaw = Math.round((outChars / origChars) * 100);
       document.getElementById('valBefore').textContent = s.tokShort(fmtCompact(origTok));
       document.getElementById('valAfter').textContent = s.tokShort(fmtCompact(sentTok));
-      const a4Pages = Math.round(savedChars / 1500);
-      const ctxCount = (savedTok / 200000).toFixed(1);
-      const chips = [];
-      if (a4Pages >= 1) chips.push('<span class="equiv-chip">' + s.equivA4(fmtNum(a4Pages)) + '</span>');
-      if (savedTok >= 20000) chips.push('<span class="equiv-chip">' + s.equivCtx(ctxCount) + '</span>');
-      chipsEl.innerHTML = chips.join('');
+      if (outChars >= origChars || savedChars <= 0) {
+        document.getElementById('impactHeadline').innerHTML = s.impactNoSavings(Math.max(100, sentPctRaw));
+        barAfterEl.style.width = '100%';
+        barAfterEl.className = 'compare-fill-after no-savings';
+        chipsEl.innerHTML = '';
+      } else {
+        const sentPct = Math.max(1, Math.min(99, sentPctRaw));
+        const ratioVal = fmtRatio(origChars, outChars);
+        document.getElementById('impactHeadline').innerHTML = s.impactHeadline(sentPct, ratioVal ? s.ratioText(ratioVal) : '');
+        barAfterEl.style.width = Math.max(2, sentPct) + '%';
+        barAfterEl.className = 'compare-fill-after';
+        const a4Pages = Math.round(savedChars / 1500);
+        const ctxCount = (savedTok / 200000).toFixed(1);
+        const chips = [];
+        if (a4Pages >= 1) chips.push('<span class="equiv-chip">' + s.equivA4(fmtNum(a4Pages)) + '</span>');
+        if (savedTok >= 20000) chips.push('<span class="equiv-chip">' + s.equivCtx(ctxCount) + '</span>');
+        chipsEl.innerHTML = chips.join('');
+      }
     } else {
       document.getElementById('impactHeadline').textContent = s.impactEmpty;
-      document.getElementById('barAfter').style.width = '0%';
+      barAfterEl.style.width = '0%';
+      barAfterEl.className = 'compare-fill-after';
       document.getElementById('valBefore').textContent = s.tokShort('0');
       document.getElementById('valAfter').textContent = s.tokShort('0');
       chipsEl.innerHTML = '';
@@ -1362,8 +1435,8 @@
         const clean = name.replace(/^trim_/, '');
         const role = s.toolRoles[clean] || { title: clean, desc: name };
         const pctWidth = v.savedTokens > 0 ? Math.max(5, Math.round(((v.savedTokens || 0) / maxTok) * 100)) : 0;
-        const toolOrigTok = Math.max(v.savedTokens || 0, Math.round((v.originalChars || 0) * 0.35));
-        const toolSentTok = Math.max(0, toolOrigTok - (v.savedTokens || 0));
+        const toolOrigTok = Math.round((v.originalChars || 0) * 0.35);
+        const toolSentTok = v.outputChars !== undefined ? Math.round((v.outputChars || 0) * 0.35) : Math.max(0, toolOrigTok - (v.savedTokens || 0));
         const toolPct = (v.originalChars || 0) > 0 ? Math.max(0, Math.round(((v.savedChars || 0) / v.originalChars) * 100)) : 0;
         const basisTag = v.estimated ? s.estTag : s.measuredTag;
         const savedCls = (v.savedTokens || 0) > 0 ? 'tool-item-saved' : 'tool-item-saved zero';
@@ -1457,21 +1530,27 @@
     document.getElementById('recentCount').textContent = recent.length > 0 ? s.recentCount(recent.length) : '';
 
     const bestWinEl = document.getElementById('bestWin');
-    const measuredRecent = recent.filter((r) => !r.estimated && (r.savedChars || 0) > 0 && (r.outputChars || 0) > 0);
-    const bestPool = measuredRecent.length > 0 ? measuredRecent : recent.filter((r) => (r.savedChars || 0) > 0 && (r.outputChars || 0) > 0);
+    const isFollowUpRow = (r) => Boolean(r.followUp) || String(r.target || '').startsWith('raw:');
+    const validRecent = recent.filter((r) => !r.warningFlagged && !isFollowUpRow(r) && (r.savedChars || 0) > 0 && (r.outputChars || 0) >= 80);
+    const measuredRecent = validRecent.filter((r) => !r.estimated);
+    const bestPool = measuredRecent.length > 0 ? measuredRecent : validRecent;
     const best = bestPool.reduce((acc, cur) => (!acc || (cur.savedChars || 0) > (acc.savedChars || 0) ? cur : acc), null);
     if (best) {
-      const bestRatio = fmtRatio(best.originalChars, best.outputChars);
       const bestLabel = best.target || best.tool || '';
+      const isRead = best.tool === 'trim_read_excerpt';
+      const sentPct = (best.originalChars || 0) > 0 ? Math.max(1, Math.round(((best.outputChars || 0) / best.originalChars) * 100)) : 0;
+      const bestRatio = !isRead ? fmtRatio(best.originalChars, best.outputChars) : '';
+      const tagLabel = isRead ? s.bestWinReadTag : s.bestWinLogTag;
+      const statText = isRead
+        ? s.selectedPctText(sentPct)
+        : ((bestRatio ? s.ratioText(bestRatio) + ' · ' : '') + '-' + (best.savedPct || 0) + '%');
       bestWinEl.style.display = 'flex';
       bestWinEl.innerHTML =
         '<div class="best-win-left">' +
-          '<span class="best-win-tag">' + esc(s.bestWinTag) + '</span>' +
+          '<span class="best-win-tag">' + esc(tagLabel) + '</span>' +
           '<span class="best-win-name" title="' + esc(bestLabel) + '">' + esc(bestLabel) + '</span>' +
         '</div>' +
-        '<span class="best-win-stat">' +
-          (bestRatio ? esc(s.ratioText(bestRatio)) + ' · ' : '') + '-' + (best.savedPct || 0) + '%' +
-        '</span>';
+        '<span class="best-win-stat">' + esc(statText) + '</span>';
     } else {
       bestWinEl.style.display = 'none';
     }
@@ -1481,21 +1560,43 @@
     } else {
       recentList.innerHTML = recent.map((r) => {
         const tag = toolTagClass(r.tool);
-        const pct = Number(r.savedPct || 0);
-        const badgeCls = pct > 0 ? 'badge' : 'badge neutral';
-        const badgeText = pct > 0
-          ? '-' + pct + '% (' + fmtNum(r.savedTokens) + ' ' + s.tokUnit + ')'
-          : '0%';
         const targetText = r.target ? String(r.target) : String(r.tool || '');
-        const ratio = pct >= 50 ? fmtRatio(r.originalChars, r.outputChars) : '';
-        const ratioHtml = ratio ? '<span class="ratio-inline">' + esc(s.ratioText(ratio)) + '</span>' : '';
+        if (isFollowUpRow(r)) {
+          return '<div class="list-row">' +
+            '<div class="row-main">' +
+              '<div class="row-title-line">' +
+                '<span class="tool-tag ' + tag.cls + '">' + esc(tag.label) + '</span>' +
+                '<span class="row-title" title="' + esc(targetText) + '">' + esc(targetText) + '</span>' +
+              '</div>' +
+              '<div class="row-sub">' + esc(s.followUpSub(fmtNum(r.outputChars), fmtNum(r.originalChars), fmtAgo(r.ts))) + '</div>' +
+            '</div>' +
+            '<span class="badge neutral">' + esc(s.followUpBadge(fmtNum(r.outputChars))) + '</span>' +
+          '</div>';
+        }
+        const pct = Number(r.savedPct || 0);
+        const isWarn = Boolean(r.warningFlagged);
+        const isRead = r.tool === 'trim_read_excerpt';
+        const sentPct = (r.originalChars || 0) > 0 ? Math.max(1, Math.round(((r.outputChars || 0) / r.originalChars) * 100)) : 0;
+        const badgeCls = isWarn ? 'badge warn' : (pct > 0 ? 'badge' : 'badge neutral');
+        const badgeText = isWarn
+          ? s.warnRowBadge
+          : (pct > 0 ? '-' + pct + '% (' + fmtNum(r.savedTokens) + ' ' + s.tokUnit + ')' : '0%');
+        let extraHtml = '';
+        if (isWarn && r.warningDetail) {
+          extraHtml = esc(r.warningDetail);
+        } else if (isRead && (r.originalChars || 0) > (r.outputChars || 0)) {
+          extraHtml = '<span class="ratio-inline">' + esc(s.selectedPctText(sentPct)) + '</span>';
+        } else if (!isRead && pct >= 50) {
+          const ratio = fmtRatio(r.originalChars, r.outputChars);
+          if (ratio) extraHtml = '<span class="ratio-inline">' + esc(s.ratioText(ratio)) + '</span>';
+        }
         return '<div class="list-row">' +
           '<div class="row-main">' +
             '<div class="row-title-line">' +
               '<span class="tool-tag ' + tag.cls + '">' + esc(tag.label) + '</span>' +
               '<span class="row-title" title="' + esc(targetText) + '">' + esc(targetText) + '</span>' +
             '</div>' +
-            '<div class="row-sub">' + s.recentSub(esc(fmtNum(r.originalChars)), esc(fmtNum(r.outputChars)), ratioHtml, Boolean(r.cached), esc(fmtAgo(r.ts))) + '</div>' +
+            '<div class="row-sub">' + s.recentSub(esc(fmtNum(r.originalChars)), esc(fmtNum(r.outputChars)), extraHtml, Boolean(r.cached), esc(fmtAgo(r.ts))) + '</div>' +
           '</div>' +
           '<span class="' + badgeCls + '">' + esc(badgeText) + '</span>' +
         '</div>';
@@ -1511,6 +1612,12 @@
     } catch {}
   }
 
+  const resetConfirmBar = document.getElementById('resetConfirmBar');
+  function closeResetConfirm() {
+    resetConfirmBar.classList.remove('open');
+    setTimeout(reportSize, 20);
+  }
+
   document.getElementById('langBtn').addEventListener('click', () => {
     lang = lang === 'ko' ? 'en' : 'ko';
     userPickedLang = true;
@@ -1521,7 +1628,13 @@
     if (lastData) render(lastData);
   });
   document.getElementById('refreshBtn').addEventListener('click', refresh);
-  document.getElementById('resetBtn').addEventListener('click', async () => {
+  document.getElementById('resetBtn').addEventListener('click', () => {
+    resetConfirmBar.classList.toggle('open');
+    setTimeout(reportSize, 20);
+  });
+  document.getElementById('cancelResetBtn').addEventListener('click', closeResetConfirm);
+  document.getElementById('confirmResetBtn').addEventListener('click', async () => {
+    closeResetConfirm();
     try {
       const res = await requestHost('tools/call', { name: 'trim_app_clear_stats', arguments: {} });
       if (res && res.structuredContent) render(res.structuredContent);
@@ -1554,7 +1667,7 @@
   (async function init() {
     try {
       const initRes = await requestHost('ui/initialize', {
-        appInfo: { name: 'trim-dashboard', version: '2.12.4' },
+        appInfo: { name: 'trim-dashboard', version: '2.12.5' },
         appCapabilities: {},
         protocolVersion: '2026-01-26',
       });

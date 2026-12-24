@@ -465,7 +465,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.12.4');
+    assert.equal(initRes.result.serverInfo.version, '2.12.5');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -5085,8 +5085,10 @@ test('v2.12.1 dashboard UI includes valid Korean/English i18n toggle without alt
   assert.ok(html.includes('some files not counted'), 'English i18n must preserve partial-count label');
   assert.ok(html.includes('절감 토큰 (로컬 추정)'), 'Korean i18n must translate KPI labels');
   assert.ok(html.includes('어디서 토큰을 아꼈나요?') && html.includes('Where Tokens Were Saved'), 'bilingual savings breakdown heading');
-  assert.ok(html.includes('원래 보낼 분량') && html.includes('Without TRIM'), 'bilingual before/after comparison bars');
+  assert.ok(html.includes('원본 분량 (작업당 1회)') && html.includes('Original (1×/op)'), 'bilingual per-op before/after comparison bars');
   assert.ok(html.includes('품질 보호 현황') && html.includes('Quality Guardrail'), 'bilingual quality guardrail panel');
+  assert.ok(html.includes('원문 범위 읽기') && html.includes('기록된 경고 없음'), 'honest Korean quality labels');
+  assert.ok(html.includes('통계 초기화') && html.includes('Reset Stats') && html.includes('confirmResetBtn'), 'two-step stats reset confirmation');
   assert.ok(html.includes('trim_dashboard_lang'), 'dashboard must persist user language selection when storage is available');
   const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
   assert.ok(scriptMatch, 'dashboard must contain inline script');
@@ -5131,13 +5133,166 @@ test('v2.12.4 qualityGuardrail telemetry tracks verbatim reads, refId recoveries
 
     const stats = getTrimStats({ statsPath: statsFile, checkpointPath: cpFile });
     assert.ok(stats.qualityGuardrail, 'getTrimStats must include qualityGuardrail');
-    assert.equal(stats.qualityGuardrail.verbatimReads, 3, 'must count legacy + explicit verbatim reads');
+    assert.equal(stats.qualityGuardrail.verbatimReads, 2, 'must count only verified non-warning verbatim reads (exclude ocr-needed page)');
     assert.equal(stats.qualityGuardrail.rawRecoveries, 1, 'must count refId raw recoveries');
     assert.equal(stats.qualityGuardrail.losslessStructured, 1, 'must count lossless git-diff/JSON');
     assert.equal(stats.qualityGuardrail.warningsSurfaced, 2, 'must count surfaced warnings');
     assert.equal(stats.qualityGuardrail.recentWarnings.length, 2);
     assert.equal(stats.qualityGuardrail.recentWarnings[0].detail, 'cli-pytest: partial parse');
     assert.equal(stats.qualityGuardrail.recentWarnings[1].detail, 'pdf-no-text-layer-ocr-needed:pages=30');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.12.5 per-operation net savings (no double-counting on refId re-reads), ocr-needed excluded from verbatimReads, and 2-step stats reset UI', async () => {
+  const { recordTrimStat, getTrimStats } = require('./trim-core');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v2125-net-'));
+  try {
+    // 1. Direct stats test: 3,828-char log compressed (339 chars) + full refId re-read (3,504 chars) => net 0% savings, original counted ONCE
+    const statsA = path.join(tmpDir, 'stats-a.jsonl');
+    const cpA = path.join(tmpDir, 'cp-a.json');
+    recordTrimStat({
+      tool: 'trim_compress_log',
+      target: 'build.log (120 lines)',
+      opId: 'log:log-1-aaaa',
+      originalChars: 3828,
+      outputChars: 339,
+      savedPct: 91,
+      fidelity: 'recoverable',
+    }, statsA);
+    recordTrimStat({
+      tool: 'trim_compress_log',
+      target: 'raw:log-1-aaaa',
+      opId: 'log:log-1-aaaa',
+      followUp: true,
+      originalChars: 3828,
+      outputChars: 3504,
+      savedPct: 0,
+      cached: true,
+      fidelity: 'raw-recovery',
+    }, statsA);
+    const resA = getTrimStats({ statsPath: statsA, checkpointPath: cpA });
+    assert.equal(resA.totalCalls, 2);
+    assert.equal(resA.totalOps, 1, 'compress + refId re-read must merge into 1 logical operation');
+    assert.equal(resA.totalOriginalChars, 3828, 'originalChars must NOT be double-counted to 7,656');
+    assert.equal(resA.totalOutputChars, 3843, 'outputChars must sum both responses (339 + 3,504)');
+    assert.equal(resA.totalSavedChars, 0, 'net saved chars must be 0 when total output exceeds original');
+    assert.equal(resA.avgSavedPct, 0, 'net reduction must be 0%, never 2.0x');
+
+    // 2. Selective refId re-read (7,008 -> 339 + 765 = 1,104 chars => 84% net savings)
+    const statsB = path.join(tmpDir, 'stats-b.jsonl');
+    recordTrimStat({
+      tool: 'trim_compress_log',
+      target: 'pytest-failure.log (pytest (1F/1E))',
+      opId: 'log:log-2-bbbb',
+      originalChars: 7008,
+      outputChars: 339,
+      savedPct: 95,
+      fidelity: 'recoverable',
+    }, statsB);
+    recordTrimStat({
+      tool: 'trim_compress_log',
+      target: 'raw:log-2-bbbb',
+      opId: 'log:log-2-bbbb',
+      followUp: true,
+      originalChars: 7008,
+      outputChars: 765,
+      savedPct: 0,
+      cached: true,
+      fidelity: 'raw-recovery',
+    }, statsB);
+    const resB = getTrimStats({ statsPath: statsB, checkpointPath: cpA });
+    assert.equal(resB.totalOriginalChars, 7008);
+    assert.equal(resB.totalOutputChars, 1104);
+    assert.equal(resB.totalSavedChars, 5904);
+    assert.equal(resB.avgSavedPct, 84);
+
+    // 3. Live MCP E2E: scanned PDF page (Page 2 footer + ocr-needed) must NOT increment verbatimReads, and MUST increment warningsSurfaced
+    const makeStream = (id, ops) => {
+      const st = zlib.deflateSync(Buffer.from(ops, 'latin1'));
+      return Buffer.concat([
+        Buffer.from(`${id} 0 obj\n<< /Length ${st.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+        st,
+        Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      ]);
+    };
+    const scanPdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n', 'latin1'),
+      Buffer.from('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> /XObject << /Scan 8 0 R >> >> /Contents 7 0 R >>\nendobj\n', 'latin1'),
+      Buffer.from('5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'latin1'),
+      makeStream(6, 'BT /F1 12 Tf 72 720 Td (Cover page text with plenty of normal readable content.) Tj ET'),
+      makeStream(7, 'q 500 0 0 700 56 60 cm /Scan Do Q\nBT /F1 10 Tf 280 30 Td (Page 2) Tj ET'),
+      Buffer.from('8 0 obj\n<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 12 >>\nstream\n', 'latin1'),
+      Buffer.alloc(12, 0x80),
+      Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]);
+    const pdfPath = path.join(tmpDir, 'scan-footer.pdf');
+    fs.writeFileSync(pdfPath, scanPdf);
+
+    const mcpStats = path.join(tmpDir, 'mcp-stats.jsonl');
+    const mcpCp = path.join(tmpDir, 'mcp-cp.json');
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: mcpCp, TRIM_STATS_FILE: mcpStats },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (c) => {
+      buf += c.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (m) => child.stdin.write(`${JSON.stringify(m)}\n`);
+    const wait = (id) => new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      const iv = setInterval(() => {
+        const hit = responses.find((r) => r.id === id);
+        if (hit) { clearInterval(iv); resolve(hit); }
+        else if (Date.now() - t0 > 5000) { clearInterval(iv); reject(new Error(`Timeout id=${id}`)); }
+      }, 15);
+    });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'codex', version: '1.0' } } });
+      await wait(1);
+
+      // Read p.2 (ocr-needed scan with Page 2 footer) -> warning surfaced, verbatimReads stays 0
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: pdfPath, page: 2 } } });
+      await wait(2);
+
+      // Compress log + full refId re-read over MCP
+      const rawLog = Array.from({ length: 120 }, (_, i) => `2026-12-24 10:00:${String(i % 60).padStart(2, '0')} INFO step ${i} payload=abcdef0123456789`).join('\n');
+      send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { text: rawLog } } });
+      const compRes = await wait(3);
+      const refM = compRes.result.content[0].text.match(/refId=([a-z0-9-]+)/);
+      assert.ok(refM, compRes.result.content[0].text);
+      send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'trim_compress_log', arguments: { refId: refM[1], startLine: 1, endLine: 120 } } });
+      await wait(4);
+
+      send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'trim_dashboard', arguments: {} } });
+      const dash = (await wait(5)).result.structuredContent;
+      assert.equal(dash.qualityGuardrail.verbatimReads, 0, 'ocr-needed scan page must NOT count as verbatimReads');
+      assert.equal(dash.qualityGuardrail.warningsSurfaced, 1, 'ocr-needed scan page must increment warningsSurfaced');
+      assert.equal(dash.qualityGuardrail.rawRecoveries, 1, 'refId re-read must increment rawRecoveries');
+      assert.equal(dash.byTool.trim_compress_log.originalChars, rawLog.length, 'log originalChars must be counted once across compress + refId re-read');
+      assert.equal(dash.byTool.trim_compress_log.savedChars, 0, 'full refId re-read must yield 0 net saved chars');
+    } finally {
+      child.kill();
+    }
+
+    // 4. Verify resetBtn does NOT call trim_app_clear_stats directly (requires confirmResetBtn)
+    const html = fs.readFileSync(path.join(__dirname, 'ui', 'dashboard.html'), 'utf8');
+    const resetHandlerMatch = html.match(/getElementById\('resetBtn'\)\.addEventListener\('click',([\s\S]*?)\}\);/);
+    assert.ok(resetHandlerMatch, 'resetBtn click handler must exist');
+    assert.ok(!resetHandlerMatch[1].includes('trim_app_clear_stats'), 'resetBtn must open confirmation bar instead of calling trim_app_clear_stats directly');
+    const confirmHandlerMatch = html.match(/getElementById\('confirmResetBtn'\)\.addEventListener\('click',([\s\S]*?)\}\);/);
+    assert.ok(confirmHandlerMatch && confirmHandlerMatch[1].includes('trim_app_clear_stats'), 'confirmResetBtn must invoke trim_app_clear_stats');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
