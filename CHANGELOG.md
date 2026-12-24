@@ -2,6 +2,10 @@
 
 All notable releases of **trim-mcp** (zero-dependency MCP server, adaptive platform profiles, and interactive MCP App dashboard).
 
+## [v2.13.2] — 2026-12-24
+- **XLSX temporal format distinction:** Separate calendar dates (`date`/`datetime`), time-of-day (`time`), and elapsed durations (`[h]:mm:ss`, `[h]:mm`, `[m]:ss`, `[s]`, built-in `numFmtId=46`) so `1.5` under `[h]:mm:ss` formats as `36:00:00` instead of `1900-01-01 12:00:00`.
+- **PPTX mixed text+visual slide notice:** Slides combining text (e.g. a title) with embedded images/charts now include an explicit visual-media note and `pptx-visual-media-slides:slides=...` warning in both `trim_read_excerpt` and `trim_search_files`.
+
 ## [v2.13.1] — 2026-12-24
 - **PPTX speaker notes fix:** Scope `sldNum` placeholder removal strictly to its own `<p:sp>` shape so speaker notes appearing before `sldNum` are never dropped.
 - **PPTX image-only slide detection & slide citations:** Distinguish image/chart-only slides (`no extractable text — contains image/visual; visual check needed` + `pptx-image-only-slides:slides=...` warning) from truly blank slides, and include `Slide N` citations in `trim_search_files`.

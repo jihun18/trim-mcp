@@ -465,7 +465,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.13.1');
+    assert.equal(initRes.result.serverInfo.version, '2.13.2');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -5767,6 +5767,136 @@ test('v2.13.1 Office audit fixes: PPTX notes before sldNum preserved, image-only
       send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trim_search_files', arguments: { dir, query: '72000' } } });
       const mcpSearch = (await wait(3)).result.content[0].text;
       assert.ok(mcpSearch.includes('매출!B10') && mcpSearch.includes('2026-12-23'), mcpSearch);
+    } finally {
+      child.kill();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.13.2 Office edge fixes: Excel elapsed durations ([h]:mm:ss -> 36:00:00, [m]:ss, time-of-day) and PPTX title+image slide visual-media warning', async () => {
+  const { extractDocumentText } = require('./doc-parser');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v2132-office-'));
+
+  const buildZip = (fileMap) => {
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+    for (const [name, content] of Object.entries(fileMap)) {
+      const nameBuf = Buffer.from(name, 'utf8');
+      const rawBuf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
+      const compBuf = zlib.deflateRawSync(rawBuf);
+      const localHdr = Buffer.alloc(30);
+      localHdr.writeUInt32LE(0x04034b50, 0);
+      localHdr.writeUInt16LE(20, 4);
+      localHdr.writeUInt16LE(8, 8);
+      localHdr.writeUInt32LE(compBuf.length, 18);
+      localHdr.writeUInt32LE(rawBuf.length, 22);
+      localHdr.writeUInt16LE(nameBuf.length, 26);
+      localParts.push(localHdr, nameBuf, compBuf);
+
+      const cdHdr = Buffer.alloc(46);
+      cdHdr.writeUInt32LE(0x02014b50, 0);
+      cdHdr.writeUInt16LE(20, 4);
+      cdHdr.writeUInt16LE(20, 6);
+      cdHdr.writeUInt16LE(8, 10);
+      cdHdr.writeUInt32LE(compBuf.length, 20);
+      cdHdr.writeUInt32LE(rawBuf.length, 24);
+      cdHdr.writeUInt16LE(nameBuf.length, 28);
+      cdHdr.writeUInt32LE(offset, 42);
+      centralParts.push(cdHdr, nameBuf);
+
+      offset += 30 + nameBuf.length + compBuf.length;
+    }
+    const cdBuf = Buffer.concat(centralParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(Object.keys(fileMap).length, 8);
+    eocd.writeUInt16LE(Object.keys(fileMap).length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...localParts, cdBuf, eocd]);
+  };
+
+  try {
+    // 1. XLSX: built-in numFmtId=46 ([h]:mm:ss), custom [h]:mm:ss, custom [m]:ss, time-of-day numFmtId=21 (h:mm:ss), calendar date numFmtId=14
+    const xlsxBuf = buildZip({
+      'xl/workbook.xml': `<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="작업시간" sheetId="1" r:id="rIdS1"/></sheets></workbook>`,
+      'xl/_rels/workbook.xml.rels': `<Relationships><Relationship Id="rIdS1" Target="worksheets/sheet1.xml"/></Relationships>`,
+      'xl/styles.xml': `<styleSheet><numFmts count="2"><numFmt numFmtId="164" formatCode="[h]:mm:ss"/><numFmt numFmtId="165" formatCode="[m]:ss"/></numFmts><cellXfs count="6"><xf numFmtId="0"/><xf numFmtId="46"/><xf numFmtId="164"/><xf numFmtId="165"/><xf numFmtId="21"/><xf numFmtId="14"/></cellXfs></styleSheet>`,
+      'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row r="2"><c r="A2" s="1"><v>1.5</v></c><c r="B2" s="2"><v>1.5</v></c><c r="C2" s="3"><v>0.0625</v></c><c r="D2" s="4"><v>0.375</v></c><c r="E2" s="5"><v>46379</v></c></row></sheetData></worksheet>`,
+    });
+
+    // 2. PPTX: Slide 1 has title "Quarterly sales" + embedded image (<p:pic>); Slide 2 is pure text (no warning)
+    const pptxBuf = buildZip({
+      'ppt/presentation.xml': `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst></p:presentation>`,
+      'ppt/_rels/presentation.xml.rels': `<Relationships><Relationship Id="rId1" Target="slides/slide1.xml"/><Relationship Id="rId2" Target="slides/slide2.xml"/></Relationships>`,
+      'ppt/slides/slide1.xml': `<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Quarterly sales</a:t></a:r></a:p></p:txBody></p:sp><p:pic><p:blipFill><a:blip r:embed="rIdImg1"/></p:blipFill></p:pic></p:spTree></p:cSld></p:sld>`,
+      'ppt/slides/slide2.xml': `<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Plain text summary slide</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+    });
+
+    const dir = path.join(tmpDir, 'docs');
+    fs.mkdirSync(dir, { recursive: true });
+    const xlsxPath = path.join(dir, 'durations.xlsx');
+    const pptxPath = path.join(dir, 'quarterly.pptx');
+    fs.writeFileSync(xlsxPath, xlsxBuf);
+    fs.writeFileSync(pptxPath, pptxBuf);
+
+    // Verify Excel durations & time-of-day vs calendar date
+    const xlsRes = extractDocumentText(xlsxBuf, 'durations.xlsx', { maxChars: 0 });
+    assert.ok(xlsRes.text.includes('A2=36:00:00'), `Built-in numFmtId=46 must format 1.5 as 36:00:00:\n${xlsRes.text}`);
+    assert.ok(xlsRes.text.includes('B2=36:00:00'), `Custom [h]:mm:ss must format 1.5 as 36:00:00:\n${xlsRes.text}`);
+    assert.ok(xlsRes.text.includes('C2=90:00'), `Custom [m]:ss must format 0.0625 days (90m) as 90:00:\n${xlsRes.text}`);
+    assert.ok(xlsRes.text.includes('D2=09:00:00'), `Time-of-day numFmtId=21 must format 0.375 as 09:00:00:\n${xlsRes.text}`);
+    assert.ok(xlsRes.text.includes('E2=2026-12-23'), `Calendar date numFmtId=14 must format 46379 as 2026-12-23:\n${xlsRes.text}`);
+    assert.ok(!xlsRes.text.includes('1900-01-01'), `Elapsed duration must never convert to 1900-01-01:\n${xlsRes.text}`);
+
+    // Verify PPTX title+image slide surfaces visual-media note & warning while keeping text intact
+    const pptRes = extractDocumentText(pptxBuf, 'quarterly.pptx', { maxChars: 0 });
+    assert.ok(pptRes.text.includes('Quarterly sales'), pptRes.text);
+    assert.ok(pptRes.text.includes('[Visual media present — image/chart content not extracted; visual check recommended]'), pptRes.text);
+    assert.deepEqual(pptRes.visualSlides, [1]);
+    assert.ok(pptRes.warning && pptRes.warning.includes('pptx-visual-media-slides:slides=1'), pptRes.warning);
+
+    // Search surfaces visual-media warning even on 0-match query & cites 작업시간!A2,B2 on 36:00:00
+    const searchDur = searchFiles(dir, '36:00:00');
+    assert.equal(searchDur.matchedFiles, 1);
+    assert.ok(searchDur.text.includes('작업시간!A2,B2'), searchDur.text);
+    assert.ok(searchDur.hasDocumentWarnings && searchDur.text.includes('pptx-visual-media-slides:slides=1'), searchDur.text);
+
+    // Live MCP E2E check for human-readable hint on title+image PPTX slide
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: path.join(tmpDir, 'cp.json'), TRIM_STATS_FILE: path.join(tmpDir, 'stats.jsonl') },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (c) => {
+      buf += c.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (m) => child.stdin.write(`${JSON.stringify(m)}\n`);
+    const wait = (id) => new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      const iv = setInterval(() => {
+        const hit = responses.find((r) => r.id === id);
+        if (hit) { clearInterval(iv); resolve(hit); }
+        else if (Date.now() - t0 > 5000) { clearInterval(iv); reject(new Error(`Timeout id=${id}`)); }
+      }, 15);
+    });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'codex', version: '1.0' } } });
+      await wait(1);
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: pptxPath, mode: 'range', startLine: 1, endLine: 6 } } });
+      const mcpPpt = (await wait(2)).result.content[0].text;
+      assert.ok(mcpPpt.includes('Quarterly sales'), mcpPpt);
+      assert.ok(mcpPpt.includes('Slide 1 contains image/chart media not searched as text'), mcpPpt);
     } finally {
       child.kill();
     }

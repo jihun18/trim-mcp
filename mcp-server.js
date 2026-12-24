@@ -63,7 +63,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.13.1',
+  version: '2.13.2',
 };
 
 let lastDashboardAuditDir = null;
@@ -98,6 +98,11 @@ function formatHumanWarningHint(warningStr) {
     const pptImgM = w.match(/^pptx-image-only-slides:slides=(.+)$/);
     if (pptImgM) {
       hints.push(`Slide ${pptImgM[1]} has no extractable text (contains image/visual; visual check needed).`);
+      continue;
+    }
+    const pptVisM = w.match(/^pptx-visual-media-slides:slides=(.+)$/);
+    if (pptVisM) {
+      hints.push(`Slide ${pptVisM[1]} contains image/chart media not searched as text (visual check recommended).`);
       continue;
     }
     if (w.startsWith('zip-') || w === 'xlsx-row-limit') {
