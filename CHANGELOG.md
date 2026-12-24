@@ -2,6 +2,9 @@
 
 All notable releases of **trim-mcp** (zero-dependency MCP server, adaptive platform profiles, and interactive MCP App dashboard).
 
+## [v2.12.7] — 2026-12-24
+- **Per-AI-app savings breakdown (`byProfile`):** Separates operation groups and signed net savings by AI host profile (`Codex / ChatGPT`, `Antigravity`, `Claude`, `Gemini`) in `getTrimStats()` and displays a bilingual **Savings by AI App (`앱별 절감 현황`)** panel plus per-row app chips in the dashboard.
+
 ## [v2.12.6] — 2026-12-24
 - **Per-operation net stats accuracy:** Hash normalized file paths (`file:<sha256-12>:<size>`) so distinct same-name/same-length files in different directories stay separate operations while repeat reads of the same file merge cleanly.
 - **Signed net savings:** Sum signed original/output deltas across all operations before clamping to `0`, keeping top KPI totals and Before/After comparison bars mathematically consistent even when re-reads expand output.

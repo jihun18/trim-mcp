@@ -465,7 +465,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.12.6');
+    assert.equal(initRes.result.serverInfo.version, '2.12.7');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -5402,6 +5402,72 @@ test('v2.12.6 distinct same-name/same-length files stay separate ops and net sav
     } finally {
       child.kill();
     }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.12.7 byProfile per-AI-app net savings isolates operations by host app and renders bilingual Savings by AI App panel', () => {
+  const { recordTrimStat, getTrimStats } = require('./trim-core');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v2127-app-'));
+  try {
+    const statsPath = path.join(tmpDir, 'stats.jsonl');
+    const cpPath = path.join(tmpDir, 'cp.json');
+
+    // Same file opId read in Codex (chatgpt) AND Antigravity must stay separated per app
+    recordTrimStat({
+      tool: 'trim_read_excerpt',
+      profile: 'chatgpt',
+      target: 'manual.pdf (page)',
+      opId: 'file:abc123def456:10000',
+      originalChars: 10000,
+      outputChars: 1000,
+      savedPct: 90,
+    }, statsPath);
+    recordTrimStat({
+      tool: 'trim_read_excerpt',
+      profile: 'antigravity',
+      target: 'manual.pdf (page)',
+      opId: 'file:abc123def456:10000',
+      originalChars: 10000,
+      outputChars: 2000,
+      savedPct: 80,
+    }, statsPath);
+    // Expanding op inside chatgpt offsets chatgpt's gain without distorting antigravity
+    recordTrimStat({
+      tool: 'trim_compress_log',
+      profile: 'chatgpt',
+      target: 'verbose.log',
+      opId: 'log:log-9-zzzz',
+      originalChars: 1000,
+      outputChars: 2000,
+      savedPct: 0,
+    }, statsPath);
+
+    const stats = getTrimStats({ statsPath, checkpointPath: cpPath });
+    assert.ok(stats.byProfile && stats.byProfile.chatgpt && stats.byProfile.antigravity);
+    assert.equal(stats.totalOps, 3, 'same file across two apps + log op must be 3 distinct ops');
+    // chatgpt: orig 11,000, out 3,000 => net saved 8,000 (73%)
+    assert.equal(stats.byProfile.chatgpt.calls, 2);
+    assert.equal(stats.byProfile.chatgpt.ops, 2);
+    assert.equal(stats.byProfile.chatgpt.originalChars, 11000);
+    assert.equal(stats.byProfile.chatgpt.outputChars, 3000);
+    assert.equal(stats.byProfile.chatgpt.savedChars, 8000);
+    assert.equal(stats.byProfile.chatgpt.savedPct, 73);
+    // antigravity: orig 10,000, out 2,000 => net saved 8,000 (80%)
+    assert.equal(stats.byProfile.antigravity.calls, 1);
+    assert.equal(stats.byProfile.antigravity.ops, 1);
+    assert.equal(stats.byProfile.antigravity.originalChars, 10000);
+    assert.equal(stats.byProfile.antigravity.outputChars, 2000);
+    assert.equal(stats.byProfile.antigravity.savedChars, 8000);
+    assert.equal(stats.byProfile.antigravity.savedPct, 80);
+
+    const html = fs.readFileSync(path.join(__dirname, 'ui', 'dashboard.html'), 'utf8');
+    assert.ok(html.includes('앱별 절감 현황') && html.includes('Savings by AI App'), 'dashboard must include bilingual per-app section');
+    assert.ok(html.includes('data.byProfile'), 'dashboard must render byProfile data');
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    assert.ok(scriptMatch);
+    assert.doesNotThrow(() => new Function(scriptMatch[1]));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

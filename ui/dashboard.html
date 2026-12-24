@@ -679,6 +679,27 @@
   .tool-tag.log { color: #a855f7; background: rgba(168, 85, 247, 0.10); border-color: rgba(168, 85, 247, 0.22); }
   .tool-tag.search { color: #0ea5e9; background: rgba(14, 165, 233, 0.10); border-color: rgba(14, 165, 233, 0.22); }
   .tool-tag.checkpoint { color: #10b981; background: rgba(16, 185, 129, 0.10); border-color: rgba(16, 185, 129, 0.22); }
+  .app-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .app-dot.chatgpt { background: #10b981; }
+  .app-dot.antigravity { background: #3b82f6; }
+  .app-dot.claude { background: #f59e0b; }
+  .app-dot.gemini { background: #a855f7; }
+  .app-dot.auto { background: #94a3b8; }
+  .app-tag {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--bg-subtle);
+    color: var(--text-muted);
+    border: 1px solid var(--border);
+    flex-shrink: 0;
+  }
   .row-title {
     font-weight: 600;
     font-size: 12px;
@@ -768,7 +789,7 @@
         <div class="title-text">
           <div class="title-row">
             <h1>TRIM Token Saver</h1>
-            <span class="ver-chip" id="verChip">v2.12.6</span>
+            <span class="ver-chip" id="verChip">v2.12.7</span>
           </div>
           <div class="subtitle" id="subtitle">Zero-loss automatic token reduction</div>
         </div>
@@ -884,6 +905,14 @@
           </div>
         </div>
 
+        <div class="panel" id="appSection" style="display:none;">
+          <div class="panel-head">
+            <h2 class="panel-title" id="secApps">Savings by AI App</h2>
+            <span class="panel-meta" id="appsHint"></span>
+          </div>
+          <div class="panel-body" id="appBars"></div>
+        </div>
+
         <div class="panel" id="auditSection" style="display:none;">
           <div class="panel-head">
             <h2 class="panel-title" id="secAudit">Instruction Files (Discovered · est. tokens)</h2>
@@ -973,6 +1002,23 @@
       qgWarnBadge: 'flagged to AI',
       secTools: 'Where Tokens Were Saved',
       toolsHint: 'Per-op net · Before → Total Sent',
+      secApps: 'Savings by AI App',
+      appsHint: 'Shared stats · split by app',
+      appNames: {
+        chatgpt: 'Codex / ChatGPT',
+        antigravity: 'Antigravity',
+        claude: 'Claude',
+        gemini: 'Gemini',
+        auto: 'Other (Auto)',
+      },
+      appShort: {
+        chatgpt: 'Codex',
+        antigravity: 'Antigravity',
+        claude: 'Claude',
+        gemini: 'Gemini',
+        auto: 'Auto',
+      },
+      appCallsOps: (c, o) => c + ' calls · ' + o + ' ops',
       noTools: 'No tool calls recorded yet.',
       tokUnit: 'tok',
       measuredTag: 'measured',
@@ -1082,6 +1128,23 @@
       qgWarnBadge: 'AI에 경고 전달',
       secTools: '어디서 토큰을 아꼈나요?',
       toolsHint: '작업 단위 순절감 · 원본 → 총 전송',
+      secApps: '앱별 절감 현황',
+      appsHint: '공유 누적 · 앱별 분리 집계',
+      appNames: {
+        chatgpt: 'Codex / ChatGPT',
+        antigravity: 'Antigravity',
+        claude: 'Claude',
+        gemini: 'Gemini',
+        auto: '기타 (Auto)',
+      },
+      appShort: {
+        chatgpt: 'Codex',
+        antigravity: 'Antigravity',
+        claude: 'Claude',
+        gemini: 'Gemini',
+        auto: 'Auto',
+      },
+      appCallsOps: (c, o) => c + '회 · ' + o + '작업',
       noTools: '아직 기록된 도구 호출이 없습니다.',
       tokUnit: '토큰',
       measuredTag: '실측',
@@ -1292,6 +1355,8 @@
     document.getElementById('qgDescWarn').textContent = s.qgDescWarnIdle;
     document.getElementById('secTools').textContent = s.secTools;
     document.getElementById('toolsHint').textContent = s.toolsHint;
+    document.getElementById('secApps').textContent = s.secApps;
+    document.getElementById('appsHint').textContent = s.appsHint;
     document.getElementById('secAudit').textContent = s.secAudit;
     document.getElementById('secCheckpoints').textContent = s.secCheckpoints;
     document.getElementById('secRecent').textContent = s.secRecent;
@@ -1315,7 +1380,7 @@
     lastData = data;
     const s = t();
     applyStaticLabels();
-    document.getElementById('verChip').textContent = 'v' + (data.version || '2.12.6');
+    document.getElementById('verChip').textContent = 'v' + (data.version || '2.12.7');
     document.getElementById('subtitle').textContent = s.activeOn(data.profileLabel || data.profile || 'auto');
     document.getElementById('profilePill').textContent = s.profilePill(data.profile || 'auto');
 
@@ -1458,6 +1523,44 @@
       }).join('');
     }
 
+    // Per-AI-App savings breakdown (byProfile)
+    const appSec = document.getElementById('appSection');
+    const byProfile = data.byProfile || {};
+    const appEntries = Object.entries(byProfile).sort((a, b) => (b[1].savedTokens || 0) - (a[1].savedTokens || 0));
+    const appBars = document.getElementById('appBars');
+    if (appEntries.length > 0) {
+      appSec.style.display = 'block';
+      const maxAppTok = Math.max(1, ...appEntries.map(([, v]) => v.savedTokens || 0));
+      appBars.innerHTML = appEntries.map(([pKey, v]) => {
+        const norm = String(pKey || 'auto').toLowerCase();
+        const dotCls = (norm === 'chatgpt' || norm === 'antigravity' || norm === 'claude' || norm === 'gemini') ? norm : 'auto';
+        const label = s.appNames[norm] || pKey;
+        const pctWidth = (v.savedTokens || 0) > 0 ? Math.max(5, Math.round(((v.savedTokens || 0) / maxAppTok) * 100)) : 0;
+        const origTokP = Math.round((v.originalChars || 0) * 0.35);
+        const sentTokP = Math.round((v.outputChars || 0) * 0.35);
+        const pctP = Number(v.savedPct || 0);
+        const savedCls = (v.savedTokens || 0) > 0 ? 'tool-item-saved' : 'tool-item-saved zero';
+        return '<div class="tool-item">' +
+          '<div class="tool-item-top">' +
+            '<div class="tool-item-title">' +
+              '<span class="app-dot ' + dotCls + '"></span>' +
+              '<strong>' + esc(label) + '</strong>' +
+              '<span class="tool-meta-pill">' + esc(s.appCallsOps(fmtNum(v.calls), fmtNum(v.ops || v.calls))) + '</span>' +
+            '</div>' +
+            '<div class="' + savedCls + '">' + ((v.savedTokens || 0) > 0 ? '-' : '') + fmtNum(v.savedTokens) + ' ' + esc(s.tokUnit) + '</div>' +
+          '</div>' +
+          '<div class="bar-track"><div class="bar-fill" style="width:' + pctWidth + '%"></div></div>' +
+          '<div class="tool-item-sub">' +
+            '<span>' + esc(s.toolFlow(fmtCompact(origTokP), fmtCompact(sentTokP), pctP)) + '</span>' +
+            '<span>' + (pctP > 0 ? '-' + pctP + '%' : '0%') + '</span>' +
+          '</div>' +
+        '</div>';
+      }).join('');
+    } else {
+      appSec.style.display = 'none';
+      appBars.innerHTML = '';
+    }
+
     // Discovered instruction files (optional, shown when a project dir was audited)
     const auditSec = document.getElementById('auditSection');
     const audit = data.instructionAudit;
@@ -1561,11 +1664,14 @@
       recentList.innerHTML = recent.map((r) => {
         const tag = toolTagClass(r.tool);
         const targetText = r.target ? String(r.target) : String(r.tool || '');
+        const pNorm = String(r.profile || '').toLowerCase();
+        const appBadge = pNorm && s.appShort[pNorm] ? '<span class="app-tag">' + esc(s.appShort[pNorm]) + '</span>' : '';
         if (isFollowUpRow(r)) {
           return '<div class="list-row">' +
             '<div class="row-main">' +
               '<div class="row-title-line">' +
                 '<span class="tool-tag ' + tag.cls + '">' + esc(tag.label) + '</span>' +
+                appBadge +
                 '<span class="row-title" title="' + esc(targetText) + '">' + esc(targetText) + '</span>' +
               '</div>' +
               '<div class="row-sub">' + esc(s.followUpSub(fmtNum(r.outputChars), fmtNum(r.originalChars), fmtAgo(r.ts))) + '</div>' +
@@ -1594,6 +1700,7 @@
           '<div class="row-main">' +
             '<div class="row-title-line">' +
               '<span class="tool-tag ' + tag.cls + '">' + esc(tag.label) + '</span>' +
+              appBadge +
               '<span class="row-title" title="' + esc(targetText) + '">' + esc(targetText) + '</span>' +
             '</div>' +
             '<div class="row-sub">' + s.recentSub(esc(fmtNum(r.originalChars)), esc(fmtNum(r.outputChars)), extraHtml, Boolean(r.cached), esc(fmtAgo(r.ts))) + '</div>' +
@@ -1667,7 +1774,7 @@
   (async function init() {
     try {
       const initRes = await requestHost('ui/initialize', {
-        appInfo: { name: 'trim-dashboard', version: '2.12.6' },
+        appInfo: { name: 'trim-dashboard', version: '2.12.7' },
         appCapabilities: {},
         protocolVersion: '2026-01-26',
       });

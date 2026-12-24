@@ -17,7 +17,7 @@
 ## Why `trim-mcp`?
 
 - **Install once, saves tokens automatically** — injects MCP `initialize.instructions` (works automatically even on Claude Desktop!) plus marked global rules (`CLAUDE.md` / `GEMINI.md` / `AGENTS.md`) so the AI uses `trim_*` tools on its own without you ever reminding it.
-- **Interactive MCP App Dashboard (`ui://trim/dashboard.html`)** — responsive centered bento layout with **Korean/English toggle**, per-operation net savings (counts original size once per log/file session including `refId` re-reads), **Quality Guardrail** verified counters (exact-span reads, `refId` recoveries, lossless compaction, and surfaced scan/partial warnings), discovered project instruction-file token audit, local 5-minute activity timer, checkpoints, and 2-step stats reset confirmation — refreshing the UI costs **0 model tokens**.
+- **Interactive MCP App Dashboard (`ui://trim/dashboard.html`)** — responsive centered bento layout with **Korean/English toggle**, per-operation net savings (counts original size once per log/file session including `refId` re-reads), **Savings by AI App** breakdown (`Codex / ChatGPT`, `Antigravity`, `Claude`, `Gemini`), **Quality Guardrail** verified counters (exact-span reads, `refId` recoveries, lossless compaction, and surfaced scan/partial warnings), discovered project instruction-file token audit, local 5-minute activity timer, checkpoints, and 2-step stats reset confirmation — refreshing the UI costs **0 model tokens**.
 - **Hardened Data Fidelity & Security Boundaries** — structure-aware TOML updater (preserves indented sections and `.orig.bak`), per-font PDF `ToUnicode CMap` binding, C-quoted Korean `git diff` handling, strict uniform-schema/safe-integer JSON compaction, optional `--root` / `TRIM_ALLOWED_ROOTS` directory sandboxing, and decompression byte limits.
 - **Adaptive Platform Profiles (`--profile auto|claude|antigravity|gemini|chatgpt`)** — auto-detects the host AI both during installation (`install.js`) and during MCP `initialize.clientInfo`.
 - **Quality-preserving by design** — never runs lossy secondary LLM summaries; combines direct PDF `page` & JS/TS `symbol` reads, BM25 + Korean/code-aware excerpting, `outline` maps (~95% smaller), lossless `range` reads, server-side `trim_compress_log(filePath)` & deterministic `tsc`/`eslint`/`pytest`/`git diff`/JSON compression with session `refId` verbatim raw recovery (preserving ANSI & LF/CRLF), and ~100-token cross-chat checkpoints.
@@ -96,7 +96,7 @@ npm run bench
 
 ## Test & Changelog
 
-63 automated tests covering PDF engines (`auto`/Poppler & `builtin`), JS/TS symbol lexer, CLI log compression + `refId` recovery, `filePath` security guards, dashboard net aggregation, and cross-platform CI (Linux Node 22/24 & Windows Node 22).
+64 automated tests covering PDF engines (`auto`/Poppler & `builtin`), JS/TS symbol lexer, CLI log compression + `refId` recovery, `filePath` security guards, dashboard per-op & per-app net aggregation, and cross-platform CI (Linux Node 22/24 & Windows Node 22).
 
 ```bash
 node --test trim-mcp.test.js

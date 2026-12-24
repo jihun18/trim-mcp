@@ -3894,52 +3894,54 @@ function getTrimStats(options = {}) {
       });
     }
 
-    // Resolve logical operation group
+    // Resolve logical operation group (scoped by profile so cross-app reads stay separated per AI app)
+    const profile = String(e.profile || 'auto').trim().toLowerCase() || 'auto';
     let group = null;
     const explicitOpId = typeof e.opId === 'string' && e.opId.trim() ? e.opId.trim() : '';
     if (explicitOpId) {
-      const existing = activeOpByKey.get(explicitOpId);
+      const scopedKey = `${profile}|${explicitOpId}`;
+      const existing = activeOpByKey.get(scopedKey);
       const withinWindow = existing && (explicitOpId.startsWith('log:') || Math.abs(ts - existing.lastTs) <= OP_SESSION_WINDOW_MS);
       if (withinWindow) {
         group = existing;
       } else {
-        group = { key: explicitOpId, tool, estimated: isEstimated, calls: 0, originalChars: 0, outputChars: 0, lastTs: ts };
+        group = { key: scopedKey, profile, tool, estimated: isEstimated, calls: 0, originalChars: 0, outputChars: 0, lastTs: ts };
         opGroups.push(group);
-        activeOpByKey.set(explicitOpId, group);
+        activeOpByKey.set(scopedKey, group);
       }
     } else if (tool === 'trim_compress_log' && target.startsWith('raw:')) {
-      const refKey = `log:${target.slice(4)}`;
+      const refKey = `${profile}|log:${target.slice(4)}`;
       if (activeOpByKey.has(refKey)) {
         group = activeOpByKey.get(refKey);
       } else {
-        // Legacy fallback: pair raw:<refId> with most recent compress_log op of identical originalChars within window
+        // Legacy fallback: pair raw:<refId> with most recent compress_log op of identical originalChars & profile within window
         for (let k = recentLogOps.length - 1; k >= 0; k--) {
           const cand = recentLogOps[k];
-          if (cand.originalChars === orig && Math.abs(ts - cand.lastTs) <= OP_SESSION_WINDOW_MS) {
+          if (cand.profile === profile && cand.originalChars === orig && Math.abs(ts - cand.lastTs) <= OP_SESSION_WINDOW_MS) {
             group = cand;
             activeOpByKey.set(refKey, group);
             break;
           }
         }
         if (!group) {
-          group = { key: refKey, tool, estimated: isEstimated, calls: 0, originalChars: 0, outputChars: 0, lastTs: ts };
+          group = { key: refKey, profile, tool, estimated: isEstimated, calls: 0, originalChars: 0, outputChars: 0, lastTs: ts };
           opGroups.push(group);
           activeOpByKey.set(refKey, group);
         }
       }
     } else if (tool === 'trim_read_excerpt' && orig > 0) {
       const baseTarget = target.replace(/\s*\([^)]+\)\s*$/, '').trim() || target;
-      const fileKey = `file:${baseTarget}:${orig}`;
+      const fileKey = `${profile}|file:${baseTarget}:${orig}`;
       const existing = activeOpByKey.get(fileKey);
       if (existing && Math.abs(ts - existing.lastTs) <= OP_SESSION_WINDOW_MS) {
         group = existing;
       } else {
-        group = { key: fileKey, tool, estimated: isEstimated, calls: 0, originalChars: 0, outputChars: 0, lastTs: ts };
+        group = { key: fileKey, profile, tool, estimated: isEstimated, calls: 0, originalChars: 0, outputChars: 0, lastTs: ts };
         opGroups.push(group);
         activeOpByKey.set(fileKey, group);
       }
     } else {
-      group = { key: `op:${opGroups.length}`, tool, estimated: isEstimated, calls: 0, originalChars: 0, outputChars: 0, lastTs: ts };
+      group = { key: `op:${opGroups.length}`, profile, tool, estimated: isEstimated, calls: 0, originalChars: 0, outputChars: 0, lastTs: ts };
       opGroups.push(group);
       if (tool === 'trim_compress_log' && orig > 0) {
         recentLogOps.push(group);
@@ -3959,6 +3961,7 @@ function getTrimStats(options = {}) {
   let estimatedOriginalChars = 0;
   let estimatedOutputChars = 0;
   const byTool = {};
+  const byProfile = {};
 
   // Sum signed original/output across ALL operations first so losing operations
   // offset gains honestly instead of being clamped to 0 per operation.
@@ -3980,12 +3983,28 @@ function getTrimStats(options = {}) {
     byTool[g.tool].ops += 1;
     byTool[g.tool].originalChars += g.originalChars;
     byTool[g.tool].outputChars += g.outputChars;
+
+    const pKey = g.profile || 'auto';
+    if (!byProfile[pKey]) {
+      byProfile[pKey] = { calls: 0, ops: 0, savedTokens: 0, savedChars: 0, savedPct: 0, originalChars: 0, outputChars: 0 };
+    }
+    byProfile[pKey].calls += g.calls;
+    byProfile[pKey].ops += 1;
+    byProfile[pKey].originalChars += g.originalChars;
+    byProfile[pKey].outputChars += g.outputChars;
   }
 
   for (const tKey of Object.keys(byTool)) {
     const t = byTool[tKey];
     t.savedChars = Math.max(0, t.originalChars - t.outputChars);
     t.savedTokens = Math.round(t.savedChars * 0.35);
+  }
+
+  for (const pKey of Object.keys(byProfile)) {
+    const p = byProfile[pKey];
+    p.savedChars = Math.max(0, p.originalChars - p.outputChars);
+    p.savedTokens = Math.round(p.savedChars * 0.35);
+    p.savedPct = p.originalChars > 0 ? Math.max(0, Math.round((p.savedChars / p.originalChars) * 100)) : 0;
   }
 
   const totalSavedChars = Math.max(0, totalOriginalChars - totalOutputChars);
@@ -4030,6 +4049,7 @@ function getTrimStats(options = {}) {
     cacheHits,
     estimationNote: 'Token counts are local estimates (chars*0.35). Search (1,800 chars/file) and checkpoints (12,000 chars baseline) are heuristic estimates; excerpt/log savings are measured character diffs.',
     byTool,
+    byProfile,
     qualityGuardrail: {
       verbatimReads,
       rawRecoveries,
