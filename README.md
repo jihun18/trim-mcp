@@ -6,29 +6,47 @@
     <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22" />
     <img src="https://img.shields.io/badge/dependencies-0-blue" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/MCP%20tools-6-purple" alt="6 MCP Tools" />
+    <img src="https://img.shields.io/badge/tests-69%20passing-brightgreen" alt="69 Tests Passing" />
     <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT License" />
   </p>
-  <p><strong>Zero-dependency, zero-friction automatic token saver &amp; interactive MCP App dashboard</strong></p>
+  <p><strong>Zero-dependency MCP server &amp; interactive dashboard for precision local document, code, and log reading</strong></p>
+  <p>Search mixed folders (PDF · PPTX · XLSX · DOCX · HWP/HWPX · code), jump straight to exact coordinates (<code>p.N</code> · <code>Slide N</code> · <code>Sheet!Cell</code> · <code>symbol</code> · <code>refId</code>), and surface scan/missing/partial limits honestly.</p>
   <p>Works out of the box on <strong>Claude Desktop (Free/Pro)</strong>, <strong>Claude Code</strong>, <strong>Antigravity</strong>, <strong>Gemini CLI</strong>, <strong>OpenAI Codex / ChatGPT</strong>, and <strong>Cursor</strong></p>
   <p><strong>English</strong> | <a href="README.ko.md">한국어 상세 가이드 (Korean)</a></p>
 </div>
 
 ---
 
+## Core Workflow: Search → Direct Coordinate Jump → Evidence + Warnings
+
+Instead of dumping whole files or relying on lossy secondary LLM summaries, `trim-mcp` retrieves **exact spans with original coordinates** and explicitly flags anything that could not be verified.
+
+| Target | Locate | Direct Jump (`trim_read_excerpt` / `trim_compress_log`) | Transparency & Fidelity Guardrails |
+|---|---|---|---|
+| **PDF** | `trim_search_files` → `p.14` | `page: 14` | Poppler `pdftotext` auto-use + pure-JS fallback (`ToUnicode CMap`, `/ObjStm`, filter chains); per-page `ok` / `empty` / `ocr-needed` / `partial` / `failed` status |
+| **PowerPoint (`.pptx`)** | `trim_search_files` → `Slide 2` | `slide: 2` | Exact `presentation.xml` order, DrawingML tables, speaker notes; isolated per-slide visual/image-only/failed warnings & `pptx-slide-order-unverified` guard when `.rels` is missing |
+| **Excel (`.xlsx`)** | `trim_search_files` → `Sales!B10` | `sheet` + `cellRange: "A8:C12"` | Single cells, rectangles, row/col ranges, quoted sheet names; bounded `next` continuation (preserves sheet, cols & end row), oversized-row column guidance, strict `maxChars` cap, dates vs. clock `mm:ss` vs. elapsed `[h]:mm:ss`, confirmed-empty vs. `xlsx-row-limit` |
+| **DOCX · HWPX · HWP** | `trim_search_files` → `L42` | `mode: "outline"` / `"excerpt"` / `"range"` | Pure-Node OOXML & Korean Hangul (`.hwpx`/`.hwp`) + `EUC-KR`/`CP949` support, encrypted-Office detection, `mtime` caching |
+| **JS / TS Code** | `trim_search_files` | `symbol: "fnName"` | Zero-dependency JS/TS lexer (generics, overloads, regex/template safety); lists scope & line candidates on duplicate names |
+| **Logs · Diffs · JSON** | `trim_compress_log(filePath)` | `refId` + `startLine`/`endLine` | Server-side file reading (up to 20 MiB) before raw text enters context; deterministic `pytest`/`tsc`/`eslint`/`git diff`/JSON compression + verbatim LF/CRLF/ANSI recovery & long-line `charOffset` continuation |
+
+---
+
 ## Why `trim-mcp`?
 
-- **Install once, saves tokens automatically** — injects MCP `initialize.instructions` (works automatically even on Claude Desktop!) plus marked global rules (`CLAUDE.md` / `GEMINI.md` / `AGENTS.md`) so the AI uses `trim_*` tools on its own without you ever reminding it.
-- **Interactive MCP App Dashboard (`ui://trim/dashboard.html`)** — responsive centered bento layout with **Korean/English toggle**, per-operation net savings (counts original size once per log/file session including `refId` re-reads), **Savings by AI App** breakdown (`Codex / ChatGPT`, `Antigravity`, `Claude`, `Gemini`), **Quality Guardrail** verified counters (exact-span reads, `refId` recoveries, lossless compaction, and surfaced scan/partial warnings), discovered project instruction-file token audit, local 5-minute activity timer, checkpoints, and 2-step stats reset confirmation — refreshing the UI costs **0 model tokens**.
-- **Hardened Data Fidelity & Security Boundaries** — structure-aware TOML updater (preserves indented sections and `.orig.bak`), per-font PDF `ToUnicode CMap` binding, C-quoted Korean `git diff` handling, strict uniform-schema/safe-integer JSON compaction, optional `--root` / `TRIM_ALLOWED_ROOTS` directory sandboxing, and decompression byte limits.
-- **Adaptive Platform Profiles (`--profile auto|claude|antigravity|gemini|chatgpt`)** — auto-detects the host AI both during installation (`install.js`) and during MCP `initialize.clientInfo`.
-- **Quality-preserving by design** — never runs lossy secondary LLM summaries; combines direct PDF `page` & JS/TS `symbol` reads, BM25 + Korean/code-aware excerpting, `outline` maps (~95% smaller), lossless `range` reads, server-side `trim_compress_log(filePath)` & deterministic `tsc`/`eslint`/`pytest`/`git diff`/JSON compression with session `refId` verbatim raw recovery (preserving ANSI & LF/CRLF), and ~100-token cross-chat checkpoints.
-- **Separated PDF Engine & Native Document Parser** — zero npm dependencies; automatically uses Poppler `pdftotext` when installed for full-fidelity PDF extraction (`TRIM_PDF_ENGINE=auto|pdftotext|builtin`), with an automatic built-in JS fallback supporting Korean `ToUnicode CMap`, Standard-14 encodings/AFM widths, ordered `/Filter` chains (`/ASCII85Decode`, `/ASCIIHexDecode`, `/RunLengthDecode`, `/FlateDecode`), `/ObjStm` unpacking, and per-page status (`ok` / `empty` / `ocr-needed` / `partial` / `failed`). Also includes native **DOCX**, **PPTX** (exact slide order, DrawingML tables, speaker notes, `Slide N` citations, image-only & mixed text+visual slide notices), **XLSX** (workbook sheets, `Sheet!Cell` citations, `xl/styles.xml` calendar dates, clock `mm:ss`/`mmss.0`, and elapsed `[h]:mm:ss`/`[m]:ss`/`[s]` durations, shared/inline strings & formulas), **HWPX**, **HWP**, and **EUC-KR/CP949** parsing with encrypted-Office detection and `mtime` caching.
+- **Install once, zero dependencies (`node_modules` = 0)** — runs on Node.js 22+ built-ins only; injects MCP `initialize.instructions` (works automatically even on Claude Desktop!) plus marked global rule blocks (`CLAUDE.md` / `GEMINI.md` / `AGENTS.md`).
+- **Strictly 6 model-visible MCP tools** — keeps schema token overhead tiny across every turn; dashboard refresh/reset actions run as app-only zero-token tools (`visibility: ["app"]`).
+- **Interactive Bilingual MCP App Dashboard (`ui://trim/dashboard.html`)** — responsive centered bento UI with **EN / 한국어 toggle**, operation-level signed net savings (counts original size once per log/file session including `refId` re-reads), **Savings by AI App** breakdown (`Codex / ChatGPT`, `Antigravity`, `Claude`, `Gemini`), **Quality Guardrail** verified counters (exact-span reads, `refId` recoveries, lossless compaction, surfaced scan/partial warnings), project instruction-file token audit (with `depth-limit`/`size-limit`/`unreadable` notices), local 5-minute activity timer, checkpoints, and 2-step reset confirmation.
+- **Hardened Security & Fidelity Boundaries** — optional `--root` / `TRIM_ALLOWED_ROOTS` directory sandboxing (with `realpath` symlink checks), structure-aware TOML/JSON config merger (`.orig.bak` backups), decompression byte/entry limits, restricted-permission temp PDF cleanup, and encrypted OLE2 Office detection.
+- **Adaptive Platform Profiles (`--profile auto|claude|antigravity|gemini|chatgpt`)** — auto-detects the host AI both during installation (`install.js`) and MCP `initialize.clientInfo`.
 
 ---
 
 ## One-Prompt Auto-Install (Copy & Paste to Your AI)
 
-See [docs/INSTALL_AGENT.md](docs/INSTALL_AGENT.md) for full agent safety rules and uninstall instructions.
+See [docs/INSTALL_AGENT.md](docs/INSTALL_AGENT.md) for agent safety rules and uninstall instructions.
+
+> **English**: `Please install https://github.com/jihun18/trim-mcp for my current AI environment. Read README.md and docs/INSTALL_AGENT.md first, then run the bundled installer (install.ps1 or install.sh) with --target auto. Keep all existing plugins, MCP servers, accounts, and chats intact, and do not force-close the running client. Report the installed version and active profile when finished.`
 
 > **한국어**: `https://github.com/jihun18/trim-mcp 를 설치해서 내 현재 AI 환경에 맞게 적용해줘. README와 docs/INSTALL_AGENT.md를 읽고 통합 설치기(install.ps1 / install.sh)로 자동 감지 설치해줘. 기존 설정·플러그인·대화는 건드리지 말고 설치 후 버전과 프로필을 알려줘.`
 
@@ -65,19 +83,26 @@ bash "$HOME/.trim-mcp-src/install.sh" --target auto
 ## MCP Tools, Resources & Prompts
 
 **Model-visible Tools (6):**
-1. **`trim_read_excerpt`** — `path`, `query?`, `mode?` (`excerpt` | `outline` | `range`), `startLine?`, `endLine?`, `page?` (1-based physical PDF page), `slide?` (1-based physical PPTX slide), `sheet?` (XLSX sheet name), `cellRange?` (XLSX A1 cell/range, e.g. `"B10"`, `"A8:C12"`, `"매출!A8:C12"`), `symbol?` (named JS/TS function or class declaration; lists candidates on duplicates), `maxChars?`
-2. **`trim_search_files`** — `dir`, `query?`, `mode?` (`search` | `tree`), `extensions?`, `maxResults?`, `maxFiles?`, `offset?`, `maxChars?` (reports exact citations for PDF physical pages `p.N`, PPTX `Slide N`, and XLSX `Sheet!Cell`, plus unverified/OCR-needed/visual-media notices and partial scan `offset`)
-3. **`trim_compress_log`** — `text?`, `filePath?`, `maxLines?`, `refId?`, `startLine?`, `endLine?`, `charOffset?`, `maxChars?` (provide exactly one of `text`, `filePath`, or `refId`; `filePath` reads & compresses local log files server-side under `--root` and size limits before raw text enters model context; caches raw text in-memory under a bounded session `refId` for exact LF/CRLF/ANSI line-range and long-line continuation re-reads)
-4. **`trim_budget_check`** — `prompt`, `concise?` (includes 5-min prompt cache advice)
+1. **`trim_read_excerpt`** — `path`, `query?`, `mode?` (`excerpt` | `outline` | `range`), `startLine?`, `endLine?`, `page?` (1-based physical PDF page), `slide?` (1-based physical PPTX slide), `sheet?` (XLSX sheet name), `cellRange?` (XLSX A1 cell/range, e.g. `"B10"`, `"A8:C12"`, `"10:20"`, `"A:C"`, `"Sales!A8:C12"`, `"'Q1 Sales'!B10"`), `symbol?` (named JS/TS function or class declaration; lists candidates on duplicates), `maxChars?`
+2. **`trim_search_files`** — `dir`, `query?`, `mode?` (`search` | `tree`), `extensions?`, `maxResults?`, `maxFiles?`, `offset?`, `maxChars?` (reports exact citations for PDF physical pages `p.N`, PPTX `Slide N`, and XLSX `Sheet!Cell`, plus unverified/OCR-needed/visual-media/missing-slide notices and partial scan `offset`)
+3. **`trim_compress_log`** — `text?`, `filePath?`, `maxLines?`, `refId?`, `startLine?`, `endLine?`, `charOffset?`, `maxChars?` (provide exactly one of `text`, `filePath`, or `refId`; `filePath` reads & compresses local log files server-side under `--root` and 20 MiB size limits before raw text enters model context; caches raw text in-memory under a bounded session `refId` for exact LF/CRLF/ANSI line-range and long-line continuation re-reads)
+4. **`trim_budget_check`** — `prompt`, `concise?` (complexity budget + 5-min prompt cache advice)
 5. **`trim_checkpoint`** — `action` (`save` | `load` | `list` | `delete`), `id?`, `goal?`, `decisions?`, `files?`, `next?`, `notes?`
-6. **`trim_dashboard`** — `dir?` (opens the live MCP App UI `ui://trim/dashboard.html`; when `dir` is provided, lists discovered project instruction files such as `CLAUDE.md`/`AGENTS.md`/`GEMINI.md` and their per-file & discovered-total estimated tokens)
+6. **`trim_dashboard`** — `dir?` (opens live MCP App UI `ui://trim/dashboard.html`; when `dir` is provided, lists discovered project instruction files such as `CLAUDE.md`/`AGENTS.md`/`GEMINI.md` and their per-file & discovered-total estimated tokens)
 
 **App-only Zero-Token Tools (`visibility: ["app"]`):** `trim_app_refresh`, `trim_app_delete_checkpoint`, `trim_app_clear_stats`  
 **Prompts:** `trim-dashboard`, `trim-handoff`
 
+### CLI Flags & Environment Variables
+
+- `--profile auto|claude|antigravity|gemini|chatgpt` / `TRIM_PROFILE`: choose optimization profile (default `auto`).
+- `--root <dir>` (repeatable) / `TRIM_ALLOWED_ROOTS`: enforce directory sandboxing with `realpath` symlink checks.
+- `TRIM_PDF_ENGINE=auto|pdftotext|builtin`: choose PDF extraction engine (`auto` uses Poppler `pdftotext` when available, else built-in JS fallback).
+- `TRIM_STATS_FILE`: override shared local stats JSONL path (default `~/.trim-mcp/stats.jsonl`).
+
 ---
 
-## Benchmark (`v2.10.1`)
+## Benchmark & Live Host Check
 
 Scripted local MCP stdio comparison across 1 representative fixture per task (30-page PDF `p.23` + `p.30` scan warning, 599-line TS module `symbol`, 160-line failing `pytest` log with `refId` traceback), **including** `initialize.instructions` and the 6-tool `tools/list` schema (`[est.]` local estimates; exact figures vary slightly by PDF engine/OS). See [docs/BENCHMARK.md](docs/BENCHMARK.md) for per-profile tables, log timing split (pre-context vs. in-model turn-1), and methodology limits.
 
@@ -97,13 +122,13 @@ npm run bench
 
 ## Test & Changelog
 
-69 automated tests covering PDF engines (`auto`/Poppler & `builtin`), native OOXML (`DOCX`/`PPTX`/`XLSX` including direct `slide` & `sheet`/`cellRange` reads) & `HWPX`/`HWP` parsers, JS/TS symbol lexer, CLI log compression + `refId` recovery, `filePath` security guards, dashboard per-op & per-app net aggregation, and cross-platform CI (Linux Node 22/24 & Windows Node 22).
+69 automated tests covering PDF engines (`auto`/Poppler & `builtin`), native OOXML (`DOCX`/`PPTX`/`XLSX` including direct `slide` & `sheet`/`cellRange` reads, missing-slide preservation, unverified-order guard, bounded continuation, strict `maxChars` cap) & `HWPX`/`HWP` parsers, JS/TS symbol lexer, CLI log compression + `refId` recovery, `filePath` security guards, dashboard per-op & per-app net aggregation, and cross-platform CI (Linux Node 22/24 & Windows Node 22).
 
 ```bash
 node --test trim-mcp.test.js
 ```
 
-See [CHANGELOG.md](CHANGELOG.md) for release history.
+See [CHANGELOG.md](CHANGELOG.md) for release history and [README.ko.md](README.ko.md) for the detailed Korean guide.
 
 ## License
 
