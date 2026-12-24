@@ -309,26 +309,41 @@ function extractPptxText(buf, state) {
     const slideXmlStr = slideBuf.toString('utf8');
     const hasVisualMedia = /<(?:p:pic|a:blip|p:oleObj|c:chart)\b/i.test(slideXmlStr);
     const bodyParts = [];
+    let slideStatus = 'empty';
     if (slideText) {
       bodyParts.push(slideText);
       if (hasVisualMedia) {
+        slideStatus = 'visual-media';
         bodyParts.push('[Visual media present — image/chart content not extracted; visual check recommended]');
         if (state) {
           if (!Array.isArray(state.visualSlides)) state.visualSlides = [];
           state.visualSlides.push(idx + 1);
         }
+      } else {
+        slideStatus = 'ok';
       }
     } else if (hasVisualMedia) {
+      slideStatus = 'image-only';
       bodyParts.push('(no extractable text — contains image/visual; visual check needed)');
       if (state) {
         if (!Array.isArray(state.imageOnlySlides)) state.imageOnlySlides = [];
         state.imageOnlySlides.push(idx + 1);
       }
     }
-    if (notesText) bodyParts.push(`[Notes]\n${notesText}`);
+    if (notesText) {
+      bodyParts.push(`[Notes]\n${notesText}`);
+      if (slideStatus === 'empty') slideStatus = 'ok';
+    }
     if (bodyParts.length === 0) bodyParts.push('(empty slide)');
     const blockText = sanitizeExtractedText(`## Slide ${idx + 1}\n${bodyParts.join('\n\n')}`);
-    sections.push({ slide: idx + 1, text: blockText });
+    sections.push({
+      slide: idx + 1,
+      status: slideStatus,
+      hasVisualMedia,
+      hasText: Boolean(slideText),
+      hasNotes: Boolean(notesText),
+      text: blockText,
+    });
   }
   if (state && Array.isArray(state.imageOnlySlides) && state.imageOnlySlides.length > 0) {
     state.warnings.push(`pptx-image-only-slides:slides=${state.imageOnlySlides.join(',')}`);
@@ -345,6 +360,14 @@ function extractPptxText(buf, state) {
       curLine += lineCount + 1; // +1 for the blank separator line from '\n\n'
     }
     state.slideLineRanges = slideLineRanges;
+    state.pptxSlides = sections.map((s) => ({
+      slide: s.slide,
+      status: s.status,
+      hasVisualMedia: s.hasVisualMedia,
+      hasText: s.hasText,
+      hasNotes: s.hasNotes,
+      text: s.text,
+    }));
   }
   return sections.map((s) => s.text).join('\n\n').trim();
 }
@@ -630,8 +653,11 @@ function extractXlsxText(buf, state) {
     }
   }
 
-  const MAX_ROWS_PER_SHEET = 50000;
+  const MAX_ROWS_PER_SHEET = (state && Number.isInteger(state.maxRowsPerSheet) && state.maxRowsPerSheet > 0)
+    ? state.maxRowsPerSheet
+    : 50000;
   const sections = [];
+  const xlsxSheets = [];
 
   for (const sheet of sheets) {
     const sheetBuf = getEntry(sheet.path);
@@ -640,12 +666,16 @@ function extractXlsxText(buf, state) {
     const rowEntries = [];
     let rowCount = 0;
     let lastRowNum = 0;
+    let maxParsedRowNum = 0;
+    let maxParsedColIdx = -1;
+    let rowLimitReached = false;
 
     const rowRe = /<row\b([^>]*)>([\s\S]*?)<\/row>/gi;
     let rowM;
     while ((rowM = rowRe.exec(sheetXml)) !== null) {
       rowCount += 1;
       if (rowCount > MAX_ROWS_PER_SHEET) {
+        rowLimitReached = true;
         if (state) {
           state.truncated = true;
           if (!state.warnings.includes('xlsx-row-limit')) state.warnings.push('xlsx-row-limit');
@@ -657,6 +687,7 @@ function extractXlsxText(buf, state) {
       const parsedRowNum = Number(rowAttrs.r);
       const rowNum = Number.isInteger(parsedRowNum) && parsedRowNum > 0 ? parsedRowNum : lastRowNum + 1;
       lastRowNum = rowNum;
+      if (rowNum > maxParsedRowNum) maxParsedRowNum = rowNum;
 
       const cellPairs = [];
       let nextColIdx = 0;
@@ -714,7 +745,8 @@ function extractXlsxText(buf, state) {
 
         const cleanVal = sanitizeExtractedText(String(val)).replace(/\r?\n/g, ' ').replace(/\t/g, ' ').trim();
         if (cleanVal === '') continue;
-        cellPairs.push({ ref: cellRef, val: cleanVal });
+        if (colIdx > maxParsedColIdx) maxParsedColIdx = colIdx;
+        cellPairs.push({ ref: cellRef, colIdx, val: cleanVal });
       }
 
       if (cellPairs.length > 0) {
@@ -726,6 +758,14 @@ function extractXlsxText(buf, state) {
     const headerLine = sanitizeExtractedText(`## Sheet: ${sheet.name}`);
     const bodyLines = rowEntries.length > 0 ? rowEntries : [{ row: null, cells: [], text: '(empty sheet)' }];
     sections.push({ sheet: sheet.name, headerLine, rows: bodyLines });
+    xlsxSheets.push({
+      name: sheet.name,
+      rowCount: rowEntries.length,
+      maxRow: maxParsedRowNum,
+      maxCol: maxParsedColIdx,
+      rowLimitReached,
+      rows: rowEntries,
+    });
   }
 
   const outBlocks = [];
@@ -746,7 +786,10 @@ function extractXlsxText(buf, state) {
     outBlocks.push(blockLines.join('\n'));
     curLine += 1; // blank separator line between sheets
   }
-  if (state) state.xlsxLineMeta = lineMeta;
+  if (state) {
+    state.xlsxLineMeta = lineMeta;
+    state.xlsxSheets = xlsxSheets;
+  }
   return outBlocks.join('\n\n').trim();
 }
 
@@ -3900,12 +3943,18 @@ function extractDocumentText(buf, fileName = '', options = {}) {
     var pptxSlideLineRanges = Array.isArray(pptState.slideLineRanges) ? pptState.slideLineRanges : [];
     var pptxImageOnlySlides = Array.isArray(pptState.imageOnlySlides) ? pptState.imageOnlySlides : [];
     var pptxVisualSlides = Array.isArray(pptState.visualSlides) ? pptState.visualSlides : [];
+    var pptxSlides = Array.isArray(pptState.pptxSlides) ? pptState.pptxSlides : [];
   } else if (ext === '.xlsx') {
-    const xlsState = { truncated: false, warnings: [] };
+    const xlsState = {
+      truncated: false,
+      warnings: [],
+      maxRowsPerSheet: options && options.maxXlsxRowsPerSheet,
+    };
     text = extractXlsxText(buf, xlsState);
     parserTruncated = xlsState.truncated;
     parserWarnings = xlsState.warnings;
     var xlsxLineMeta = xlsState.xlsxLineMeta || null;
+    var xlsxSheets = Array.isArray(xlsState.xlsxSheets) ? xlsState.xlsxSheets : [];
   } else if (ext === '.pdf') {
     const requestedEngine = String((options && options.pdfEngine) || process.env.TRIM_PDF_ENGINE || 'auto').toLowerCase();
     const hasBuiltinTestLimits = Boolean(
@@ -3988,9 +4037,11 @@ function extractDocumentText(buf, fileName = '', options = {}) {
     if (pptxSlideLineRanges.length > 0) result.slideLineRanges = pptxSlideLineRanges;
     if (pptxImageOnlySlides.length > 0) result.imageOnlySlides = pptxImageOnlySlides;
     if (pptxVisualSlides.length > 0) result.visualSlides = pptxVisualSlides;
+    if (pptxSlides.length > 0) result.pptxSlides = pptxSlides;
   }
-  if (ext === '.xlsx' && xlsxLineMeta) {
-    result.xlsxLineMeta = xlsxLineMeta;
+  if (ext === '.xlsx') {
+    if (xlsxLineMeta) result.xlsxLineMeta = xlsxLineMeta;
+    if (xlsxSheets.length > 0) result.xlsxSheets = xlsxSheets;
   }
   if (ext === '.pdf') {
     if (pdfEngineUsed) result.engine = pdfEngineUsed;
@@ -4023,6 +4074,8 @@ module.exports = {
   extractHwpText,
   extractPptxText,
   extractXlsxText,
+  xlsxColLettersToIndex,
+  xlsxIndexToColLetters,
   extractPdfText,
   extractPdfWithPdftotext,
   decodePdfStreamWithFilters,

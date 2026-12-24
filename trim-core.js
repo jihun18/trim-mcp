@@ -12,6 +12,8 @@ const {
   isBinaryDocumentExt,
   decodeTextBuffer,
   extractDocumentText,
+  xlsxColLettersToIndex,
+  xlsxIndexToColLetters,
 } = require('./doc-parser');
 
 const STOPWORDS = new Set([
@@ -695,7 +697,7 @@ function loadFileTextCached(filePath, options = {}) {
   const ext = normalizeExt(name);
   const pdfEngineKey = ext === '.pdf'
     ? `${String((options && options.pdfEngine) || process.env.TRIM_PDF_ENGINE || 'auto').toLowerCase()}|${options && options.pdftotextBin ? JSON.stringify(options.pdftotextBin) : (process.env.TRIM_PDFTOTEXT_BIN || '')}`
-    : '';
+    : (ext === '.xlsx' && options && options.maxXlsxRowsPerSheet ? `xlsxRows=${options.maxXlsxRowsPerSheet}` : '');
   const cacheKey = `${resolved}|${stat.mtimeMs}|${stat.size}|${pdfEngineKey}`;
   if (fileCache.has(cacheKey)) {
     const hit = fileCache.get(cacheKey);
@@ -720,12 +722,15 @@ function loadFileTextCached(filePath, options = {}) {
   let pages = null;
   let pageLineRanges = null;
   let slideLineRanges = null;
+  let pptxSlides = null;
   let xlsxLineMeta = null;
+  let xlsxSheets = null;
   if (isBinaryDocumentExt(ext)) {
     const parsed = extractDocumentText(buf, name, {
       maxChars: 2_000_000,
       pdfEngine: options && options.pdfEngine,
       pdftotextBin: options && options.pdftotextBin,
+      maxXlsxRowsPerSheet: options && options.maxXlsxRowsPerSheet,
     });
     rawText = parsed && parsed.text ? parsed.text : '';
     format = (parsed && parsed.format) || format;
@@ -739,7 +744,9 @@ function loadFileTextCached(filePath, options = {}) {
     pages = (parsed && Array.isArray(parsed.pages) && parsed.pages.length > 0) ? parsed.pages : null;
     pageLineRanges = (parsed && Array.isArray(parsed.pageLineRanges) && parsed.pageLineRanges.length > 0) ? parsed.pageLineRanges : null;
     slideLineRanges = (parsed && Array.isArray(parsed.slideLineRanges) && parsed.slideLineRanges.length > 0) ? parsed.slideLineRanges : null;
+    pptxSlides = (parsed && Array.isArray(parsed.pptxSlides) && parsed.pptxSlides.length > 0) ? parsed.pptxSlides : null;
     xlsxLineMeta = (parsed && parsed.xlsxLineMeta && typeof parsed.xlsxLineMeta === 'object') ? parsed.xlsxLineMeta : null;
+    xlsxSheets = (parsed && Array.isArray(parsed.xlsxSheets) && parsed.xlsxSheets.length > 0) ? parsed.xlsxSheets : null;
   } else {
     const decoded = decodeTextBuffer(buf);
     rawText = decoded.text;
@@ -764,7 +771,9 @@ function loadFileTextCached(filePath, options = {}) {
     pages,
     pageLineRanges,
     slideLineRanges,
+    pptxSlides,
     xlsxLineMeta,
+    xlsxSheets,
   };
   fileCache.set(cacheKey, entry);
   if (fileCache.size > FILE_CACHE_MAX) {
@@ -1411,14 +1420,396 @@ function extractJsTsSymbolDeclarations(sourceText) {
   return decls;
 }
 
+function parseXlsxSheetAndRange(sheetOpt, cellRangeOpt) {
+  const MAX_XLSX_ROW = 1048576;
+  const MAX_XLSX_COL = 16383; // XFD
+  let explicitSheet = sheetOpt !== undefined && sheetOpt !== null ? String(sheetOpt).trim() : '';
+  const rawCellRange = cellRangeOpt !== undefined && cellRangeOpt !== null ? String(cellRangeOpt).trim() : '';
+
+  let embeddedSheet = '';
+  let rangePart = rawCellRange;
+  if (rawCellRange) {
+    const quotedM = rawCellRange.match(/^'((?:[^']|'')+)'!(.+)$/);
+    if (quotedM) {
+      embeddedSheet = quotedM[1].replace(/''/g, "'");
+      rangePart = quotedM[2].trim();
+    } else if (rawCellRange.includes('!')) {
+      const bangIdx = rawCellRange.indexOf('!');
+      embeddedSheet = rawCellRange.slice(0, bangIdx).trim();
+      rangePart = rawCellRange.slice(bangIdx + 1).trim();
+      if (!embeddedSheet || !rangePart) {
+        throw new Error(`Invalid cellRange "${rawCellRange}": expected e.g. "B10", "A1:D20", "매출!B10", or "'Q1 Sales'!A1:C10".`);
+      }
+    }
+  }
+
+  if (explicitSheet && embeddedSheet && explicitSheet.toLowerCase() !== embeddedSheet.toLowerCase()) {
+    throw new Error(`Conflicting sheet names: sheet="${explicitSheet}" vs cellRange sheet="${embeddedSheet}".`);
+  }
+  const sheetName = explicitSheet || embeddedSheet || '';
+
+  if (!rangePart) {
+    return {
+      sheetName,
+      hasRange: false,
+      kind: 'sheet',
+      startRow: 1,
+      endRow: null,
+      startCol: 0,
+      endCol: null,
+      label: 'all rows',
+    };
+  }
+
+  const cleanRange = rangePart.replace(/\$/g, '').trim();
+  const singleCellM = cleanRange.match(/^([A-Za-z]{1,3})(\d+)$/);
+  if (singleCellM) {
+    const col = xlsxColLettersToIndex(singleCellM[1]);
+    const row = Number(singleCellM[2]);
+    if (col < 0 || col > MAX_XLSX_COL || !Number.isInteger(row) || row < 1 || row > MAX_XLSX_ROW) {
+      throw new Error(`Invalid cellRange "${rawCellRange}": cell coordinate out of Excel bounds.`);
+    }
+    const normLabel = `${xlsxIndexToColLetters(col)}${row}`;
+    return {
+      sheetName,
+      hasRange: true,
+      kind: 'cell',
+      startRow: row,
+      endRow: row,
+      startCol: col,
+      endCol: col,
+      label: normLabel,
+    };
+  }
+
+  const rectM = cleanRange.match(/^([A-Za-z]{1,3})(\d+):([A-Za-z]{1,3})(\d+)$/);
+  if (rectM) {
+    const c1 = xlsxColLettersToIndex(rectM[1]);
+    const r1 = Number(rectM[2]);
+    const c2 = xlsxColLettersToIndex(rectM[3]);
+    const r2 = Number(rectM[4]);
+    if (
+      c1 < 0 || c1 > MAX_XLSX_COL || c2 < 0 || c2 > MAX_XLSX_COL ||
+      !Number.isInteger(r1) || r1 < 1 || r1 > MAX_XLSX_ROW ||
+      !Number.isInteger(r2) || r2 < 1 || r2 > MAX_XLSX_ROW
+    ) {
+      throw new Error(`Invalid cellRange "${rawCellRange}": range coordinates out of Excel bounds.`);
+    }
+    const startCol = Math.min(c1, c2);
+    const endCol = Math.max(c1, c2);
+    const startRow = Math.min(r1, r2);
+    const endRow = Math.max(r1, r2);
+    const normLabel = `${xlsxIndexToColLetters(startCol)}${startRow}:${xlsxIndexToColLetters(endCol)}${endRow}`;
+    return {
+      sheetName,
+      hasRange: true,
+      kind: 'rect',
+      startRow,
+      endRow,
+      startCol,
+      endCol,
+      label: normLabel,
+    };
+  }
+
+  const rowRangeM = cleanRange.match(/^(\d+)(?::(\d+))?$/);
+  if (rowRangeM) {
+    const r1 = Number(rowRangeM[1]);
+    const r2 = rowRangeM[2] ? Number(rowRangeM[2]) : r1;
+    if (!Number.isInteger(r1) || r1 < 1 || r1 > MAX_XLSX_ROW || !Number.isInteger(r2) || r2 < 1 || r2 > MAX_XLSX_ROW) {
+      throw new Error(`Invalid cellRange "${rawCellRange}": row range out of Excel bounds.`);
+    }
+    const startRow = Math.min(r1, r2);
+    const endRow = Math.max(r1, r2);
+    return {
+      sheetName,
+      hasRange: true,
+      kind: 'rows',
+      startRow,
+      endRow,
+      startCol: 0,
+      endCol: null,
+      label: startRow === endRow ? `${startRow}:${startRow}` : `${startRow}:${endRow}`,
+    };
+  }
+
+  const colRangeM = cleanRange.match(/^([A-Za-z]{1,3}):([A-Za-z]{1,3})$/);
+  if (colRangeM) {
+    const c1 = xlsxColLettersToIndex(colRangeM[1]);
+    const c2 = xlsxColLettersToIndex(colRangeM[2]);
+    if (c1 < 0 || c1 > MAX_XLSX_COL || c2 < 0 || c2 > MAX_XLSX_COL) {
+      throw new Error(`Invalid cellRange "${rawCellRange}": column range out of Excel bounds.`);
+    }
+    const startCol = Math.min(c1, c2);
+    const endCol = Math.max(c1, c2);
+    return {
+      sheetName,
+      hasRange: true,
+      kind: 'cols',
+      startRow: 1,
+      endRow: null,
+      startCol,
+      endCol,
+      label: `${xlsxIndexToColLetters(startCol)}:${xlsxIndexToColLetters(endCol)}`,
+    };
+  }
+
+  throw new Error(`Invalid cellRange "${rawCellRange}": expected A1 notation such as "B10", "A1:D20", "10:20", "A:C", or "Sheet!A1:D20".`);
+}
+
 function readFileExcerpt(filePath, query = '', maxChars = 4800, options = {}) {
   const loaded = loadFileTextCached(filePath, options);
   const hasPageParam = options && options.page !== undefined && options.page !== null && options.page !== '';
   const hasSymbolParam = options && options.symbol !== undefined && options.symbol !== null && String(options.symbol).trim() !== '';
-  if (hasPageParam && hasSymbolParam) {
-    throw new Error('Provide either "page" (PDF) or "symbol" (JS/TS), not both.');
+  const hasSlideParam = options && options.slide !== undefined && options.slide !== null && options.slide !== '';
+  const hasSheetParam = options && options.sheet !== undefined && options.sheet !== null && String(options.sheet).trim() !== '';
+  const hasCellRangeParam = options && options.cellRange !== undefined && options.cellRange !== null && String(options.cellRange).trim() !== '';
+  const hasXlsxParam = hasSheetParam || hasCellRangeParam;
+
+  const directSelectorCount = [hasPageParam, hasSymbolParam, hasSlideParam, hasXlsxParam].filter(Boolean).length;
+  if (directSelectorCount > 1) {
+    throw new Error('Provide only one direct selector among "page" (PDF), "slide" (PPTX), "sheet"/"cellRange" (XLSX), or "symbol" (JS/TS), not both.');
   }
-  const mode = hasPageParam ? 'page' : (hasSymbolParam ? 'symbol' : String(options.mode || 'excerpt').toLowerCase());
+  const mode = hasPageParam
+    ? 'page'
+    : (hasSlideParam
+        ? 'slide'
+        : (hasXlsxParam
+            ? 'xlsx-range'
+            : (hasSymbolParam ? 'symbol' : String(options.mode || 'excerpt').toLowerCase())));
+
+  if (hasSlideParam) {
+    const slideNum = Number(options.slide);
+    if (!Number.isInteger(slideNum) || slideNum < 1) {
+      throw new Error(`Invalid slide "${options.slide}": must be a 1-based physical slide integer.`);
+    }
+    if (loaded.ext !== '.pptx') {
+      throw new Error(`slide option is only supported for PPTX files: ${loaded.file}`);
+    }
+    if (!Array.isArray(loaded.pptxSlides) || loaded.pptxSlides.length === 0) {
+      const reason = loaded.docWarning ? ` (${loaded.docWarning})` : '';
+      throw new Error(`No slides available in ${loaded.file}${reason}`);
+    }
+    if (slideNum > loaded.pptxSlides.length) {
+      throw new Error(`Slide ${slideNum} out of range (1..${loaded.pptxSlides.length}) for ${loaded.file}`);
+    }
+    const rec = loaded.pptxSlides[slideNum - 1];
+    const limit = Math.max(200, Math.min(20000, Number(maxChars) || 4800));
+    const rawSlideText = rec.text || '';
+    let outText = rawSlideText;
+    let charTruncated = false;
+    if (outText.length > limit) {
+      let cut = limit;
+      if (cut > 0 && cut < outText.length) {
+        const c = outText.charCodeAt(cut - 1);
+        if (c >= 0xD800 && c <= 0xDBFF) cut -= 1;
+      }
+      outText = outText.slice(0, cut) + '\n... (slide text truncated)';
+      charTruncated = true;
+    }
+    const origLen = loaded.rawText.length || rawSlideText.length;
+    const savedPct = origLen > 0 ? Math.max(0, Math.round((1 - outText.length / origLen) * 100)) : 0;
+    const slideWarning = rec.status === 'image-only'
+      ? `pptx-image-only-slides:slides=${slideNum}`
+      : (rec.status === 'visual-media' ? `pptx-visual-media-slides:slides=${slideNum}` : null);
+    // Preserve unlocated document-level warnings (without `:slides=`) without leaking other slides' warnings
+    const docLevelWarnings = loaded.docWarning
+      ? String(loaded.docWarning)
+          .split(/\s*;\s*/)
+          .filter((w) => w && !/:slides=/.test(w))
+      : [];
+    const warningParts = [];
+    if (slideWarning) warningParts.push(slideWarning);
+    for (const dw of docLevelWarnings) {
+      if (!warningParts.includes(dw)) warningParts.push(dw);
+    }
+    const combinedWarning = warningParts.length > 0 ? warningParts.join('; ') : null;
+    const out = {
+      file: loaded.file,
+      path: loaded.path,
+      format: loaded.format,
+      encoding: loaded.encoding,
+      mode: 'slide',
+      cached: loaded.cached,
+      slide: slideNum,
+      totalSlides: loaded.pptxSlides.length,
+      slideStatus: rec.status,
+      hasVisualMedia: Boolean(rec.hasVisualMedia),
+      text: outText,
+      sliced: loaded.pptxSlides.length > 1 || charTruncated,
+      truncated: Boolean(charTruncated || docLevelWarnings.length > 0),
+      originalChars: origLen,
+      outputChars: outText.length,
+      savedPct,
+    };
+    if (combinedWarning) out.warning = combinedWarning;
+    if (docLevelWarnings.length > 0) out.docWarning = docLevelWarnings.join('; ');
+    return out;
+  }
+
+  if (hasXlsxParam) {
+    if (loaded.ext !== '.xlsx') {
+      throw new Error(`sheet/cellRange options are only supported for XLSX files: ${loaded.file}`);
+    }
+    if (!Array.isArray(loaded.xlsxSheets) || loaded.xlsxSheets.length === 0) {
+      const reason = loaded.docWarning ? ` (${loaded.docWarning})` : '';
+      throw new Error(`No sheets available in ${loaded.file}${reason}`);
+    }
+    const parsedReq = parseXlsxSheetAndRange(options.sheet, options.cellRange);
+    const availableNames = loaded.xlsxSheets.map((s) => s.name);
+    let sheetObj = null;
+    if (parsedReq.sheetName) {
+      const targetRaw = parsedReq.sheetName;
+      const unquoted = (targetRaw.startsWith("'") && targetRaw.endsWith("'") && targetRaw.length >= 2)
+        ? targetRaw.slice(1, -1).replace(/''/g, "'")
+        : targetRaw;
+      sheetObj = loaded.xlsxSheets.find((s) => s.name === targetRaw || s.name === unquoted) || null;
+      if (!sheetObj) {
+        const ciMatches = loaded.xlsxSheets.filter(
+          (s) => s.name.toLowerCase() === targetRaw.toLowerCase() || s.name.toLowerCase() === unquoted.toLowerCase()
+        );
+        if (ciMatches.length === 1) sheetObj = ciMatches[0];
+      }
+      if (!sheetObj) {
+        throw new Error(`Sheet "${parsedReq.sheetName}" not found in ${loaded.file}. Available sheets: ${availableNames.join(', ')}`);
+      }
+    } else if (loaded.xlsxSheets.length === 1) {
+      sheetObj = loaded.xlsxSheets[0];
+    } else {
+      throw new Error(`Multiple sheets in ${loaded.file}; specify "sheet" or "Sheet!Range". Available sheets: ${availableNames.join(', ')}`);
+    }
+
+    const { startRow, endRow, startCol, endCol, label: rangeLabel } = parsedReq;
+    const matchedRows = [];
+    for (const r of sheetObj.rows) {
+      if (r.row < startRow) continue;
+      if (endRow !== null && r.row > endRow) continue;
+      const filteredCells = r.cells.filter((c) => {
+        const colIdx = Number.isInteger(c.colIdx) ? c.colIdx : xlsxColLettersToIndex((c.ref.match(/^([A-Za-z]+)/) || [])[1]);
+        if (colIdx < startCol) return false;
+        if (endCol !== null && colIdx > endCol) return false;
+        return true;
+      });
+      if (filteredCells.length === 0) continue;
+      matchedRows.push({
+        row: r.row,
+        lineText: `[R${r.row}] ${filteredCells.map((c) => `${c.ref}=${c.val}`).join('\t')}`,
+      });
+    }
+
+    // Distinguish verified-empty ranges from unverified ranges (row-limit / ZIP / encryption)
+    const rowLimitAffectsRange = Boolean(
+      sheetObj.rowLimitReached && (endRow === null || endRow > sheetObj.maxRow)
+    );
+    const docLevelWarnings = loaded.docWarning
+      ? String(loaded.docWarning)
+          .split(/\s*;\s*/)
+          .filter((w) => w && w !== 'xlsx-row-limit')
+      : [];
+    const warningParts = [];
+    if (rowLimitAffectsRange) warningParts.push('xlsx-row-limit');
+    for (const dw of docLevelWarnings) {
+      if (!warningParts.includes(dw)) warningParts.push(dw);
+    }
+    const combinedWarning = warningParts.length > 0 ? warningParts.join('; ') : null;
+    const hasUnverifiedWarning = warningParts.length > 0;
+
+    const buildNextCellRange = (nextRowNum) => {
+      const boundEndRow = endRow !== null ? endRow : Math.max(nextRowNum, sheetObj.maxRow || nextRowNum);
+      if (endCol !== null) {
+        return `${xlsxIndexToColLetters(startCol)}${nextRowNum}:${xlsxIndexToColLetters(endCol)}${boundEndRow}`;
+      }
+      return `${nextRowNum}:${boundEndRow}`;
+    };
+
+    const limit = Math.max(200, Math.min(20000, Number(maxChars) || 4800));
+    const header = `## Sheet: ${sheetObj.name} (${rangeLabel})`;
+    const footerReserve = 170;
+    const bodyBudget = Math.max(80, limit - header.length - footerReserve);
+
+    const emittedLines = [];
+    let bodyLen = 0;
+    let charTruncated = false;
+    let oversizedRow = null;
+    let nextHint = null;
+
+    if (matchedRows.length === 0) {
+      const emptyMsg = hasUnverifiedWarning
+        ? `(no non-empty cells extracted in ${sheetObj.name}!${rangeLabel} — range could not be fully verified due to ${warningParts.join(', ')})`
+        : `(no non-empty cells in ${sheetObj.name}!${rangeLabel})`;
+      emittedLines.push(emptyMsg);
+    } else {
+      for (let i = 0; i < matchedRows.length; i++) {
+        const line = matchedRows[i].lineText;
+        const addLen = (emittedLines.length === 0 ? 0 : 1) + line.length;
+        if (emittedLines.length > 0 && bodyLen + addLen > bodyBudget) {
+          charTruncated = true;
+          nextHint = {
+            sheet: sheetObj.name,
+            cellRange: buildNextCellRange(matchedRows[i].row),
+          };
+          break;
+        }
+        if (emittedLines.length === 0 && line.length > bodyBudget) {
+          let cut = Math.max(40, bodyBudget - 4);
+          if (cut > 0 && cut < line.length) {
+            const c = line.charCodeAt(cut - 1);
+            if (c >= 0xD800 && c <= 0xDBFF) cut -= 1;
+          }
+          emittedLines.push(line.slice(0, cut) + ' ...');
+          charTruncated = true;
+          oversizedRow = matchedRows[i].row;
+          if (i + 1 < matchedRows.length) {
+            nextHint = {
+              sheet: sheetObj.name,
+              cellRange: buildNextCellRange(matchedRows[i + 1].row),
+            };
+          }
+          break;
+        }
+        emittedLines.push(line);
+        bodyLen += addLen;
+      }
+    }
+
+    let outText = `${header}\n${emittedLines.join('\n')}`;
+    if (oversizedRow !== null) {
+      const subseqPart = nextHint
+        ? ` Remaining rows: next: sheet="${nextHint.sheet}", cellRange="${nextHint.cellRange}"`
+        : '';
+      outText += `\n\n[TRUNCATED: Row ${oversizedRow} exceeds maxChars (${limit}); narrow cellRange to fewer columns for R${oversizedRow} or increase maxChars.${subseqPart}]`;
+    } else if (charTruncated && nextHint) {
+      outText += `\n\n[TRUNCATED: more rows remain in requested range — next: sheet="${nextHint.sheet}", cellRange="${nextHint.cellRange}"]`;
+    }
+
+    const origLen = loaded.rawText.length || outText.length;
+    const savedPct = origLen > 0 ? Math.max(0, Math.round((1 - outText.length / origLen) * 100)) : 0;
+    const out = {
+      file: loaded.file,
+      path: loaded.path,
+      format: loaded.format,
+      encoding: loaded.encoding,
+      mode: 'xlsx-range',
+      cached: loaded.cached,
+      sheet: sheetObj.name,
+      totalSheets: loaded.xlsxSheets.length,
+      cellRange: rangeLabel,
+      matchedRows: matchedRows.length === 0 ? 0 : emittedLines.length,
+      totalMatchedRows: matchedRows.length,
+      empty: matchedRows.length === 0,
+      text: outText,
+      sliced: true,
+      truncated: Boolean(charTruncated || hasUnverifiedWarning),
+      originalChars: origLen,
+      outputChars: outText.length,
+      savedPct,
+    };
+    if (oversizedRow !== null) out.oversizedRow = oversizedRow;
+    if (nextHint) out.next = nextHint;
+    if (combinedWarning) out.warning = combinedWarning;
+    if (docLevelWarnings.length > 0) out.docWarning = docLevelWarnings.join('; ');
+    return out;
+  }
 
   if (hasSymbolParam) {
     const symbolName = String(options.symbol).trim();

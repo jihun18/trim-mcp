@@ -465,7 +465,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.13.3');
+    assert.equal(initRes.result.serverInfo.version, '2.14.0');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -5901,6 +5901,360 @@ test('v2.13.2 Office edge fixes: Excel elapsed durations ([h]:mm:ss -> 36:00:00,
       const mcpPpt = (await wait(2)).result.content[0].text;
       assert.ok(mcpPpt.includes('Quarterly sales'), mcpPpt);
       assert.ok(mcpPpt.includes('Slide 1 contains image/chart media not searched as text'), mcpPpt);
+    } finally {
+      child.kill();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.14.0 PPTX direct slide read: search Slide N -> slide jump, strict per-slide warning isolation, and doc-level warning preservation', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v2140-pptx-'));
+
+  const buildZip = (fileMap, corruptEntries = new Set()) => {
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+    for (const [name, content] of Object.entries(fileMap)) {
+      const nameBuf = Buffer.from(name, 'utf8');
+      const rawBuf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
+      const compBuf = corruptEntries.has(name) ? Buffer.from('not-valid-deflate-bytes', 'utf8') : zlib.deflateRawSync(rawBuf);
+      const localHdr = Buffer.alloc(30);
+      localHdr.writeUInt32LE(0x04034b50, 0);
+      localHdr.writeUInt16LE(20, 4);
+      localHdr.writeUInt16LE(8, 8);
+      localHdr.writeUInt32LE(compBuf.length, 18);
+      localHdr.writeUInt32LE(rawBuf.length, 22);
+      localHdr.writeUInt16LE(nameBuf.length, 26);
+      localParts.push(localHdr, nameBuf, compBuf);
+
+      const cdHdr = Buffer.alloc(46);
+      cdHdr.writeUInt32LE(0x02014b50, 0);
+      cdHdr.writeUInt16LE(20, 4);
+      cdHdr.writeUInt16LE(20, 6);
+      cdHdr.writeUInt16LE(8, 10);
+      cdHdr.writeUInt32LE(compBuf.length, 20);
+      cdHdr.writeUInt32LE(rawBuf.length, 24);
+      cdHdr.writeUInt16LE(nameBuf.length, 28);
+      cdHdr.writeUInt32LE(offset, 42);
+      centralParts.push(cdHdr, nameBuf);
+
+      offset += 30 + nameBuf.length + compBuf.length;
+    }
+    const cdBuf = Buffer.concat(centralParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(Object.keys(fileMap).length, 8);
+    eocd.writeUInt16LE(Object.keys(fileMap).length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...localParts, cdBuf, eocd]);
+  };
+
+  try {
+    const deckFiles = {
+      'ppt/presentation.xml': `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/><p:sldId id="258" r:id="rId3"/><p:sldId id="259" r:id="rId4"/></p:sldIdLst></p:presentation>`,
+      'ppt/_rels/presentation.xml.rels': `<Relationships><Relationship Id="rId1" Target="slides/slide1.xml"/><Relationship Id="rId2" Target="slides/slide2.xml"/><Relationship Id="rId3" Target="slides/slide3.xml"/><Relationship Id="rId4" Target="slides/slide4.xml"/></Relationships>`,
+      'ppt/slides/slide1.xml': `<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Roadmap milestone</a:t></a:r></a:p></p:txBody></p:sp><a:tbl><a:tr><a:tc><a:txBody><a:p><a:r><a:t>Budget</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>42000</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl></p:spTree></p:cSld></p:sld>`,
+      'ppt/slides/_rels/slide1.xml.rels': `<Relationships><Relationship Id="rIdN1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/></Relationships>`,
+      'ppt/notesSlides/notesSlide1.xml': `<p:notes><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>발표 메모: 3분기 확정 예산</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:nvPr><p:ph type="sldNum"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>1</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>`,
+      'ppt/slides/slide2.xml': `<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Quarterly chart overview</a:t></a:r></a:p></p:txBody></p:sp><p:pic><p:blipFill><a:blip r:embed="rIdImg1"/></p:blipFill></p:pic></p:spTree></p:cSld></p:sld>`,
+      'ppt/slides/slide3.xml': `<p:sld><p:cSld><p:spTree><p:pic><p:blipFill><a:blip r:embed="rIdImg2"/></p:blipFill></p:pic></p:spTree></p:cSld></p:sld>`,
+      'ppt/slides/slide4.xml': `<p:sld><p:cSld><p:spTree></p:spTree></p:cSld></p:sld>`,
+    };
+    const corruptDeckFiles = {
+      'ppt/presentation.xml': `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>`,
+      'ppt/_rels/presentation.xml.rels': `<Relationships><Relationship Id="rId1" Target="slides/slide1.xml"/></Relationships>`,
+      'ppt/slides/slide1.xml': `<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Clean slide text with damaged archive entry</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+      'ppt/media/corrupt-extra.xml': '<extra>broken</extra>',
+    };
+
+    const dir = path.join(tmpDir, 'decks');
+    fs.mkdirSync(dir, { recursive: true });
+    const pptxPath = path.join(dir, 'plan.pptx');
+    const corruptPptxPath = path.join(dir, 'damaged.pptx');
+    fs.writeFileSync(pptxPath, buildZip(deckFiles));
+    fs.writeFileSync(corruptPptxPath, buildZip(corruptDeckFiles, new Set(['ppt/media/corrupt-extra.xml'])));
+
+    // 1. Search -> Slide 1 citation -> direct readFileExcerpt({ slide: 1 })
+    const s = searchFiles(dir, '3분기 확정 예산');
+    assert.equal(s.matchedFiles, 1);
+    const slideCiteM = s.text.match(/\(Slide (\d+)\)/);
+    assert.ok(slideCiteM, `Search must cite Slide N:\n${s.text}`);
+    const citedSlide = Number(slideCiteM[1]);
+    assert.equal(citedSlide, 1);
+
+    const s1 = readFileExcerpt(pptxPath, '', 4800, { slide: citedSlide });
+    assert.equal(s1.mode, 'slide');
+    assert.equal(s1.slide, 1);
+    assert.equal(s1.totalSlides, 4);
+    assert.equal(s1.slideStatus, 'ok');
+    assert.equal(s1.warning, undefined, 'Clean Slide 1 must NOT inherit warnings from Slides 2-3');
+    assert.equal(s1.truncated, false);
+    assert.ok(s1.text.includes('Roadmap milestone') && s1.text.includes('Budget\t42000') && s1.text.includes('발표 메모: 3분기 확정 예산'), s1.text);
+
+    // 2. Slide 2 (mixed visual-media), Slide 3 (image-only), Slide 4 (empty) — each strictly isolated
+    const s2 = readFileExcerpt(pptxPath, '', 4800, { slide: 2 });
+    assert.equal(s2.slideStatus, 'visual-media');
+    assert.equal(s2.warning, 'pptx-visual-media-slides:slides=2');
+    assert.ok(!String(s2.warning).includes('slides=3'));
+
+    const s3 = readFileExcerpt(pptxPath, '', 4800, { slide: 3 });
+    assert.equal(s3.slideStatus, 'image-only');
+    assert.equal(s3.warning, 'pptx-image-only-slides:slides=3');
+
+    const s4 = readFileExcerpt(pptxPath, '', 4800, { slide: 4 });
+    assert.equal(s4.slideStatus, 'empty');
+    assert.equal(s4.warning, undefined);
+    assert.ok(s4.text.includes('(empty slide)'), s4.text);
+
+    // 3. Unlocated document-level ZIP warning MUST be preserved on direct slide read
+    const damagedSlide1 = readFileExcerpt(corruptPptxPath, '', 4800, { slide: 1 });
+    assert.equal(damagedSlide1.slideStatus, 'ok');
+    assert.equal(damagedSlide1.truncated, true);
+    assert.ok(damagedSlide1.warning && damagedSlide1.warning.includes('zip-entry-corrupt'), `Must preserve unlocated doc warning: ${damagedSlide1.warning}`);
+    assert.ok(damagedSlide1.text.includes('Clean slide text with damaged archive entry'), damagedSlide1.text);
+
+    // 4. Validation errors (mutual exclusivity & out of range)
+    assert.throws(() => readFileExcerpt(pptxPath, '', 4800, { slide: 1, page: 1 }), /only one direct selector/i);
+    assert.throws(() => readFileExcerpt(pptxPath, '', 4800, { slide: 99 }), /out of range/i);
+
+    // 5. Live MCP stdio E2E: search -> slide jump, clean slide 1 has NO visual warning, slide 2 has visual warning
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: path.join(tmpDir, 'cp.json'), TRIM_STATS_FILE: path.join(tmpDir, 'stats.jsonl') },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (c) => {
+      buf += c.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (m) => child.stdin.write(`${JSON.stringify(m)}\n`);
+    const wait = (id) => new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      const iv = setInterval(() => {
+        const hit = responses.find((r) => r.id === id);
+        if (hit) { clearInterval(iv); resolve(hit); }
+        else if (Date.now() - t0 > 5000) { clearInterval(iv); reject(new Error(`Timeout id=${id}`)); }
+      }, 15);
+    });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'codex', version: '1.0' } } });
+      await wait(1);
+
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+      const toolsList = (await wait(2)).result.tools;
+      const modelTools = toolsList.filter((t) => !(t._meta && t._meta.ui && Array.isArray(t._meta.ui.visibility) && t._meta.ui.visibility.length === 1 && t._meta.ui.visibility[0] === 'app'));
+      assert.equal(modelTools.length, 6, 'Must remain strictly 6 model-visible MCP tools');
+      const readTool = modelTools.find((t) => t.name === 'trim_read_excerpt');
+      assert.ok(readTool.inputSchema.properties.slide && readTool.inputSchema.properties.sheet && readTool.inputSchema.properties.cellRange);
+
+      send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: pptxPath, slide: 1 } } });
+      const mcpS1 = (await wait(3)).result.content[0].text;
+      assert.ok(mcpS1.includes('TRIM Slide:') && mcpS1.includes('Slide 1/4 · status=ok'), mcpS1);
+      assert.ok(mcpS1.includes('발표 메모: 3분기 확정 예산'), mcpS1);
+      assert.ok(!mcpS1.includes('WARNING') && !mcpS1.includes('image/chart') && !mcpS1.includes('Slide 2'), `Clean Slide 1 MCP response must not carry Slide 2/3 warnings:\n${mcpS1}`);
+
+      send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: pptxPath, slide: 2 } } });
+      const mcpS2 = (await wait(4)).result.content[0].text;
+      assert.ok(mcpS2.includes('Slide 2/4 · status=visual-media') && mcpS2.includes('pptx-visual-media-slides:slides=2'), mcpS2);
+
+      send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: corruptPptxPath, slide: 1 } } });
+      const mcpDamaged = (await wait(5)).result.content[0].text;
+      assert.ok(mcpDamaged.includes('zip-entry-corrupt') && mcpDamaged.includes('Clean slide text with damaged archive entry'), mcpDamaged);
+    } finally {
+      child.kill();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.14.0 XLSX direct sheet/cellRange read: search Sheet!Cell -> jump, bounded continuation, oversized row no-loop, confirmed-empty vs row-limit', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v2140-xlsx-'));
+
+  const buildZip = (fileMap) => {
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+    for (const [name, content] of Object.entries(fileMap)) {
+      const nameBuf = Buffer.from(name, 'utf8');
+      const rawBuf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
+      const compBuf = zlib.deflateRawSync(rawBuf);
+      const localHdr = Buffer.alloc(30);
+      localHdr.writeUInt32LE(0x04034b50, 0);
+      localHdr.writeUInt16LE(20, 4);
+      localHdr.writeUInt16LE(8, 8);
+      localHdr.writeUInt32LE(compBuf.length, 18);
+      localHdr.writeUInt32LE(rawBuf.length, 22);
+      localHdr.writeUInt16LE(nameBuf.length, 26);
+      localParts.push(localHdr, nameBuf, compBuf);
+
+      const cdHdr = Buffer.alloc(46);
+      cdHdr.writeUInt32LE(0x02014b50, 0);
+      cdHdr.writeUInt16LE(20, 4);
+      cdHdr.writeUInt16LE(20, 6);
+      cdHdr.writeUInt16LE(8, 10);
+      cdHdr.writeUInt32LE(compBuf.length, 20);
+      cdHdr.writeUInt32LE(rawBuf.length, 24);
+      cdHdr.writeUInt16LE(nameBuf.length, 28);
+      cdHdr.writeUInt32LE(offset, 42);
+      centralParts.push(cdHdr, nameBuf);
+
+      offset += 30 + nameBuf.length + compBuf.length;
+    }
+    const cdBuf = Buffer.concat(centralParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(Object.keys(fileMap).length, 8);
+    eocd.writeUInt16LE(Object.keys(fileMap).length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...localParts, cdBuf, eocd]);
+  };
+
+  try {
+    const longDesc = 'WIDE_ROW_SEGMENT_'.repeat(20); // 340 chars — exceeds maxChars=240 on a single row
+    const xlsxBuf = buildZip({
+      'xl/workbook.xml': `<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="매출" sheetId="1" r:id="rIdS1"/><sheet name="Q1 Sales" sheetId="2" r:id="rIdS2"/></sheets></workbook>`,
+      'xl/_rels/workbook.xml.rels': `<Relationships><Relationship Id="rIdS1" Target="worksheets/sheet1.xml"/><Relationship Id="rIdS2" Target="worksheets/sheet2.xml"/></Relationships>`,
+      'xl/styles.xml': `<styleSheet><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>`,
+      'xl/worksheets/sheet1.xml': `<worksheet><sheetData>
+        <row r="7"><c r="A7" t="inlineStr"><is><t>OUTSIDE_ROW_7</t></is></c><c r="B7"><v>700</v></c></row>
+        <row r="8"><c r="A8" t="inlineStr"><is><t>ItemAlpha-Row08-Desc</t></is></c><c r="B8"><v>51000</v></c><c r="C8" s="1"><v>46377</v></c><c r="D8" t="inlineStr"><is><t>OUTSIDE_COL_D_R8</t></is></c></row>
+        <row r="9"><c r="A9" t="inlineStr"><is><t>ItemBeta-Row09-Desc</t></is></c><c r="B9"><v>62000</v></c><c r="C9" s="1"><v>46378</v></c><c r="D9" t="inlineStr"><is><t>OUTSIDE_COL_D_R9</t></is></c></row>
+        <row r="10"><c r="A10" t="inlineStr"><is><t>ItemGamma-Row10-Desc</t></is></c><c r="B10"><v>72000</v></c><c r="C10" s="1"><v>46379</v></c><c r="D10" t="inlineStr"><is><t>OUTSIDE_COL_D_R10</t></is></c></row>
+        <row r="11"><c r="A11" t="inlineStr"><is><t>ItemDelta-Row11-Desc</t></is></c><c r="B11"><v>83000</v></c><c r="C11" s="1"><v>46380</v></c><c r="D11" t="inlineStr"><is><t>OUTSIDE_COL_D_R11</t></is></c></row>
+        <row r="12"><c r="A12" t="inlineStr"><is><t>ItemEpsilon-Row12-Desc</t></is></c><c r="B12"><v>94000</v></c><c r="C12" s="1"><v>46381</v></c><c r="D12" t="inlineStr"><is><t>OUTSIDE_COL_D_R12</t></is></c></row>
+        <row r="13"><c r="A13" t="inlineStr"><is><t>OUTSIDE_ROW_13</t></is></c><c r="B13"><v>999999</v></c></row>
+        <row r="20"><c r="A20" t="inlineStr"><is><t>${longDesc}</t></is></c><c r="B20"><v>2001</v></c><c r="C20"><v>2002</v></c><c r="D20"><v>2003</v></c></row>
+        <row r="21"><c r="A21" t="inlineStr"><is><t>Row21AfterOversized</t></is></c><c r="B21"><v>2100</v></c></row>
+      </sheetData></worksheet>`,
+      'xl/worksheets/sheet2.xml': `<worksheet><sheetData>
+        <row r="1"><c r="A1" t="inlineStr"><is><t>Region</t></is></c><c r="B1" t="inlineStr"><is><t>Total</t></is></c></row>
+        <row r="2"><c r="A2" t="inlineStr"><is><t>Seoul</t></is></c><c r="B2"><v>99000</v></c></row>
+      </sheetData></worksheet>`,
+    });
+
+    const dir = path.join(tmpDir, 'sheets');
+    fs.mkdirSync(dir, { recursive: true });
+    const xlsxPath = path.join(dir, 'ledger.xlsx');
+    fs.writeFileSync(xlsxPath, xlsxBuf);
+
+    // 1. Search -> 매출!B10 citation -> pass citation directly as cellRange
+    const searchRes = searchFiles(dir, '72000');
+    assert.equal(searchRes.matchedFiles, 1);
+    const cellCiteM = searchRes.text.match(/(매출![A-Z]+\d+)/);
+    assert.ok(cellCiteM, `Search must cite 매출!B10:\n${searchRes.text}`);
+    assert.equal(cellCiteM[1], '매출!B10');
+
+    const singleCell = readFileExcerpt(xlsxPath, '', 4800, { cellRange: cellCiteM[1] });
+    assert.equal(singleCell.mode, 'xlsx-range');
+    assert.equal(singleCell.sheet, '매출');
+    assert.equal(singleCell.cellRange, 'B10');
+    assert.equal(singleCell.matchedRows, 1);
+    assert.equal(singleCell.truncated, false);
+    assert.equal(singleCell.warning, undefined);
+    assert.ok(singleCell.text.includes('[R10] B10=72000') && !singleCell.text.includes('C10='), singleCell.text);
+
+    // 2. Quoted sheet name with space
+    const quotedRes = readFileExcerpt(xlsxPath, '', 4800, { cellRange: "'Q1 Sales'!A1:B2" });
+    assert.equal(quotedRes.sheet, 'Q1 Sales');
+    assert.ok(quotedRes.text.includes('A1=Region') && quotedRes.text.includes('B2=99000'), quotedRes.text);
+
+    // 3. Ambiguous multi-sheet error (no guessing)
+    assert.throws(() => readFileExcerpt(xlsxPath, '', 4800, { cellRange: 'A1:B2' }), /Multiple sheets.*매출.*Q1 Sales/);
+
+    // 4. Oversized single row (A20:D20) — must report truncation & advise narrowing columns, NEVER loop on R20
+    const overSingle = readFileExcerpt(xlsxPath, '', 240, { sheet: '매출', cellRange: 'A20:D20' });
+    assert.equal(overSingle.truncated, true);
+    assert.equal(overSingle.oversizedRow, 20);
+    assert.equal(overSingle.next, undefined, 'Oversized single row must NOT emit a looping next hint for R20');
+    assert.ok(overSingle.text.includes('narrow cellRange to fewer columns for R20'), overSingle.text);
+
+    // Oversized row followed by another row (A20:D21) — next MUST advance strictly past R20 to R21:D21
+    const overWithMore = readFileExcerpt(xlsxPath, '', 240, { sheet: '매출', cellRange: 'A20:D21' });
+    assert.equal(overWithMore.oversizedRow, 20);
+    assert.deepEqual(overWithMore.next, { sheet: '매출', cellRange: 'A21:D21' });
+
+    // 5. Confirmed-empty range vs. unverified range (xlsx-row-limit)
+    const confirmedEmpty = readFileExcerpt(xlsxPath, '', 4800, { sheet: '매출', cellRange: 'A30:C35' });
+    assert.equal(confirmedEmpty.empty, true);
+    assert.equal(confirmedEmpty.truncated, false);
+    assert.equal(confirmedEmpty.warning, undefined);
+    assert.ok(confirmedEmpty.text.includes('(no non-empty cells in 매출!A30:C35)'), confirmedEmpty.text);
+
+    const rowLimitedPast = readFileExcerpt(xlsxPath, '', 4800, { sheet: '매출', cellRange: 'A11:C13', maxXlsxRowsPerSheet: 3 });
+    assert.equal(rowLimitedPast.empty, true);
+    assert.equal(rowLimitedPast.truncated, true);
+    assert.equal(rowLimitedPast.warning, 'xlsx-row-limit');
+    assert.ok(rowLimitedPast.text.includes('could not be fully verified due to xlsx-row-limit'), rowLimitedPast.text);
+
+    const rowLimitedInside = readFileExcerpt(xlsxPath, '', 4800, { sheet: '매출', cellRange: 'A7:C9', maxXlsxRowsPerSheet: 3 });
+    assert.equal(rowLimitedInside.truncated, false);
+    assert.equal(rowLimitedInside.warning, undefined);
+    assert.ok(rowLimitedInside.text.includes('B8=51000') && rowLimitedInside.text.includes('B9=62000'), rowLimitedInside.text);
+
+    // 6. Live MCP E2E: follow ONLY the `next:` continuation hint from 매출!A8:C12 and verify exact bounds
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: path.join(tmpDir, 'cp.json'), TRIM_STATS_FILE: path.join(tmpDir, 'stats.jsonl') },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (c) => {
+      buf += c.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (m) => child.stdin.write(`${JSON.stringify(m)}\n`);
+    const wait = (id) => new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      const iv = setInterval(() => {
+        const hit = responses.find((r) => r.id === id);
+        if (hit) { clearInterval(iv); resolve(hit); }
+        else if (Date.now() - t0 > 5000) { clearInterval(iv); reject(new Error(`Timeout id=${id}`)); }
+      }, 15);
+    });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'codex', version: '1.0' } } });
+      await wait(1);
+
+      let nextArgs = { path: xlsxPath, sheet: '매출', cellRange: 'A8:C12', maxChars: 240 };
+      let combinedChunks = '';
+      let callId = 2;
+      let hops = 0;
+      while (nextArgs && hops < 10) {
+        hops += 1;
+        send({ jsonrpc: '2.0', id: callId, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: nextArgs } });
+        const txt = (await wait(callId)).result.content[0].text;
+        callId += 1;
+        combinedChunks += '\n' + txt;
+        const nextM = txt.match(/next:\s*sheet="([^"]+)",\s*cellRange="([^"]+)"/);
+        if (nextM) {
+          assert.equal(nextM[1], '매출', `Continuation must preserve sheet name:\n${txt}`);
+          assert.ok(/^A\d+:C12$/.test(nextM[2]), `Continuation must preserve cols A:C and endRow 12, got ${nextM[2]}:\n${txt}`);
+          nextArgs = { path: xlsxPath, sheet: nextM[1], cellRange: nextM[2], maxChars: 240 };
+        } else {
+          nextArgs = null;
+        }
+      }
+      assert.ok(hops >= 2 && hops < 10, `Expected multi-hop bounded continuation, got hops=${hops}`);
+      assert.ok(combinedChunks.includes('B8=51000') && combinedChunks.includes('B10=72000') && combinedChunks.includes('C10=2026-12-23') && combinedChunks.includes('B12=94000'), combinedChunks);
+      assert.ok(!combinedChunks.includes('OUTSIDE_ROW_7'), 'Must not include row before A8');
+      assert.ok(!combinedChunks.includes('OUTSIDE_ROW_13'), 'Must not leak row after C12');
+      assert.ok(!combinedChunks.includes('OUTSIDE_COL_D'), 'Must not leak column D outside A:C');
     } finally {
       child.kill();
     }

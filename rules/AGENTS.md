@@ -4,7 +4,7 @@ Apply these token-saving practices by default **without degrading accuracy, reas
 
 1. **Direct & Progressive Lossless Reading**:
    - Exploring a folder/project: call `trim_search_files` first (`mode="search"` or `mode="tree"`).
-   - Known target: jump directly with `trim_read_excerpt` — use `page` when a PDF page is known (e.g. `p.N` from search) or `symbol` when a JS/TS function/class name is known (skip intermediate outline/excerpt calls).
+   - Known target: jump directly with `trim_read_excerpt` — use `page` for PDF (`p.N`), `slide` for PPTX (`Slide N`), `sheet`/`cellRange` for XLSX (`Sheet!Cell`), or `symbol` for JS/TS declarations (skip intermediate outline/excerpt calls).
    - Unknown location in a large file (> 200 lines) or PDF/DOCX/PPTX/XLSX/HWPX/HWP: call `trim_read_excerpt` (`mode="outline"` or `"excerpt"`), then lossless `mode="range"` (`startLine`–`endLine`) before editing.
 2. **Logs, Diffs, JSON & CLI Output (`filePath` & `refId` recovery)**: For verbose logs (> 50 lines), `git diff`, repetitive JSON, or `tsc`/`eslint`/`pytest` output, call `trim_compress_log` first (pass `filePath` directly for log files on disk before reading raw text, or `text`); when omitted frames/tracebacks are needed, re-read only that raw span via `refId` + `startLine`/`endLine`.
 3. **Difficulty-scaled output (TALE)**: Keep simple answers <= 120 words, standard tasks <= 350 words, and complex tasks <= 800 words—never cutting required code, logic, or key details.

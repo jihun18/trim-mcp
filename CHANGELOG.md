@@ -2,6 +2,13 @@
 
 All notable releases of **trim-mcp** (zero-dependency MCP server, adaptive platform profiles, and interactive MCP App dashboard).
 
+## [v2.14.0] — 2026-12-24
+- **Direct PPTX `slide` & XLSX `sheet`/`cellRange` reading (`trim_read_excerpt`):** Completes the `search -> direct coordinate read -> citation` workflow for Office files while keeping strictly 6 model-visible MCP tools.
+  - **PPTX (`slide`):** Reads a 1-based physical slide directly (body, tables, and speaker notes) with strict per-slide warning isolation (`ok` / `visual-media` / `image-only` / `empty`) while preserving unlocated document-level warnings (`zip-*`, `encrypted-office-document`).
+  - **XLSX (`sheet`, `cellRange`):** Supports single cells (`B10`), rectangles (`A8:C12`), row/column ranges (`10:20`, `A:C`), embedded & quoted sheet names (`매출!A8:C12`, `'Q1 Sales'!B10`), and full-sheet preview; rejects ambiguous multi-sheet ranges by listing available sheets.
+  - **Bounded XLSX continuation & oversized-row safety:** Preserves original sheet, column range, and end row in `next: sheet="...", cellRange="..."` hints so following continuation never leaks outside the requested rectangle; if a single row exceeds `maxChars`, explicitly reports truncation and advises narrowing columns instead of looping on the same row.
+  - **Confirmed-empty vs. unverified distinction:** Separates verified empty ranges (`truncated: false`, no warning) from ranges unverified due to per-sheet `xlsx-row-limit` or ZIP/encryption warnings (`truncated: true`, explicit warning).
+
 ## [v2.13.3] — 2026-12-24
 - **XLSX clock `mm:ss` vs. elapsed `[m]:ss`:** Separate built-in `numFmtId=45` (`mm:ss`) / `47` (`mmss.0`) and unbracketed custom `mm:ss` from cumulative elapsed `[m]:ss` so `0.0625` formats as `30:00` under `mm:ss`, `30:00.0` under `mmss.0`, and `90:00` under `[m]:ss`.
 

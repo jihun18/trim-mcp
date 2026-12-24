@@ -63,7 +63,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.13.3',
+  version: '2.14.0',
 };
 
 let lastDashboardAuditDir = null;
@@ -188,6 +188,9 @@ function buildToolsForProfile(profile) {
           startLine: { type: 'number', description: '1-based start line (range mode).' },
           endLine: { type: 'number', description: '1-based end line (range mode).' },
           page: { type: 'number', description: '1-based physical PDF page number to read directly.' },
+          slide: { type: 'number', description: '1-based physical PPTX slide number to read directly.' },
+          sheet: { type: 'string', description: 'XLSX sheet name to read directly (optionally combined with cellRange).' },
+          cellRange: { type: 'string', description: 'XLSX A1 cell/range to read directly, e.g. "B10", "A1:D20", "10:20", "A:C", or "Sheet!A8:C12".' },
           symbol: { type: 'string', description: 'Named JS/TS function or class declaration to read directly.' },
           maxChars: {
             type: 'number',
@@ -489,6 +492,9 @@ function handleRequest(req) {
           startLine: args.startLine,
           endLine: args.endLine,
           page: args.page,
+          slide: args.slide,
+          sheet: args.sheet,
+          cellRange: args.cellRange,
           symbol: args.symbol,
           allowedRoots: cliAllowedRoots,
         });
@@ -496,9 +502,15 @@ function handleRequest(req) {
           res.warning ||
           res.ocrNeeded ||
           res.truncated ||
-          (res.pageStatus && res.pageStatus !== 'ok' && res.pageStatus !== 'empty')
+          (res.pageStatus && res.pageStatus !== 'ok' && res.pageStatus !== 'empty') ||
+          (res.slideStatus && res.slideStatus !== 'ok' && res.slideStatus !== 'empty')
         );
-        const isVerbatimMode = res.mode === 'page' || res.mode === 'symbol' || res.mode === 'range';
+        const isVerbatimMode =
+          res.mode === 'page' ||
+          res.mode === 'slide' ||
+          res.mode === 'xlsx-range' ||
+          res.mode === 'symbol' ||
+          res.mode === 'range';
         const normPathKey = process.platform === 'win32'
           ? String(res.path || res.file || '').toLowerCase()
           : String(res.path || res.file || '');
@@ -517,7 +529,7 @@ function handleRequest(req) {
             ? (hasQualityWarning ? 'partial-warning' : 'verbatim')
             : (hasQualityWarning ? 'partial-warning' : 'summary'),
           warningFlagged: hasQualityWarning,
-          warningDetail: res.warning || (res.truncated ? 'output truncated' : (res.pageStatus && res.pageStatus !== 'ok' && res.pageStatus !== 'empty' ? `page status=${res.pageStatus}` : undefined)),
+          warningDetail: res.warning || (res.truncated ? 'output truncated' : (res.pageStatus && res.pageStatus !== 'ok' && res.pageStatus !== 'empty' ? `page status=${res.pageStatus}` : (res.slideStatus && res.slideStatus !== 'ok' && res.slideStatus !== 'empty' ? `slide status=${res.slideStatus}` : undefined))),
         });
         const cacheTag = res.cached ? ' · cached' : '';
         const encTag = res.encoding && res.encoding !== 'utf-8' ? ` · ${res.encoding}` : '';
@@ -530,6 +542,13 @@ function handleRequest(req) {
         if (res.mode === 'page') {
           const meta = `TRIM Page: ${res.file} (${res.format.toUpperCase()}${encTag}) · p.${res.page}/${res.totalPages} · status=${res.pageStatus} · -${res.savedPct}%${cacheTag}${warnTag}`;
           textResult = formatToolOutput(activeProfile, 'page', meta, res.text + hintSuffix);
+        } else if (res.mode === 'slide') {
+          const meta = `TRIM Slide: ${res.file} (${res.format.toUpperCase()}${encTag}) · Slide ${res.slide}/${res.totalSlides} · status=${res.slideStatus} · -${res.savedPct}%${cacheTag}${warnTag}`;
+          textResult = formatToolOutput(activeProfile, 'slide', meta, res.text + hintSuffix);
+        } else if (res.mode === 'xlsx-range') {
+          const rangeTag = res.cellRange === 'all rows' ? res.sheet : `${res.sheet}!${res.cellRange}`;
+          const meta = `TRIM Sheet: ${res.file} (${res.format.toUpperCase()}${encTag}) · ${rangeTag} · ${res.matchedRows} rows · -${res.savedPct}%${cacheTag}${warnTag}`;
+          textResult = formatToolOutput(activeProfile, 'sheet', meta, res.text + hintSuffix);
         } else if (res.mode === 'symbol') {
           const scopeTag = res.scope ? ` · in ${res.scope}` : '';
           const meta = `TRIM Symbol: ${res.file} (${res.format.toUpperCase()}${encTag}) · ${res.symbolKind} ${res.symbol}${scopeTag} · L${res.startLine}-L${res.endLine}/${res.totalLines} · -${res.savedPct}%${cacheTag}${warnTag}`;

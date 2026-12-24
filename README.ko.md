@@ -1,6 +1,6 @@
 <div align="center">
   <img src="assets/trim-mcp-logo.svg" width="72" height="72" alt="TRIM Token Saver Logo" />
-  <h1>trim-mcp (v2.13.3) — 한국어 상세 가이드</h1>
+  <h1>trim-mcp (v2.14.0) — 한국어 상세 가이드</h1>
   <p>
     <a href="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml"><img src="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22" />
@@ -132,14 +132,14 @@ bash "$HOME/.trim-mcp-src/uninstall.sh" --target auto
 #### 2) PowerPoint (`.pptx`)
 - `ppt/presentation.xml` + `_rels`를 해석해 **실제 슬라이드 순서(`## Slide N`)**대로 추출합니다.
 - **표(DrawingML Table)**를 탭 구분(TSV) 형태로 보존하며, **발표자 노트(Speaker Notes)**도 함께 추출합니다(슬라이드 번호 자리 표시자 `sldNum` 도형만 정확히 제외해 노트가 유실되지 않습니다).
-- `trim_search_files` 결과에 **`Slide N` 인용**을 포함합니다.
+- `trim_search_files` 결과에 **`Slide N` 인용**을 포함하고, **`trim_read_excerpt(path, slide: N)`**으로 해당 슬라이드만 본문·표·발표자 노트까지 바로 엽니다(정상 슬라이드에는 다른 슬라이드의 시각 자료 경고가 붙지 않으며, 위치 미확인 문서 경고만 보존됩니다).
 - **시각 자료 투명 안내**:
   - 이미지만 있는 슬라이드는 빈 슬라이드로 오해하지 않도록 `추출 가능한 텍스트 없음 · 시각 확인 필요`(`pptx-image-only-slides`)로 표시합니다.
   - 제목 텍스트와 차트/이미지가 함께 있는 혼합 슬라이드도 텍스트를 보존하면서 시각 자료 확인 안내(`pptx-visual-media-slides`)를 함께 제공합니다.
 
 #### 3) Excel (`.xlsx`)
 - `xl/workbook.xml` + `_rels`를 해석해 **실제 시트 이름과 순서(`## Sheet: 시트명`)**대로 추출합니다.
-- **원본 행·셀 주소 보존**: 각 행에 `[R10] B10=72000` 형태로 셀 좌표를 유지하고, `trim_search_files` 결과에 **`시트명!셀주소`(예: `매출!B10`, `매출!C10`)** 인용을 제공합니다.
+- **원본 행·셀 주소 보존 및 직접 읽기**: 각 행에 `[R10] B10=72000` 형태로 셀 좌표를 유지하고, `trim_search_files` 결과에 **`시트명!셀주소`(예: `매출!B10`, `매출!C10`)** 인용을 제공합니다. **`trim_read_excerpt(path, sheet, cellRange)`**로 단일 셀(`B10`), 범위(`A8:C12`), 행/열 범위(`10:20`, `A:C`), 시트 포함 표기(`매출!A8:C12`, `'Q1 Sales'!B10`)를 직접 읽으며, `maxChars` 초과 시 최초 열·종료 행 범위를 유지한 이어 읽기 안내(단일 행 초과 시 열 축소 안내)를 제공합니다.
 - **날짜 · 시각 · 경과 시간 정밀 구분 (`xl/styles.xml`)**:
   - 1900 / 1904 날짜 체계와 내장·사용자 지정 `numFmt`를 해석합니다.
   - 달력 날짜(`46379` → `2026-12-23`), 시각(`mm:ss` 내장 45 → `30:00`, `mmss.0` 내장 47 → `30:00.0`), 누적 경과 시간(`[h]:mm:ss` 내장 46 → `36:00:00`, `[m]:ss` → `90:00`, `[s]`)을 서로 혼동하지 않고 정확히 변환합니다.
@@ -208,7 +208,7 @@ bash "$HOME/.trim-mcp-src/uninstall.sh" --target auto
 
 | 도구 이름 | 주요 인자 | 역할 및 사용 시점 |
 |---|---|---|
-| **`trim_read_excerpt`** | `path`, `query?`, `mode?` (`excerpt`\|`outline`\|`range`), `startLine?`, `endLine?`, `page?`, `symbol?`, `maxChars?` | 문서·코드 정밀 읽기. PDF 물리 페이지 번호를 알면 `page`, JS/TS 선언 이름을 알면 `symbol`, 수정 전 원문 확인은 `mode: "range"` 사용. |
+| **`trim_read_excerpt`** | `path`, `query?`, `mode?` (`excerpt`\|`outline`\|`range`), `startLine?`, `endLine?`, `page?`, `slide?`, `sheet?`, `cellRange?`, `symbol?`, `maxChars?` | 문서·코드 정밀 읽기. PDF는 `page`, PPTX는 `slide`, XLSX는 `sheet`/`cellRange`, JS/TS 선언은 `symbol`로 직행하며, 수정 전 원문 확인은 `mode: "range"` 사용. |
 | **`trim_search_files`** | `dir`, `query?`, `mode?` (`search`\|`tree`), `extensions?`, `maxResults?`, `maxFiles?`, `offset?`, `maxChars?` | 폴더 구조 탐색(`tree`) 및 문서·코드 통합 검색(`search`). PDF `p.N`, PPTX `Slide N`, XLSX `시트!셀` 인용과 스캔/시각자료/부분 읽기 경고를 함께 반환. |
 | **`trim_compress_log`** | `text?`, `filePath?`, `maxLines?`, `refId?`, `startLine?`, `endLine?`, `charOffset?`, `maxChars?` | `text`·`filePath`·`refId` 중 정확히 하나만 지정. 로컬 로그 파일은 `filePath`로 서버 측 압축 후, 필요한 구간만 `refId`로 원문 그대로 재조회. |
 | **`trim_budget_check`** | `prompt`, `concise?` | 작업 난이도별 출력 분량(TALE) 예산 및 5분 프롬프트 캐시 조언 반환. |
@@ -287,7 +287,7 @@ A. 아닙니다. 호스트 앱마다 토크나이저가 다르기 때문에 대�
 
 ## 9. 테스트 · 변경 이력 · 라이선스
 
-67개 자동화 테스트가 PDF 엔진(`auto`/Poppler & `builtin`), OOXML(`DOCX`/`PPTX`/`XLSX`) 및 `HWPX`/`HWP` 파서, JS/TS 심볼 렉서, CLI 로그 압축 및 `refId` 원문 복원, `filePath` 보안 가드, 대시보드 작업별·앱별 순절감 집계를 검증하며, GitHub Actions CI에서 **Linux (Node 22/24) + Windows (Node 22)** 3개 환경으로 매 커밋 자동 실행됩니다.
+69개 자동화 테스트가 PDF 엔진(`auto`/Poppler & `builtin`), OOXML(`DOCX`/`PPTX`/`XLSX` 및 `slide`·`sheet`/`cellRange` 직접 읽기) 및 `HWPX`/`HWP` 파서, JS/TS 심볼 렉서, CLI 로그 압축 및 `refId` 원문 복원, `filePath` 보안 가드, 대시보드 작업별·앱별 순절감 집계를 검증하며, GitHub Actions CI에서 **Linux (Node 22/24) + Windows (Node 22)** 3개 환경으로 매 커밋 자동 실행됩니다.
 
 ```bash
 # 전체 테스트 실행

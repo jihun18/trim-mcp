@@ -1,9 +1,9 @@
 ---
 name: trim-token-saver
-description: Apply TRIM v2.13 quality-preserving token-saving techniques (direct PDF page & JS/TS symbol reads, BM25/outline/range lossless reading across code & PDF/DOCX/PPTX/XLSX/HWPX/HWP, folder search, server-side filePath & ANSI/diff/JSON/tsc/eslint/pytest log compression with refId raw recovery, cross-chat checkpoints, Plan-and-Budget, TALE, and CONCISON).
+description: Apply TRIM v2.14 quality-preserving token-saving techniques (direct PDF page, PPTX slide, XLSX sheet/cellRange & JS/TS symbol reads, BM25/outline/range lossless reading across code & PDF/DOCX/PPTX/XLSX/HWPX/HWP, folder search, server-side filePath & ANSI/diff/JSON/tsc/eslint/pytest log compression with refId raw recovery, cross-chat checkpoints, Plan-and-Budget, TALE, and CONCISON).
 ---
 
-# TRIM Token Saver (v2.13)
+# TRIM Token Saver (v2.14)
 
 Minimize unnecessary input and output tokens **without sacrificing answer accuracy or deliverable quality**:
 
@@ -11,6 +11,8 @@ Minimize unnecessary input and output tokens **without sacrificing answer accura
 - **Folder discovery**: Call `trim_search_files` (`mode="search"` or `"tree"`) first instead of opening files one by one.
 - **Direct jump when location is known (skip extra discovery calls)**:
   - Known PDF page (e.g. `p.N` from `trim_search_files`): call `trim_read_excerpt` with `page`.
+  - Known PPTX slide (e.g. `Slide N` from `trim_search_files`): call `trim_read_excerpt` with `slide`.
+  - Known XLSX sheet/cell (e.g. `매출!B10` from `trim_search_files`): call `trim_read_excerpt` with `sheet` and/or `cellRange` (e.g. `cellRange="매출!A8:C12"`).
   - Known JS/TS function/class declaration name: call `trim_read_excerpt` with `symbol` (returns exact lines or duplicate candidates).
 - **Unknown location in large files & docs (code, MD, PDF, DOCX, PPTX, XLSX, HWPX, HWP)**:
   - Use `mode="outline"` or `mode="excerpt"` + `query`, then lossless `mode="range"` (`startLine`, `endLine`) before editing or quoting.
