@@ -1,6 +1,6 @@
 <div align="center">
   <img src="assets/trim-mcp-logo.svg" width="72" height="72" alt="TRIM Token Saver Logo" />
-  <h1>trim-mcp (v2.12)</h1>
+  <h1>trim-mcp (v2.13)</h1>
   <p>
     <a href="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml"><img src="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22" />
@@ -21,7 +21,7 @@
 - **Hardened Data Fidelity & Security Boundaries** — structure-aware TOML updater (preserves indented sections and `.orig.bak`), per-font PDF `ToUnicode CMap` binding, C-quoted Korean `git diff` handling, strict uniform-schema/safe-integer JSON compaction, optional `--root` / `TRIM_ALLOWED_ROOTS` directory sandboxing, and decompression byte limits.
 - **Adaptive Platform Profiles (`--profile auto|claude|antigravity|gemini|chatgpt`)** — auto-detects the host AI both during installation (`install.js`) and during MCP `initialize.clientInfo`.
 - **Quality-preserving by design** — never runs lossy secondary LLM summaries; combines direct PDF `page` & JS/TS `symbol` reads, BM25 + Korean/code-aware excerpting, `outline` maps (~95% smaller), lossless `range` reads, server-side `trim_compress_log(filePath)` & deterministic `tsc`/`eslint`/`pytest`/`git diff`/JSON compression with session `refId` verbatim raw recovery (preserving ANSI & LF/CRLF), and ~100-token cross-chat checkpoints.
-- **Separated PDF Engine & Native Document Parser** — zero npm dependencies; automatically uses Poppler `pdftotext` when installed for full-fidelity PDF extraction (`TRIM_PDF_ENGINE=auto|pdftotext|builtin`), with an automatic built-in JS fallback supporting Korean `ToUnicode CMap`, Standard-14 encodings/AFM widths, ordered `/Filter` chains (`/ASCII85Decode`, `/ASCIIHexDecode`, `/RunLengthDecode`, `/FlateDecode`), scan/OCR-needed detection, plus native **DOCX, HWPX, HWP, and EUC-KR/CP949** parsing with `mtime` caching.
+- **Separated PDF Engine & Native Document Parser** — zero npm dependencies; automatically uses Poppler `pdftotext` when installed for full-fidelity PDF extraction (`TRIM_PDF_ENGINE=auto|pdftotext|builtin`), with an automatic built-in JS fallback supporting Korean `ToUnicode CMap`, Standard-14 encodings/AFM widths, ordered `/Filter` chains (`/ASCII85Decode`, `/ASCIIHexDecode`, `/RunLengthDecode`, `/FlateDecode`), scan/OCR-needed detection, plus native **DOCX, PPTX (slides & speaker notes), XLSX (sheets, shared/inline strings & formulas), HWPX, HWP, and EUC-KR/CP949** parsing with `mtime` caching.
 
 ---
 
@@ -96,7 +96,7 @@ npm run bench
 
 ## Test & Changelog
 
-64 automated tests covering PDF engines (`auto`/Poppler & `builtin`), JS/TS symbol lexer, CLI log compression + `refId` recovery, `filePath` security guards, dashboard per-op & per-app net aggregation, and cross-platform CI (Linux Node 22/24 & Windows Node 22).
+65 automated tests covering PDF engines (`auto`/Poppler & `builtin`), native OOXML (`DOCX`/`PPTX`/`XLSX`) & `HWPX`/`HWP` parsers, JS/TS symbol lexer, CLI log compression + `refId` recovery, `filePath` security guards, dashboard per-op & per-app net aggregation, and cross-platform CI (Linux Node 22/24 & Windows Node 22).
 
 ```bash
 node --test trim-mcp.test.js

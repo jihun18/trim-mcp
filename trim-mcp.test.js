@@ -465,7 +465,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.12.7');
+    assert.equal(initRes.result.serverInfo.version, '2.13.0');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -5468,6 +5468,164 @@ test('v2.12.7 byProfile per-AI-app net savings isolates operations by host app a
     const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
     assert.ok(scriptMatch);
     assert.doesNotThrow(() => new Function(scriptMatch[1]));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.13.0 native PPTX (slide order, tables, speaker notes) & XLSX (sheets, shared/inline strings, rPh strip, sparse cols, formulas) + encrypted Office guard over MCP', async () => {
+  const { extractDocumentText } = require('./doc-parser');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v2130-office-'));
+
+  // Minimal valid ZIP builder (store + deflate entries)
+  const buildZip = (fileMap) => {
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+    for (const [name, content] of Object.entries(fileMap)) {
+      const nameBuf = Buffer.from(name, 'utf8');
+      const rawBuf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
+      const compBuf = zlib.deflateRawSync(rawBuf);
+      const localHdr = Buffer.alloc(30);
+      localHdr.writeUInt32LE(0x04034b50, 0);
+      localHdr.writeUInt16LE(20, 4);
+      localHdr.writeUInt16LE(8, 8); // deflate
+      localHdr.writeUInt32LE(compBuf.length, 18);
+      localHdr.writeUInt32LE(rawBuf.length, 22);
+      localHdr.writeUInt16LE(nameBuf.length, 26);
+      localParts.push(localHdr, nameBuf, compBuf);
+
+      const cdHdr = Buffer.alloc(46);
+      cdHdr.writeUInt32LE(0x02014b50, 0);
+      cdHdr.writeUInt16LE(20, 4);
+      cdHdr.writeUInt16LE(20, 6);
+      cdHdr.writeUInt16LE(8, 10); // deflate
+      cdHdr.writeUInt32LE(compBuf.length, 20);
+      cdHdr.writeUInt32LE(rawBuf.length, 24);
+      cdHdr.writeUInt16LE(nameBuf.length, 28);
+      cdHdr.writeUInt32LE(offset, 42);
+      centralParts.push(cdHdr, nameBuf);
+
+      offset += 30 + nameBuf.length + compBuf.length;
+    }
+    const cdBuf = Buffer.concat(centralParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(Object.keys(fileMap).length, 8);
+    eocd.writeUInt16LE(Object.keys(fileMap).length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...localParts, cdBuf, eocd]);
+  };
+
+  try {
+    // 1. Build PPTX where presentation.xml puts slide2.xml FIRST and slide1.xml SECOND
+    const pptxBuf = buildZip({
+      'ppt/presentation.xml': `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId1"/></p:sldIdLst></p:presentation>`,
+      'ppt/_rels/presentation.xml.rels': `<Relationships><Relationship Id="rId1" Target="slides/slide1.xml"/><Relationship Id="rId2" Target="/ppt/slides/slide2.xml"/></Relationships>`,
+      'ppt/slides/slide2.xml': `<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>2026 로드맵 &amp; 핵심 목표</a:t></a:r></a:p><a:p><a:r><a:t>첫 번째 슬라이드 본문</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+      'ppt/slides/slide1.xml': `<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>분기별 매출 표</a:t></a:r></a:p></p:txBody></p:sp><a:tbl><a:tr><a:tc><a:txBody><a:p><a:r><a:t>분기</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>매출(억)</a:t></a:r></a:p></a:txBody></a:tc></a:tr><a:tr><a:tc><a:txBody><a:p><a:r><a:t>Q4</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>420</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl></p:spTree></p:cSld></p:sld>`,
+      'ppt/slides/_rels/slide1.xml.rels': `<Relationships><Relationship Id="rIdN1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/></Relationships>`,
+      'ppt/notesSlides/notesSlide1.xml': `<p:notes><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="sldNum"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>2</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:txBody><a:p><a:r><a:t>발표자 메모: Q4 목표는 420억 원 강조</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>`,
+    });
+
+    // 2. Build XLSX with 2 sheets, sharedStrings (+ <rPh> furigana), inlineStr, str, boolean, error, sparse cols, unevaluated formula
+    const xlsxBuf = buildZip({
+      'xl/workbook.xml': `<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="매출 &amp; 손익" sheetId="1" r:id="rIdS2"/><sheet name="Budget 2026" sheetId="2" r:id="rIdS1"/></sheets></workbook>`,
+      'xl/_rels/workbook.xml.rels': `<Relationships><Relationship Id="rIdS1" Target="worksheets/sheet1.xml"/><Relationship Id="rIdS2" Target="/xl/worksheets/sheet2.xml"/></Relationships>`,
+      'xl/sharedStrings.xml': `<sst><si><t>항목</t></si><si><t>漢</t><t>字</t><rPh sb="0" eb="2"><t>かんじ</t></rPh></si><si><t>클라우드 인프라</t></si></sst>`,
+      'xl/worksheets/sheet2.xml': `<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" t="inlineStr"><is><t>비고</t></is></c></row><row r="2"><c r="A2" t="s"><v>1</v></c><c r="B2"><v>12500</v></c><c r="C2" t="b"><v>1</v></c></row><row r="3"><c r="A3" t="s"><v>2</v></c><c r="B3"><f>SUM(B2:B2)</f></c><c r="C3" t="e"><v>#DIV/0!</v></c></row></sheetData></worksheet>`,
+      'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row r="1"><c r="A1" t="str"><v>HSM Rotation Budget</v></c><c r="B1"><v>72000</v></c></row></sheetData></worksheet>`,
+    });
+
+    // 3. Encrypted OLE2-wrapped XLSX must report warning instead of silent empty
+    const encryptedXlsx = Buffer.concat([Buffer.from([0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]), Buffer.alloc(64)]);
+
+    const docsDir = path.join(tmpDir, 'office');
+    fs.mkdirSync(docsDir, { recursive: true });
+    const pptxPath = path.join(docsDir, 'roadmap.pptx');
+    const xlsxPath = path.join(docsDir, 'finance.xlsx');
+    const encPath = path.join(docsDir, 'locked.xlsx');
+    fs.writeFileSync(pptxPath, pptxBuf);
+    fs.writeFileSync(xlsxPath, xlsxBuf);
+    fs.writeFileSync(encPath, encryptedXlsx);
+
+    // Direct parser checks
+    const pptRes = extractDocumentText(pptxBuf, 'roadmap.pptx', { maxChars: 0 });
+    assert.equal(pptRes.format, 'pptx');
+    assert.ok(pptRes.text.indexOf('## Slide 1\n2026 로드맵 & 핵심 목표') !== -1, `Slide 1 must follow presentation.xml order (slide2.xml first):\n${pptRes.text}`);
+    assert.ok(pptRes.text.indexOf('## Slide 2\n분기별 매출 표') > pptRes.text.indexOf('## Slide 1'), pptRes.text);
+    assert.ok(pptRes.text.includes('분기\t매출(억)') && pptRes.text.includes('Q4\t420'), `PPTX table must extract as TSV:\n${pptRes.text}`);
+    assert.ok(pptRes.text.includes('[Notes]\n발표자 메모: Q4 목표는 420억 원 강조'), `Speaker notes must be included:\n${pptRes.text}`);
+    assert.ok(!pptRes.text.includes('[Notes]\n2\n'), 'sldNum placeholder must be stripped from notes');
+
+    const xlsRes = extractDocumentText(xlsxBuf, 'finance.xlsx', { maxChars: 0 });
+    assert.equal(xlsRes.format, 'xlsx');
+    assert.ok(xlsRes.text.indexOf('## Sheet: 매출 & 손익') !== -1 && xlsRes.text.indexOf('## Sheet: 매출 & 손익') < xlsRes.text.indexOf('## Sheet: Budget 2026'), xlsRes.text);
+    assert.ok(xlsRes.text.includes('항목\t\t비고'), `Sparse column A1..C1 must preserve empty B1 tab:\n${xlsRes.text}`);
+    assert.ok(xlsRes.text.includes('漢字\t12500\tTRUE') && !xlsRes.text.includes('かんじ'), `rPh phonetic run must be stripped:\n${xlsRes.text}`);
+    assert.ok(xlsRes.text.includes('클라우드 인프라\t=SUM(B2:B2)\t#DIV/0!'), `Unevaluated formula & error cell must be preserved:\n${xlsRes.text}`);
+    assert.ok(xlsRes.text.includes('HSM Rotation Budget\t72000'), xlsRes.text);
+
+    const encRes = extractDocumentText(encryptedXlsx, 'locked.xlsx', { maxChars: 0 });
+    assert.equal(encRes.truncated, true);
+    assert.ok(encRes.warning && encRes.warning.includes('encrypted-office-document'), encRes.warning);
+
+    // Outline & searchFiles & live MCP stdio E2E
+    const pptOutline = readFileExcerpt(pptxPath, '', 2000, { mode: 'outline' });
+    assert.ok(pptOutline.text.includes('Slide 1') && pptOutline.text.includes('Slide 2'), pptOutline.text);
+    const xlsOutline = readFileExcerpt(xlsxPath, '', 2000, { mode: 'outline' });
+    assert.ok(xlsOutline.text.includes('Sheet: 매출 & 손익') && xlsOutline.text.includes('Sheet: Budget 2026'), xlsOutline.text);
+
+    const searchBoth = searchFiles(docsDir, 'Q4 목표');
+    assert.equal(searchBoth.matchedFiles, 1);
+    assert.ok(searchBoth.text.includes('roadmap.pptx'), searchBoth.text);
+    const searchXls = searchFiles(docsDir, 'HSM Rotation Budget');
+    assert.equal(searchXls.matchedFiles, 1);
+    assert.ok(searchXls.text.includes('finance.xlsx'), searchXls.text);
+    assert.ok(searchXls.hasDocumentWarnings && searchXls.partialFiles.some((p) => p.rel === 'locked.xlsx'), 'encrypted xlsx must surface warning in folder search');
+
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: path.join(tmpDir, 'cp.json'), TRIM_STATS_FILE: path.join(tmpDir, 'stats.jsonl') },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (c) => {
+      buf += c.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (m) => child.stdin.write(`${JSON.stringify(m)}\n`);
+    const wait = (id) => new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      const iv = setInterval(() => {
+        const hit = responses.find((r) => r.id === id);
+        if (hit) { clearInterval(iv); resolve(hit); }
+        else if (Date.now() - t0 > 5000) { clearInterval(iv); reject(new Error(`Timeout id=${id}`)); }
+      }, 15);
+    });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'codex', version: '1.0' } } });
+      await wait(1);
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: pptxPath, mode: 'outline' } } });
+      const mcpPpt = (await wait(2)).result.content[0].text;
+      assert.ok(mcpPpt.includes('(PPTX)') && mcpPpt.includes('Slide 1') && mcpPpt.includes('Slide 2'), mcpPpt);
+
+      send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: xlsxPath, query: 'HSM Rotation Budget' } } });
+      const mcpXls = (await wait(3)).result.content[0].text;
+      assert.ok(mcpXls.includes('(XLSX)') && mcpXls.includes('HSM Rotation Budget\t72000'), mcpXls);
+
+      send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: encPath } } });
+      const mcpEnc = (await wait(4)).result.content[0].text;
+      assert.ok(mcpEnc.includes('encrypted-office-document') && mcpEnc.includes('Document appears encrypted'), mcpEnc);
+    } finally {
+      child.kill();
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

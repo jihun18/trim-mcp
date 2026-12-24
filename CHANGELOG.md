@@ -2,6 +2,12 @@
 
 All notable releases of **trim-mcp** (zero-dependency MCP server, adaptive platform profiles, and interactive MCP App dashboard).
 
+## [v2.13.0] — 2026-12-24
+- **Native PowerPoint (`.pptx`) & Excel (`.xlsx`) support:** Zero-dependency OOXML parsers built on the existing pure-Node ZIP reader with `## Slide N` / `## Sheet: <Name>` headings for `outline`/`excerpt`/`range` and `trim_search_files`.
+  - **`.pptx`:** Preserves exact `ppt/presentation.xml` slide order, DrawingML tables (TSV), XML entities, and speaker notes (excluding `sldNum` placeholders).
+  - **`.xlsx`:** Preserves workbook sheet names & order, `sharedStrings.xml` (stripping CJK `<rPh>` phonetic runs), `inlineStr`, formula strings, booleans, errors, sparse column alignment, and unevaluated formulas.
+  - **Transparency & safety:** Detects encrypted OLE2-wrapped Office files (`encrypted-office-document`) and surfaces ZIP size/corruption limits instead of silently returning empty text.
+
 ## [v2.12.7] — 2026-12-24
 - **Per-AI-app savings breakdown (`byProfile`):** Separates operation groups and signed net savings by AI host profile (`Codex / ChatGPT`, `Antigravity`, `Claude`, `Gemini`) in `getTrimStats()` and displays a bilingual **Savings by AI App (`앱별 절감 현황`)** panel plus per-row app chips in the dashboard.
 

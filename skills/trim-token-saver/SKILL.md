@@ -1,9 +1,9 @@
 ---
 name: trim-token-saver
-description: Apply TRIM v2.12 quality-preserving token-saving techniques (direct PDF page & JS/TS symbol reads, BM25/outline/range lossless reading, folder search, server-side filePath & ANSI/diff/JSON/tsc/eslint/pytest log compression with refId raw recovery, cross-chat checkpoints, Plan-and-Budget, TALE, and CONCISON).
+description: Apply TRIM v2.13 quality-preserving token-saving techniques (direct PDF page & JS/TS symbol reads, BM25/outline/range lossless reading across code & PDF/DOCX/PPTX/XLSX/HWPX/HWP, folder search, server-side filePath & ANSI/diff/JSON/tsc/eslint/pytest log compression with refId raw recovery, cross-chat checkpoints, Plan-and-Budget, TALE, and CONCISON).
 ---
 
-# TRIM Token Saver (v2.12)
+# TRIM Token Saver (v2.13)
 
 Minimize unnecessary input and output tokens **without sacrificing answer accuracy or deliverable quality**:
 
@@ -12,7 +12,7 @@ Minimize unnecessary input and output tokens **without sacrificing answer accura
 - **Direct jump when location is known (skip extra discovery calls)**:
   - Known PDF page (e.g. `p.N` from `trim_search_files`): call `trim_read_excerpt` with `page`.
   - Known JS/TS function/class declaration name: call `trim_read_excerpt` with `symbol` (returns exact lines or duplicate candidates).
-- **Unknown location in large files & docs (code, MD, PDF, DOCX, HWPX, HWP)**:
+- **Unknown location in large files & docs (code, MD, PDF, DOCX, PPTX, XLSX, HWPX, HWP)**:
   - Use `mode="outline"` or `mode="excerpt"` + `query`, then lossless `mode="range"` (`startLine`, `endLine`) before editing or quoting.
 
 ## 2. Logs, Diffs, JSON & CLI Output (`filePath` & `refId` Raw Recovery)

@@ -63,7 +63,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.12.7',
+  version: '2.13.0',
 };
 
 let lastDashboardAuditDir = null;
@@ -89,6 +89,14 @@ function formatHumanWarningHint(warningStr) {
     const failM = w.match(/^pdf-(?:page-failed|failed-pages):pages=([^(\s]+)/);
     if (failM) {
       hints.push(`p.${failM[1]} failed to extract; verify manually.`);
+      continue;
+    }
+    if (w === 'encrypted-office-document') {
+      hints.push('Document appears encrypted and cannot be extracted.');
+      continue;
+    }
+    if (w.startsWith('zip-') || w === 'xlsx-row-limit') {
+      hints.push(`Document partially extracted (${w}); some entries or rows were skipped.`);
       continue;
     }
     if (!/:pages=/.test(w)) {
