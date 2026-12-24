@@ -465,7 +465,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.14.1');
+    assert.equal(initRes.result.serverInfo.version, '2.14.2');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -5976,15 +5976,23 @@ test('v2.14.0 PPTX direct slide read: search Slide N -> slide jump, strict per-s
       // ppt/slides/slide2.xml intentionally missing!
       'ppt/slides/slide3.xml': `<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>ThirdDeckSentinel942 final milestone</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
     };
+    const missingRelsAndSlide2Files = {
+      'ppt/presentation.xml': `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/><p:sldId id="258" r:id="rId3"/></p:sldIdLst></p:presentation>`,
+      // ppt/_rels/presentation.xml.rels AND ppt/slides/slide2.xml intentionally missing!
+      'ppt/slides/slide1.xml': `<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Unverified cover text</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+      'ppt/slides/slide3.xml': `<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>UnverifiedOrderToken777 content</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+    };
 
     const dir = path.join(tmpDir, 'decks');
     fs.mkdirSync(dir, { recursive: true });
     const pptxPath = path.join(dir, 'plan.pptx');
     const corruptPptxPath = path.join(dir, 'damaged.pptx');
     const missingSlide2Path = path.join(dir, 'missing-slide2.pptx');
+    const missingRelsPath = path.join(dir, 'missing-rels-slide2.pptx');
     fs.writeFileSync(pptxPath, buildZip(deckFiles));
     fs.writeFileSync(corruptPptxPath, buildZip(corruptDeckFiles, new Set(['ppt/media/corrupt-extra.xml'])));
     fs.writeFileSync(missingSlide2Path, buildZip(missingSlide2Files));
+    fs.writeFileSync(missingRelsPath, buildZip(missingRelsAndSlide2Files));
 
     // 1. Search -> Slide 1 citation -> direct readFileExcerpt({ slide: 1 })
     const s = searchFiles(dir, '3분기 확정 예산');
@@ -6045,6 +6053,19 @@ test('v2.14.0 PPTX direct slide read: search Slide N -> slide jump, strict per-s
     assert.equal(intactS3.warning, undefined, 'Healthy Slide 3 must stay ok without Slide 2 failure taint');
     assert.ok(intactS3.text.includes('ThirdDeckSentinel942 final milestone'), intactS3.text);
 
+    // 3c. Missing BOTH .rels AND slide2.xml: must warn pptx-slide-order-unverified and NEVER cite guessed Slide 2
+    const searchNoRels = searchFiles(dir, 'UnverifiedOrderToken777');
+    assert.equal(searchNoRels.matchedFiles, 1);
+    assert.ok(!/\(Slide \d+\)/.test(searchNoRels.text), `Search must NOT cite guessed (Slide N) when order is unverified:\n${searchNoRels.text}`);
+    assert.ok(searchNoRels.text.includes('pptx-slide-order-unverified'), `Search must warn pptx-slide-order-unverified:\n${searchNoRels.text}`);
+
+    const rangeNoRels = readFileExcerpt(missingRelsPath, '', 4800, { mode: 'range', startLine: 1, endLine: 20 });
+    assert.equal(rangeNoRels.truncated, true);
+    assert.ok(rangeNoRels.warning && rangeNoRels.warning.includes('pptx-slide-order-unverified'), rangeNoRels.warning);
+    assert.ok(rangeNoRels.text.includes('## Slide (unverified order: slide3.xml)') && rangeNoRels.text.includes('UnverifiedOrderToken777 content'), rangeNoRels.text);
+    assert.ok(!rangeNoRels.text.includes('## Slide 2'), `Must NOT label slide3.xml as confirmed ## Slide 2:\n${rangeNoRels.text}`);
+    assert.throws(() => readFileExcerpt(missingRelsPath, '', 4800, { slide: 2 }), /pptx-slide-order-unverified/);
+
     // 4. Validation errors (mutual exclusivity & out of range)
     assert.throws(() => readFileExcerpt(pptxPath, '', 4800, { slide: 1, page: 1 }), /only one direct selector/i);
     assert.throws(() => readFileExcerpt(pptxPath, '', 4800, { slide: 99 }), /out of range/i);
@@ -6102,6 +6123,15 @@ test('v2.14.0 PPTX direct slide read: search Slide N -> slide jump, strict per-s
       send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: missingSlide2Path, slide: 2 } } });
       const mcpMissing2 = (await wait(6)).result.content[0].text;
       assert.ok(mcpMissing2.includes('Slide 2/3 · status=failed') && mcpMissing2.includes('pptx-failed-slides:slides=2') && mcpMissing2.includes('Slide 2 failed to read'), mcpMissing2);
+
+      send({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: missingRelsPath, slide: 2 } } });
+      const mcpNoRelsSlide = await wait(7);
+      assert.equal(mcpNoRelsSlide.result.isError, true);
+      assert.ok(mcpNoRelsSlide.result.content[0].text.includes('pptx-slide-order-unverified'), mcpNoRelsSlide.result.content[0].text);
+
+      send({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: missingRelsPath, query: 'UnverifiedOrderToken777' } } });
+      const mcpNoRelsExcerpt = (await wait(8)).result.content[0].text;
+      assert.ok(mcpNoRelsExcerpt.includes('UnverifiedOrderToken777 content') && mcpNoRelsExcerpt.includes('pptx-slide-order-unverified') && mcpNoRelsExcerpt.includes('slide numbers are unconfirmed'), mcpNoRelsExcerpt);
     } finally {
       child.kill();
     }

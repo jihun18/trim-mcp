@@ -723,6 +723,8 @@ function loadFileTextCached(filePath, options = {}) {
   let pageLineRanges = null;
   let slideLineRanges = null;
   let pptxSlides = null;
+  let pptxSlideOrderUnverified = false;
+  let pptxUnverifiedSlideFiles = null;
   let xlsxLineMeta = null;
   let xlsxSheets = null;
   if (isBinaryDocumentExt(ext)) {
@@ -745,6 +747,8 @@ function loadFileTextCached(filePath, options = {}) {
     pageLineRanges = (parsed && Array.isArray(parsed.pageLineRanges) && parsed.pageLineRanges.length > 0) ? parsed.pageLineRanges : null;
     slideLineRanges = (parsed && Array.isArray(parsed.slideLineRanges) && parsed.slideLineRanges.length > 0) ? parsed.slideLineRanges : null;
     pptxSlides = (parsed && Array.isArray(parsed.pptxSlides) && parsed.pptxSlides.length > 0) ? parsed.pptxSlides : null;
+    pptxSlideOrderUnverified = Boolean(parsed && parsed.slideOrderUnverified);
+    pptxUnverifiedSlideFiles = (parsed && Array.isArray(parsed.unverifiedSlideFiles) && parsed.unverifiedSlideFiles.length > 0) ? parsed.unverifiedSlideFiles : null;
     xlsxLineMeta = (parsed && parsed.xlsxLineMeta && typeof parsed.xlsxLineMeta === 'object') ? parsed.xlsxLineMeta : null;
     xlsxSheets = (parsed && Array.isArray(parsed.xlsxSheets) && parsed.xlsxSheets.length > 0) ? parsed.xlsxSheets : null;
   } else {
@@ -772,6 +776,8 @@ function loadFileTextCached(filePath, options = {}) {
     pageLineRanges,
     slideLineRanges,
     pptxSlides,
+    pptxSlideOrderUnverified,
+    pptxUnverifiedSlideFiles,
     xlsxLineMeta,
     xlsxSheets,
   };
@@ -1585,6 +1591,12 @@ function readFileExcerpt(filePath, query = '', maxChars = 4800, options = {}) {
     }
     if (loaded.ext !== '.pptx') {
       throw new Error(`slide option is only supported for PPTX files: ${loaded.file}`);
+    }
+    if (loaded.pptxSlideOrderUnverified) {
+      const filesPart = Array.isArray(loaded.pptxUnverifiedSlideFiles) && loaded.pptxUnverifiedSlideFiles.length > 0
+        ? ` Extracted entries: ${loaded.pptxUnverifiedSlideFiles.join(', ')}.`
+        : '';
+      throw new Error(`Slide order cannot be verified in ${loaded.file} (pptx-slide-order-unverified: missing presentation.xml or presentation.xml.rels). Cannot confirm slide ${slideNum}; use mode="outline", "excerpt", or "range" instead.${filesPart}`);
     }
     if (!Array.isArray(loaded.pptxSlides) || loaded.pptxSlides.length === 0) {
       const reason = loaded.docWarning ? ` (${loaded.docWarning})` : '';

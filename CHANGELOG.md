@@ -2,6 +2,9 @@
 
 All notable releases of **trim-mcp** (zero-dependency MCP server, adaptive platform profiles, and interactive MCP App dashboard).
 
+## [v2.14.2] — 2026-12-24
+- **Unverified PPTX slide order guard:** When `ppt/presentation.xml` or `ppt/_rels/presentation.xml.rels` is missing and the parser falls back to `ppt/slides/slide*.xml` filenames, emit `pptx-slide-order-unverified` (and `truncated: true`), label headings as `## Slide (unverified order: slideN.xml)` instead of confirmed `## Slide N`, omit guessed `(Slide N)` search citations, and reject `trim_read_excerpt(slide: N)` with clear guidance to use `outline`/`excerpt`/`range` so shifted slides are never mis-cited as confirmed slide numbers.
+
 ## [v2.14.1] — 2026-12-24
 - **Damaged PPTX slide numbering preservation:** Keep exact presentation `<p:sldId>` slot numbers even when an intermediate slide target/entry is missing (e.g. Slide 3 stays Slide 3 when Slide 2 is missing), mark missing slots as `status=failed` with `pptx-failed-slides:slides=...` warning across `trim_search_files` and `trim_read_excerpt(slide)`.
 - **Strict XLSX `maxChars` budget:** Account for header and truncation/continuation guidance length when computing XLSX row budgets so `outText.length` stays strictly `<= maxChars` (including at `maxChars=200` on oversized single rows).

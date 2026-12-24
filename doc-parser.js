@@ -281,16 +281,22 @@ function extractPptxText(buf, state) {
       }
     }
   }
+  let slideOrderUnverified = false;
   if (slideSpecs.length === 0) {
     const fallback = [...entries.keys()]
       .filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
       .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-    for (const p of fallback) {
-      slideSpecs.push({ path: p, missingReason: null });
+    if (fallback.length > 0) {
+      slideOrderUnverified = true;
+      for (const p of fallback) {
+        slideSpecs.push({ path: p, missingReason: null });
+      }
     }
   }
 
   const sections = [];
+  let hasUnverifiedImageOnly = false;
+  let hasUnverifiedVisualMedia = false;
   for (let idx = 0; idx < slideSpecs.length; idx++) {
     const spec = slideSpecs[idx];
     const slideNum = idx + 1;
@@ -348,7 +354,9 @@ function extractPptxText(buf, state) {
       if (hasVisualMedia) {
         slideStatus = 'visual-media';
         bodyParts.push('[Visual media present — image/chart content not extracted; visual check recommended]');
-        if (state) {
+        if (slideOrderUnverified) {
+          hasUnverifiedVisualMedia = true;
+        } else if (state) {
           if (!Array.isArray(state.visualSlides)) state.visualSlides = [];
           state.visualSlides.push(slideNum);
         }
@@ -358,7 +366,9 @@ function extractPptxText(buf, state) {
     } else if (hasVisualMedia) {
       slideStatus = 'image-only';
       bodyParts.push('(no extractable text — contains image/visual; visual check needed)');
-      if (state) {
+      if (slideOrderUnverified) {
+        hasUnverifiedImageOnly = true;
+      } else if (state) {
         if (!Array.isArray(state.imageOnlySlides)) state.imageOnlySlides = [];
         state.imageOnlySlides.push(slideNum);
       }
@@ -368,15 +378,27 @@ function extractPptxText(buf, state) {
       if (slideStatus === 'empty') slideStatus = 'ok';
     }
     if (bodyParts.length === 0) bodyParts.push('(empty slide)');
-    const blockText = sanitizeExtractedText(`## Slide ${slideNum}\n${bodyParts.join('\n\n')}`);
+    const heading = slideOrderUnverified
+      ? `## Slide (unverified order: ${slideBase})`
+      : `## Slide ${slideNum}`;
+    const blockText = sanitizeExtractedText(`${heading}\n${bodyParts.join('\n\n')}`);
     sections.push({
-      slide: slideNum,
+      slide: slideOrderUnverified ? null : slideNum,
+      sourceFile: slideBase,
       status: slideStatus,
       hasVisualMedia,
       hasText: Boolean(slideText),
       hasNotes: Boolean(notesText),
       text: blockText,
     });
+  }
+  if (slideOrderUnverified && state) {
+    state.truncated = true;
+    state.slideOrderUnverified = true;
+    state.unverifiedSlideFiles = sections.map((s) => s.sourceFile).filter(Boolean);
+    state.warnings.push('pptx-slide-order-unverified');
+    if (hasUnverifiedImageOnly) state.warnings.push('pptx-image-only-slides:unverified');
+    if (hasUnverifiedVisualMedia) state.warnings.push('pptx-visual-media-slides:unverified');
   }
   if (state && Array.isArray(state.failedSlides) && state.failedSlides.length > 0) {
     state.warnings.push(`pptx-failed-slides:slides=${state.failedSlides.join(',')}`);
@@ -388,23 +410,29 @@ function extractPptxText(buf, state) {
     state.warnings.push(`pptx-visual-media-slides:slides=${state.visualSlides.join(',')}`);
   }
   if (state) {
-    const slideLineRanges = [];
-    let curLine = 1;
-    for (let i = 0; i < sections.length; i++) {
-      const lineCount = sections[i].text.split('\n').length;
-      slideLineRanges.push({ slide: sections[i].slide, startLine: curLine, endLine: curLine + lineCount - 1 });
-      curLine += lineCount + 1; // +1 for the blank separator line from '\n\n'
+    if (slideOrderUnverified) {
+      // Never emit guessed integer slide numbers as confirmed citations when presentation order is unverified
+      state.slideLineRanges = [];
+      state.pptxSlides = [];
+    } else {
+      const slideLineRanges = [];
+      let curLine = 1;
+      for (let i = 0; i < sections.length; i++) {
+        const lineCount = sections[i].text.split('\n').length;
+        slideLineRanges.push({ slide: sections[i].slide, startLine: curLine, endLine: curLine + lineCount - 1 });
+        curLine += lineCount + 1; // +1 for the blank separator line from '\n\n'
+      }
+      state.slideLineRanges = slideLineRanges;
+      state.pptxSlides = sections.map((s) => ({
+        slide: s.slide,
+        status: s.status,
+        reason: s.reason || undefined,
+        hasVisualMedia: s.hasVisualMedia,
+        hasText: s.hasText,
+        hasNotes: s.hasNotes,
+        text: s.text,
+      }));
     }
-    state.slideLineRanges = slideLineRanges;
-    state.pptxSlides = sections.map((s) => ({
-      slide: s.slide,
-      status: s.status,
-      reason: s.reason || undefined,
-      hasVisualMedia: s.hasVisualMedia,
-      hasText: s.hasText,
-      hasNotes: s.hasNotes,
-      text: s.text,
-    }));
   }
   return sections.map((s) => s.text).join('\n\n').trim();
 }
@@ -3982,6 +4010,8 @@ function extractDocumentText(buf, fileName = '', options = {}) {
     var pptxVisualSlides = Array.isArray(pptState.visualSlides) ? pptState.visualSlides : [];
     var pptxFailedSlides = Array.isArray(pptState.failedSlides) ? pptState.failedSlides : [];
     var pptxSlides = Array.isArray(pptState.pptxSlides) ? pptState.pptxSlides : [];
+    var pptxSlideOrderUnverified = Boolean(pptState.slideOrderUnverified);
+    var pptxUnverifiedSlideFiles = Array.isArray(pptState.unverifiedSlideFiles) ? pptState.unverifiedSlideFiles : [];
   } else if (ext === '.xlsx') {
     const xlsState = {
       truncated: false,
@@ -4077,6 +4107,10 @@ function extractDocumentText(buf, fileName = '', options = {}) {
     if (pptxVisualSlides.length > 0) result.visualSlides = pptxVisualSlides;
     if (pptxFailedSlides.length > 0) result.failedSlides = pptxFailedSlides;
     if (pptxSlides.length > 0) result.pptxSlides = pptxSlides;
+    if (pptxSlideOrderUnverified) {
+      result.slideOrderUnverified = true;
+      if (pptxUnverifiedSlideFiles.length > 0) result.unverifiedSlideFiles = pptxUnverifiedSlideFiles;
+    }
   }
   if (ext === '.xlsx') {
     if (xlsxLineMeta) result.xlsxLineMeta = xlsxLineMeta;

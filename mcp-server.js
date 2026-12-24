@@ -63,7 +63,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.14.1',
+  version: '2.14.2',
 };
 
 let lastDashboardAuditDir = null;
@@ -93,6 +93,14 @@ function formatHumanWarningHint(warningStr) {
     }
     if (w === 'encrypted-office-document') {
       hints.push('Document appears encrypted and cannot be extracted.');
+      continue;
+    }
+    if (w === 'pptx-slide-order-unverified') {
+      hints.push('Presentation slide order could not be verified (missing presentation.xml or _rels); slide numbers are unconfirmed.');
+      continue;
+    }
+    if (w === 'pptx-image-only-slides:unverified' || w === 'pptx-visual-media-slides:unverified') {
+      hints.push('One or more unverified-order slides contain image/chart media not extracted as text (visual check needed).');
       continue;
     }
     const pptFailM = w.match(/^pptx-failed-slides:slides=(.+)$/);
