@@ -1,0 +1,4 @@
+dist/
+*.mcpb
+*.tgz
+node_modules/

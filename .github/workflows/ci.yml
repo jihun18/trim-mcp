@@ -35,6 +35,7 @@ jobs:
           node --check mcp-server.js
           node --check install.js
           node --check profiles.js
+          node --check scripts/build-mcpb.js
           node --check trim-mcp.test.js
           bash -n install.sh
           bash -n uninstall.sh

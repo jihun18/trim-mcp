@@ -6365,3 +6365,82 @@ test('install.js resolves Windows Claude Desktop v19+ Claude-Data, legacy MSIX P
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('scripts/build-mcpb.js builds a valid MCPB v0.3 ZIP bundle with CRC32 and runnable server/mcp-server.js', async () => {
+  const { buildMcpbBundle, crc32 } = require('./scripts/build-mcpb');
+  const { readZipEntries } = require('./doc-parser');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-mcpb-test-'));
+  try {
+    const outFile = path.join(tmpDir, 'trim-mcp.mcpb');
+    const built = buildMcpbBundle(outFile);
+    assert.ok(fs.existsSync(outFile) && built.bytes > 10000);
+    const zipBuf = fs.readFileSync(outFile);
+    const entries = readZipEntries(zipBuf);
+
+    // Verify required MCPB v0.3 files and CRC-32 checksums
+    for (const reqFile of ['manifest.json', 'icon.png', 'server/mcp-server.js', 'server/trim-core.js', 'server/doc-parser.js', 'server/profiles.js', 'server/ui/dashboard.html']) {
+      assert.ok(entries.has(reqFile), `Bundle missing ${reqFile}`);
+    }
+    const iconBuf = entries.get('icon.png');
+    assert.deepEqual([...iconBuf.subarray(0, 8)], [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], 'icon.png must be a valid PNG');
+
+    const manifest = JSON.parse(entries.get('manifest.json').toString('utf8'));
+    assert.equal(manifest.manifest_version, '0.3');
+    assert.equal(manifest.name, 'trim-mcp');
+    assert.equal(manifest.display_name, 'TRIM Token Saver');
+    assert.equal(manifest.author.name, 'jihun18');
+    assert.equal(manifest.icon, 'icon.png');
+    assert.equal(manifest.server.type, 'node');
+    assert.equal(manifest.server.entry_point, 'server/mcp-server.js');
+    assert.equal(manifest.tools.length, 6);
+
+    // Verify IEEE 802.3 CRC-32 standard check vector ("123456789" -> 0xCBF43926)
+    assert.equal(crc32(Buffer.from('123456789', 'ascii')), 0xCBF43926);
+
+    // Unpack bundle into isolated directory and boot server/mcp-server.js standalone over MCP stdio
+    const unpackedDir = path.join(tmpDir, 'unpacked');
+    for (const [relPath, buf] of entries.entries()) {
+      const dst = path.join(unpackedDir, relPath);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.writeFileSync(dst, buf);
+    }
+    const child = spawn(process.execPath, [path.join(unpackedDir, manifest.server.entry_point), '--profile', 'claude'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: path.join(tmpDir, 'cp.json'), TRIM_STATS_FILE: path.join(tmpDir, 'stats.jsonl') },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (c) => {
+      buf += c.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (m) => child.stdin.write(`${JSON.stringify(m)}\n`);
+    const wait = (id) => new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      const iv = setInterval(() => {
+        const hit = responses.find((r) => r.id === id);
+        if (hit) { clearInterval(iv); resolve(hit); }
+        else if (Date.now() - t0 > 5000) { clearInterval(iv); reject(new Error(`Timeout id=${id}`)); }
+      }, 15);
+    });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'claude-ai', version: '1.0' } } });
+      const init = await wait(1);
+      assert.equal(init.result.serverInfo.name, 'trim-mcp');
+      assert.equal(init.result.serverInfo.version, manifest.version);
+
+      send({ jsonrpc: '2.0', id: 2, method: 'resources/read', params: { uri: 'ui://trim/dashboard.html' } });
+      const uiRes = await wait(2);
+      assert.ok(uiRes.result.contents[0].text.includes('TRIM Token Saver'), 'Unpacked .mcpb must serve dashboard.html');
+    } finally {
+      child.kill();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

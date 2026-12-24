@@ -1,0 +1,43 @@
+name: Release MCPB
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-mcpb:
+    name: Build & Publish trim-mcp.mcpb
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Poppler & Ghostscript
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends poppler-utils ghostscript unzip
+
+      - name: Run test suite before release
+        run: npm test
+
+      - name: Build & validate trim-mcp.mcpb
+        run: |
+          npm run build:mcpb
+          unzip -t dist/trim-mcp.mcpb
+          ls -lh dist/trim-mcp.mcpb
+
+      - name: Create or update GitHub Release with trim-mcp.mcpb
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/trim-mcp.mcpb

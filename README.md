@@ -6,7 +6,7 @@
     <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22" />
     <img src="https://img.shields.io/badge/dependencies-0-blue" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/MCP%20tools-6-purple" alt="6 MCP Tools" />
-    <img src="https://img.shields.io/badge/tests-69%20passing-brightgreen" alt="69 Tests Passing" />
+    <img src="https://img.shields.io/badge/tests-71%20passing-brightgreen" alt="71 Tests Passing" />
     <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT License" />
   </p>
   <p><strong>Zero-dependency MCP server &amp; interactive dashboard for precision local document, code, and log reading</strong></p>
@@ -45,6 +45,12 @@ Instead of dumping whole files or relying on lossy secondary LLM summaries, `tri
 ## One-Prompt Auto-Install (Copy & Paste to Your AI)
 
 See [docs/INSTALL_AGENT.md](docs/INSTALL_AGENT.md) for agent safety rules and uninstall instructions.
+
+### Claude Desktop 1-Click Extension (`.mcpb`)
+
+Download [**`trim-mcp.mcpb`**](https://github.com/jihun18/trim-mcp/releases/latest/download/trim-mcp.mcpb) from GitHub Releases and double-click (or drag into Claude Desktop Settings) to install with logo and `jihun18` author metadata — no terminal or JSON editing required. *(Requires Node.js >= 22.)*
+
+### AI Prompt Auto-Install (Claude Code · Codex · Antigravity · Gemini · Cursor)
 
 > **English**: `Please install https://github.com/jihun18/trim-mcp for my current AI environment. Read README.md and docs/INSTALL_AGENT.md first, then run the bundled installer (install.ps1 or install.sh) with --target auto. Keep all existing plugins, MCP servers, accounts, and chats intact, and do not force-close the running client. Report the installed version and active profile when finished.`
 
@@ -122,7 +128,7 @@ npm run bench
 
 ## Test & Changelog
 
-69 automated tests covering PDF engines (`auto`/Poppler & `builtin`), native OOXML (`DOCX`/`PPTX`/`XLSX` including direct `slide` & `sheet`/`cellRange` reads, missing-slide preservation, unverified-order guard, bounded continuation, strict `maxChars` cap) & `HWPX`/`HWP` parsers, JS/TS symbol lexer, CLI log compression + `refId` recovery, `filePath` security guards, dashboard per-op & per-app net aggregation, and cross-platform CI (Linux Node 22/24 & Windows Node 22).
+71 automated tests covering PDF engines (`auto`/Poppler & `builtin`), native OOXML (`DOCX`/`PPTX`/`XLSX` including direct `slide` & `sheet`/`cellRange` reads, missing-slide preservation, unverified-order guard, bounded continuation, strict `maxChars` cap) & `HWPX`/`HWP` parsers, JS/TS symbol lexer, CLI log compression + `refId` recovery, `filePath` security guards, dashboard per-op & per-app net aggregation, Windows Claude Desktop v19/MSIX installer paths, `.mcpb` bundle build/boot E2E, and cross-platform CI (Linux Node 22/24 & Windows Node 22).
 
 ```bash
 node --test trim-mcp.test.js

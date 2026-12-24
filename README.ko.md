@@ -6,7 +6,7 @@
     <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22" />
     <img src="https://img.shields.io/badge/dependencies-0-blue" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/MCP%20tools-6-purple" alt="6 MCP Tools" />
-    <img src="https://img.shields.io/badge/tests-69%20passing-brightgreen" alt="69 Tests Passing" />
+    <img src="https://img.shields.io/badge/tests-71%20passing-brightgreen" alt="71 Tests Passing" />
     <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT License" />
   </p>
   <p><strong>외부 의존성 0개 · 로컬 문서(PDF·PPTX·XLSX·DOCX·HWP/HWPX), 코드, 로그의 정밀 근거 추적 &amp; 토큰 절감 MCP 서버 + 인터랙티브 대시보드</strong></p>
@@ -79,6 +79,10 @@
 ---
 
 ## 4. 설치 및 삭제 방법
+
+### 방법 0: Claude Desktop 원클릭 설치 (`.mcpb` 번들)
+
+터미널이나 JSON 편집 없이 GitHub Releases에서 [**`trim-mcp.mcpb`**](https://github.com/jihun18/trim-mcp/releases/latest/download/trim-mcp.mcpb) 파일을 받아 더블클릭(또는 Claude Desktop 설정 창에 드래그)하면 작성자(`jihun18`)·로고 아이콘과 함께 바로 설치됩니다. *(Node.js `>= 22.0.0` 필요)*
 
 ### 방법 A: 사용 중인 AI에게 한 줄 복붙으로 자동 설치
 
@@ -252,7 +256,7 @@ A. 누락을 숨기지 않습니다. 스캔 페이지(`ocr-needed`), 이미지/�
 
 ## 10. 테스트 · 변경 이력 · 라이선스
 
-69개 자동화 테스트가 PDF 엔진(`auto`/Poppler & `builtin`), OOXML(`DOCX`/`PPTX`/`XLSX` 및 `slide`·`sheet`/`cellRange` 직접 읽기·손상 슬라이드·순서 미확인 가드·엄격 `maxChars` 상한) 및 `HWPX`/`HWP` 파서, JS/TS 심볼 렉서, CLI 로그 압축 및 `refId` 원문 복원, `filePath` 보안 가드, 대시보드 작업별·앱별 순절감 집계를 검증하며, GitHub Actions CI(**Linux Node 22/24 + Windows Node 22**)로 매 커밋 자동 실행됩니다.
+71개 자동화 테스트가 PDF 엔진(`auto`/Poppler & `builtin`), OOXML(`DOCX`/`PPTX`/`XLSX` 및 `slide`·`sheet`/`cellRange` 직접 읽기·손상 슬라이드·순서 미확인 가드·엄격 `maxChars` 상한) 및 `HWPX`/`HWP` 파서, JS/TS 심볼 렉서, CLI 로그 압축 및 `refId` 원문 복원, `filePath` 보안 가드, 대시보드 작업별·앱별 순절감 집계, Windows Claude Desktop v19/MSIX 설치 경로, `.mcpb` 번들 빌드·단독 부팅 E2E를 검증하며, GitHub Actions CI(**Linux Node 22/24 + Windows Node 22**)로 매 커밋 자동 실행됩니다.
 
 ```bash
 # 전체 테스트 실행
