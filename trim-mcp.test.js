@@ -6327,3 +6327,41 @@ test('v2.14.0 XLSX direct sheet/cellRange read: search Sheet!Cell -> jump, bound
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('install.js resolves Windows Claude Desktop v19+ Claude-Data, legacy MSIX Packages, and classic AppData paths safely', () => {
+  const { resolveWindowsClaudeDesktopDir, getPlatformPaths } = require('./install');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-win-claude-paths-'));
+  try {
+    const fakeHome = path.join(tmpDir, 'home');
+    const fakeAppData = path.join(fakeHome, 'AppData', 'Roaming');
+    const fakeLocalAppData = path.join(fakeHome, 'AppData', 'Local');
+
+    // 1. Classic fallback when neither Claude-Data nor Packages exists
+    const classic = resolveWindowsClaudeDesktopDir(fakeHome, fakeAppData, fakeLocalAppData);
+    assert.equal(classic, path.join(fakeAppData, 'Claude'));
+
+    // 2. Legacy MSIX Packages path picked when present
+    const msixDir = path.join(fakeLocalAppData, 'Packages', 'Claude_pzs8sxrjxfjjc', 'LocalCache', 'Roaming', 'Claude');
+    fs.mkdirSync(msixDir, { recursive: true });
+    assert.equal(resolveWindowsClaudeDesktopDir(fakeHome, fakeAppData, fakeLocalAppData), msixDir);
+
+    // 3. Claude Desktop v19+ Claude-Data path takes priority over legacy MSIX Packages
+    const v19Dir = path.join(fakeLocalAppData, 'Claude-Data', 'claude_pzs8sxrjxfjjc');
+    fs.mkdirSync(v19Dir, { recursive: true });
+    fs.writeFileSync(path.join(v19Dir, 'claude_desktop_config.json'), '{"preferences":{}}\n', 'utf8');
+    assert.equal(resolveWindowsClaudeDesktopDir(fakeHome, fakeAppData, fakeLocalAppData), v19Dir);
+
+    // 4. getPlatformPaths isolates customHome from host LOCALAPPDATA
+    const platMap = getPlatformPaths({
+      homeDir: fakeHome,
+      appDataDir: '',
+      localAppDataDir: '',
+      customHome: true,
+      customAppData: false,
+      platform: 'win32',
+    });
+    assert.equal(platMap['claude-desktop'].configPath, path.join(v19Dir, 'claude_desktop_config.json'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

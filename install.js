@@ -37,28 +37,86 @@ Apply automatically without waiting for the user to ask, **never reducing accura
 ${RULE_END}`;
 
 function parseArgs(argv) {
-  const opts = { target: 'auto', dryRun: false, uninstall: false, homeDir: os.homedir(), appDataDir: process.env.APPDATA || '' };
+  const opts = {
+    target: 'auto',
+    dryRun: false,
+    uninstall: false,
+    homeDir: os.homedir(),
+    appDataDir: '',
+    localAppDataDir: '',
+    customHome: false,
+    customAppData: false,
+    customLocalAppData: false,
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--target' && argv[i + 1]) opts.target = String(argv[++i]).toLowerCase();
     else if (a.startsWith('--target=')) opts.target = a.slice('--target='.length).toLowerCase();
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--uninstall') opts.uninstall = true;
-    else if (a === '--home' && argv[i + 1]) opts.homeDir = path.resolve(argv[++i]);
-    else if (a === '--appdata' && argv[i + 1]) opts.appDataDir = path.resolve(argv[++i]);
+    else if (a === '--home' && argv[i + 1]) { opts.homeDir = path.resolve(argv[++i]); opts.customHome = true; }
+    else if (a === '--appdata' && argv[i + 1]) { opts.appDataDir = path.resolve(argv[++i]); opts.customAppData = true; }
+    else if (a === '--localappdata' && argv[i + 1]) { opts.localAppDataDir = path.resolve(argv[++i]); opts.customLocalAppData = true; }
     else if (a === '-h' || a === '--help') opts.help = true;
   }
   return opts;
 }
 
+function resolveWindowsClaudeDesktopDir(home, appData, localAppData) {
+  // Priority 1: Claude Desktop v19+ Windows MSIX migrated userData (%LOCALAPPDATA%\Claude-Data\claude_*)
+  if (localAppData) {
+    const claudeDataRoot = path.join(localAppData, 'Claude-Data');
+    if (fs.existsSync(claudeDataRoot)) {
+      try {
+        const subdirs = fs.readdirSync(claudeDataRoot, { withFileTypes: true })
+          .filter((d) => d.isDirectory() && /^claude_/i.test(d.name))
+          .map((d) => path.join(claudeDataRoot, d.name))
+          .sort();
+        const withConfig = subdirs.find((d) => fs.existsSync(path.join(d, 'claude_desktop_config.json')));
+        if (withConfig) return withConfig;
+        if (subdirs.length > 0) return subdirs[0];
+      } catch {
+        // Fall through to legacy paths
+      }
+    }
+
+    // Priority 2: Legacy Windows Store / MSIX virtualized Roaming path (%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude)
+    const packagesRoot = path.join(localAppData, 'Packages');
+    if (fs.existsSync(packagesRoot)) {
+      try {
+        const pkgDirs = fs.readdirSync(packagesRoot, { withFileTypes: true })
+          .filter((d) => d.isDirectory() && /^Claude_/i.test(d.name))
+          .map((d) => path.join(packagesRoot, d.name, 'LocalCache', 'Roaming', 'Claude'))
+          .filter((d) => fs.existsSync(d))
+          .sort();
+        const withConfig = pkgDirs.find((d) => fs.existsSync(path.join(d, 'claude_desktop_config.json')));
+        if (withConfig) return withConfig;
+        if (pkgDirs.length > 0) return pkgDirs[0];
+      } catch {
+        // Fall through to classic %APPDATA%\Claude
+      }
+    }
+  }
+
+  // Priority 3: Classic non-MSIX path (%APPDATA%\Claude)
+  return path.join(appData, 'Claude');
+}
+
 function getPlatformPaths(opts) {
-  const home = opts.homeDir;
-  const isWin = process.platform === 'win32';
-  const isMac = process.platform === 'darwin';
-  const appData = opts.appDataDir || (isWin ? path.join(home, 'AppData', 'Roaming') : path.join(home, '.config'));
+  const home = opts.homeDir || os.homedir();
+  const plat = opts.platform || process.platform;
+  const isWin = plat === 'win32';
+  const isMac = plat === 'darwin';
+  const isDefaultHome = path.resolve(home).toLowerCase() === path.resolve(os.homedir()).toLowerCase();
+  const appData = opts.appDataDir
+    || (isDefaultHome && !opts.customHome && isWin && process.env.APPDATA ? process.env.APPDATA : '')
+    || (isWin ? path.join(home, 'AppData', 'Roaming') : path.join(home, '.config'));
+  const localAppData = opts.localAppDataDir
+    || (isDefaultHome && !opts.customHome && !opts.customAppData && !opts.appDataDir && isWin && process.env.LOCALAPPDATA ? process.env.LOCALAPPDATA : '')
+    || (isWin ? path.join(home, 'AppData', 'Local') : '');
 
   const claudeDesktopDir = isWin
-    ? path.join(appData, 'Claude')
+    ? resolveWindowsClaudeDesktopDir(home, appData, localAppData)
     : isMac
       ? path.join(home, 'Library', 'Application Support', 'Claude')
       : path.join(home, '.config', 'Claude');
@@ -799,4 +857,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { runInstaller, detectTargets, getPlatformPaths, AUTO_RULE_BLOCK };
+module.exports = { runInstaller, detectTargets, getPlatformPaths, resolveWindowsClaudeDesktopDir, AUTO_RULE_BLOCK };
