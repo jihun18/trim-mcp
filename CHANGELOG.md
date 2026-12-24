@@ -2,6 +2,9 @@
 
 All notable releases of **trim-mcp** (zero-dependency MCP server, adaptive platform profiles, and interactive MCP App dashboard).
 
+## [v2.13.3] — 2026-12-24
+- **XLSX clock `mm:ss` vs. elapsed `[m]:ss`:** Separate built-in `numFmtId=45` (`mm:ss`) / `47` (`mmss.0`) and unbracketed custom `mm:ss` from cumulative elapsed `[m]:ss` so `0.0625` formats as `30:00` under `mm:ss`, `30:00.0` under `mmss.0`, and `90:00` under `[m]:ss`.
+
 ## [v2.13.2] — 2026-12-24
 - **XLSX temporal format distinction:** Separate calendar dates (`date`/`datetime`), time-of-day (`time`), and elapsed durations (`[h]:mm:ss`, `[h]:mm`, `[m]:ss`, `[s]`, built-in `numFmtId=46`) so `1.5` under `[h]:mm:ss` formats as `36:00:00` instead of `1900-01-01 12:00:00`.
 - **PPTX mixed text+visual slide notice:** Slides combining text (e.g. a title) with embedded images/charts now include an explicit visual-media note and `pptx-visual-media-slides:slides=...` warning in both `trim_read_excerpt` and `trim_search_files`.

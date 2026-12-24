@@ -409,18 +409,24 @@ function classifyXlsxTemporalFormatCode(formatCode) {
 
   const cleaned = posSection.replace(/\[[^\]]*\]/g, '');
   if (/[#?]/.test(cleaned)) return null;
-  const hasTime = /[hs]/i.test(cleaned);
+  const hasHour = /h/i.test(cleaned);
+  const hasSec = /s/i.test(cleaned);
+  const hasTime = hasHour || hasSec;
   const hasYearOrDay = /[yd]/i.test(cleaned);
   const hasMonthOnly = !hasTime && !hasYearOrDay && /m/i.test(cleaned);
   if (hasYearOrDay && hasTime) return 'datetime';
   if (hasYearOrDay || hasMonthOnly) return 'date';
+  if (!hasHour && /m/i.test(cleaned) && hasSec) {
+    return /s+\.0+/i.test(cleaned) ? 'time-ms-tenth' : 'time-ms';
+  }
   if (hasTime) return 'time';
   return null;
 }
 
 function getXlsxBuiltinTemporalKind(numFmtId) {
   if (numFmtId === 46) return 'duration-hms'; // [h]:mm:ss
-  if (numFmtId === 45 || numFmtId === 47) return 'duration-ms'; // mm:ss / mmss.0
+  if (numFmtId === 45) return 'time-ms'; // mm:ss (clock minutes:seconds, wraps at 60m)
+  if (numFmtId === 47) return 'time-ms-tenth'; // mmss.0 (clock minutes:seconds.tenths)
   if (numFmtId >= 18 && numFmtId <= 21) return 'time'; // h:mm / h:mm:ss
   if (numFmtId === 22) return 'datetime'; // m/d/yy h:mm
   if ((numFmtId >= 14 && numFmtId <= 17) || (numFmtId >= 27 && numFmtId <= 36) || (numFmtId >= 50 && numFmtId <= 58)) {
@@ -492,6 +498,21 @@ function formatXlsxTemporalValue(serial, kind, is1904) {
   if (kind === 'duration-s') {
     const sign = num < 0 ? '-' : '';
     return `${sign}${Math.round(Math.abs(num) * 86400)}s`;
+  }
+  if (kind === 'time-ms') {
+    const frac = ((num % 1) + 1) % 1;
+    const totalSec = Math.round(frac * 86400) % 3600;
+    const mm = String(Math.floor(totalSec / 60)).padStart(2, '0');
+    const ss = String(totalSec % 60).padStart(2, '0');
+    return `${mm}:${ss}`;
+  }
+  if (kind === 'time-ms-tenth') {
+    const frac = ((num % 1) + 1) % 1;
+    const totalTenths = Math.round(frac * 864000) % 36000;
+    const mm = String(Math.floor(totalTenths / 600)).padStart(2, '0');
+    const ss = String(Math.floor((totalTenths % 600) / 10)).padStart(2, '0');
+    const tenth = totalTenths % 10;
+    return `${mm}:${ss}.${tenth}`;
   }
   if (kind === 'time') {
     const frac = ((num % 1) + 1) % 1;

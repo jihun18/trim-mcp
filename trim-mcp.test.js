@@ -465,7 +465,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.13.2');
+    assert.equal(initRes.result.serverInfo.version, '2.13.3');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -5820,12 +5820,13 @@ test('v2.13.2 Office edge fixes: Excel elapsed durations ([h]:mm:ss -> 36:00:00,
   };
 
   try {
-    // 1. XLSX: built-in numFmtId=46 ([h]:mm:ss), custom [h]:mm:ss, custom [m]:ss, time-of-day numFmtId=21 (h:mm:ss), calendar date numFmtId=14
+    // 1. XLSX: built-in numFmtId=46 ([h]:mm:ss), custom [h]:mm:ss, custom [m]:ss, time-of-day numFmtId=21 (h:mm:ss), calendar date numFmtId=14,
+    //    plus built-in numFmtId=45 (mm:ss -> 30:00), built-in numFmtId=47 (mmss.0 -> 30:00.0), and custom mm:ss (-> 30:00) on the SAME 0.0625 value
     const xlsxBuf = buildZip({
       'xl/workbook.xml': `<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="작업시간" sheetId="1" r:id="rIdS1"/></sheets></workbook>`,
       'xl/_rels/workbook.xml.rels': `<Relationships><Relationship Id="rIdS1" Target="worksheets/sheet1.xml"/></Relationships>`,
-      'xl/styles.xml': `<styleSheet><numFmts count="2"><numFmt numFmtId="164" formatCode="[h]:mm:ss"/><numFmt numFmtId="165" formatCode="[m]:ss"/></numFmts><cellXfs count="6"><xf numFmtId="0"/><xf numFmtId="46"/><xf numFmtId="164"/><xf numFmtId="165"/><xf numFmtId="21"/><xf numFmtId="14"/></cellXfs></styleSheet>`,
-      'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row r="2"><c r="A2" s="1"><v>1.5</v></c><c r="B2" s="2"><v>1.5</v></c><c r="C2" s="3"><v>0.0625</v></c><c r="D2" s="4"><v>0.375</v></c><c r="E2" s="5"><v>46379</v></c></row></sheetData></worksheet>`,
+      'xl/styles.xml': `<styleSheet><numFmts count="3"><numFmt numFmtId="164" formatCode="[h]:mm:ss"/><numFmt numFmtId="165" formatCode="[m]:ss"/><numFmt numFmtId="166" formatCode="mm:ss"/></numFmts><cellXfs count="9"><xf numFmtId="0"/><xf numFmtId="46"/><xf numFmtId="164"/><xf numFmtId="165"/><xf numFmtId="21"/><xf numFmtId="14"/><xf numFmtId="45"/><xf numFmtId="47"/><xf numFmtId="166"/></cellXfs></styleSheet>`,
+      'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row r="2"><c r="A2" s="1"><v>1.5</v></c><c r="B2" s="2"><v>1.5</v></c><c r="C2" s="3"><v>0.0625</v></c><c r="D2" s="4"><v>0.375</v></c><c r="E2" s="5"><v>46379</v></c><c r="F2" s="6"><v>0.0625</v></c><c r="G2" s="7"><v>0.0625</v></c><c r="H2" s="8"><v>0.0625</v></c></row></sheetData></worksheet>`,
     });
 
     // 2. PPTX: Slide 1 has title "Quarterly sales" + embedded image (<p:pic>); Slide 2 is pure text (no warning)
@@ -5850,6 +5851,9 @@ test('v2.13.2 Office edge fixes: Excel elapsed durations ([h]:mm:ss -> 36:00:00,
     assert.ok(xlsRes.text.includes('C2=90:00'), `Custom [m]:ss must format 0.0625 days (90m) as 90:00:\n${xlsRes.text}`);
     assert.ok(xlsRes.text.includes('D2=09:00:00'), `Time-of-day numFmtId=21 must format 0.375 as 09:00:00:\n${xlsRes.text}`);
     assert.ok(xlsRes.text.includes('E2=2026-12-23'), `Calendar date numFmtId=14 must format 46379 as 2026-12-23:\n${xlsRes.text}`);
+    assert.ok(xlsRes.text.includes('F2=30:00'), `Built-in numFmtId=45 (mm:ss) must format 0.0625 as clock 30:00 (NOT 90:00):\n${xlsRes.text}`);
+    assert.ok(xlsRes.text.includes('G2=30:00.0'), `Built-in numFmtId=47 (mmss.0) must format 0.0625 as clock 30:00.0:\n${xlsRes.text}`);
+    assert.ok(xlsRes.text.includes('H2=30:00'), `Custom unbracketed mm:ss must format 0.0625 as clock 30:00:\n${xlsRes.text}`);
     assert.ok(!xlsRes.text.includes('1900-01-01'), `Elapsed duration must never convert to 1900-01-01:\n${xlsRes.text}`);
 
     // Verify PPTX title+image slide surfaces visual-media note & warning while keeping text intact

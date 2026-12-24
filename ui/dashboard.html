@@ -789,7 +789,7 @@
         <div class="title-text">
           <div class="title-row">
             <h1>TRIM Token Saver</h1>
-            <span class="ver-chip" id="verChip">v2.13.2</span>
+            <span class="ver-chip" id="verChip">v2.13.3</span>
           </div>
           <div class="subtitle" id="subtitle">Zero-loss automatic token reduction</div>
         </div>
@@ -1380,7 +1380,7 @@
     lastData = data;
     const s = t();
     applyStaticLabels();
-    document.getElementById('verChip').textContent = 'v' + (data.version || '2.13.2');
+    document.getElementById('verChip').textContent = 'v' + (data.version || '2.13.3');
     document.getElementById('subtitle').textContent = s.activeOn(data.profileLabel || data.profile || 'auto');
     document.getElementById('profilePill').textContent = s.profilePill(data.profile || 'auto');
 
@@ -1774,7 +1774,7 @@
   (async function init() {
     try {
       const initRes = await requestHost('ui/initialize', {
-        appInfo: { name: 'trim-dashboard', version: '2.13.2' },
+        appInfo: { name: 'trim-dashboard', version: '2.13.3' },
         appCapabilities: {},
         protocolVersion: '2026-01-26',
       });
