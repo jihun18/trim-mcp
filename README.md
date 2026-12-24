@@ -1,6 +1,6 @@
 <div align="center">
   <img src="assets/trim-mcp-logo.svg" width="72" height="72" alt="TRIM Token Saver Logo" />
-  <h1>trim-mcp (v2.13)</h1>
+  <h1>trim-mcp (v2.13.3)</h1>
   <p>
     <a href="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml"><img src="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22" />
@@ -10,6 +10,7 @@
   </p>
   <p><strong>Zero-dependency, zero-friction automatic token saver &amp; interactive MCP App dashboard</strong></p>
   <p>Works out of the box on <strong>Claude Desktop (Free/Pro)</strong>, <strong>Claude Code</strong>, <strong>Antigravity</strong>, <strong>Gemini CLI</strong>, <strong>OpenAI Codex / ChatGPT</strong>, and <strong>Cursor</strong></p>
+  <p><strong>English</strong> | <a href="README.ko.md">한국어 상세 가이드 (Korean)</a></p>
 </div>
 
 ---
@@ -21,7 +22,7 @@
 - **Hardened Data Fidelity & Security Boundaries** — structure-aware TOML updater (preserves indented sections and `.orig.bak`), per-font PDF `ToUnicode CMap` binding, C-quoted Korean `git diff` handling, strict uniform-schema/safe-integer JSON compaction, optional `--root` / `TRIM_ALLOWED_ROOTS` directory sandboxing, and decompression byte limits.
 - **Adaptive Platform Profiles (`--profile auto|claude|antigravity|gemini|chatgpt`)** — auto-detects the host AI both during installation (`install.js`) and during MCP `initialize.clientInfo`.
 - **Quality-preserving by design** — never runs lossy secondary LLM summaries; combines direct PDF `page` & JS/TS `symbol` reads, BM25 + Korean/code-aware excerpting, `outline` maps (~95% smaller), lossless `range` reads, server-side `trim_compress_log(filePath)` & deterministic `tsc`/`eslint`/`pytest`/`git diff`/JSON compression with session `refId` verbatim raw recovery (preserving ANSI & LF/CRLF), and ~100-token cross-chat checkpoints.
-- **Separated PDF Engine & Native Document Parser** — zero npm dependencies; automatically uses Poppler `pdftotext` when installed for full-fidelity PDF extraction (`TRIM_PDF_ENGINE=auto|pdftotext|builtin`), with an automatic built-in JS fallback supporting Korean `ToUnicode CMap`, Standard-14 encodings/AFM widths, ordered `/Filter` chains (`/ASCII85Decode`, `/ASCIIHexDecode`, `/RunLengthDecode`, `/FlateDecode`), scan/OCR-needed detection, plus native **DOCX, PPTX (slides & speaker notes), XLSX (sheets, shared/inline strings & formulas), HWPX, HWP, and EUC-KR/CP949** parsing with `mtime` caching.
+- **Separated PDF Engine & Native Document Parser** — zero npm dependencies; automatically uses Poppler `pdftotext` when installed for full-fidelity PDF extraction (`TRIM_PDF_ENGINE=auto|pdftotext|builtin`), with an automatic built-in JS fallback supporting Korean `ToUnicode CMap`, Standard-14 encodings/AFM widths, ordered `/Filter` chains (`/ASCII85Decode`, `/ASCIIHexDecode`, `/RunLengthDecode`, `/FlateDecode`), `/ObjStm` unpacking, and per-page status (`ok` / `empty` / `ocr-needed` / `partial` / `failed`). Also includes native **DOCX**, **PPTX** (exact slide order, DrawingML tables, speaker notes, `Slide N` citations, image-only & mixed text+visual slide notices), **XLSX** (workbook sheets, `Sheet!Cell` citations, `xl/styles.xml` calendar dates, clock `mm:ss`/`mmss.0`, and elapsed `[h]:mm:ss`/`[m]:ss`/`[s]` durations, shared/inline strings & formulas), **HWPX**, **HWP**, and **EUC-KR/CP949** parsing with encrypted-Office detection and `mtime` caching.
 
 ---
 
@@ -65,7 +66,7 @@ bash "$HOME/.trim-mcp-src/install.sh" --target auto
 
 **Model-visible Tools (6):**
 1. **`trim_read_excerpt`** — `path`, `query?`, `mode?` (`excerpt` | `outline` | `range`), `startLine?`, `endLine?`, `page?` (1-based physical PDF page), `symbol?` (named JS/TS function or class declaration; lists candidates on duplicates), `maxChars?`
-2. **`trim_search_files`** — `dir`, `query?`, `mode?` (`search` | `tree`), `extensions?`, `maxResults?`, `maxFiles?`, `offset?`, `maxChars?` (reports PDF physical page citations `p.N`, unverified/OCR-needed pages, and partial scan `offset`)
+2. **`trim_search_files`** — `dir`, `query?`, `mode?` (`search` | `tree`), `extensions?`, `maxResults?`, `maxFiles?`, `offset?`, `maxChars?` (reports exact citations for PDF physical pages `p.N`, PPTX `Slide N`, and XLSX `Sheet!Cell`, plus unverified/OCR-needed/visual-media notices and partial scan `offset`)
 3. **`trim_compress_log`** — `text?`, `filePath?`, `maxLines?`, `refId?`, `startLine?`, `endLine?`, `charOffset?`, `maxChars?` (provide exactly one of `text`, `filePath`, or `refId`; `filePath` reads & compresses local log files server-side under `--root` and size limits before raw text enters model context; caches raw text in-memory under a bounded session `refId` for exact LF/CRLF/ANSI line-range and long-line continuation re-reads)
 4. **`trim_budget_check`** — `prompt`, `concise?` (includes 5-min prompt cache advice)
 5. **`trim_checkpoint`** — `action` (`save` | `load` | `list` | `delete`), `id?`, `goal?`, `decisions?`, `files?`, `next?`, `notes?`
