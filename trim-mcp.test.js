@@ -626,8 +626,16 @@ test('platform profiles auto-detect clientInfo and optimize schema & XML/Markdow
   assert.ok(agyDescLen < claudeDescLen, 'antigravity profile should keep ultra-lean descriptions');
 
   // Auto-detect claude-ai over stdio -> should switch to XML output and profile="claude"
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-profile-stdio-'));
   const serverPath = path.join(__dirname, 'mcp-server.js');
-  const child = spawn(process.execPath, [serverPath, '--profile', 'auto'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [serverPath, '--profile', 'auto'], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      TRIM_CHECKPOINT_FILE: path.join(tmpDir, 'cp.json'),
+      TRIM_STATS_FILE: path.join(tmpDir, 'stats.jsonl'),
+    },
+  });
   const responses = [];
   let buf = '';
   child.stdout.on('data', (chunk) => {
@@ -665,6 +673,7 @@ test('platform profiles auto-detect clientInfo and optimize schema & XML/Markdow
     assert.ok(logOut.result.content[0].text.startsWith('<trim_log '), 'claude profile should wrap output in XML tags');
   } finally {
     child.kill();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
@@ -874,7 +883,7 @@ test('P2 regressions: exact line numbers with leading blanks, range validation/c
     const injectedCp = path.join(tmpDir, 'injected-cp.json');
     const child = spawn(process.execPath, [serverPath, '--root', allowedDir], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, TRIM_CHECKPOINT_FILE: safeCp },
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: safeCp, TRIM_STATS_FILE: path.join(tmpDir, 'stats.jsonl') },
     });
     const responses = [];
     let buf = '';

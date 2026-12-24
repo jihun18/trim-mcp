@@ -939,7 +939,7 @@
         search_files: { title: 'Focused Folder Search', desc: 'Ranked snippets instead of opening every file' },
         checkpoint: { title: 'Cross-Chat Handoffs', desc: 'Compact summary instead of resending history' },
       },
-      toolFlow: (origTok, sentTok, pct) => '~' + origTok + ' → ~' + sentTok + ' tok (-' + pct + '%)',
+      toolFlow: (origTok, sentTok, pct) => '~' + origTok + ' → ~' + sentTok + ' tok (' + (pct > 0 ? '-' + pct : '0') + '%)',
       secAudit: 'Instruction Files (Discovered · est. tokens)',
       auditSummary: (count, tok, trunc) => count + ' discovered · ~' + tok + ' est. tok (discovered files only)' + trunc,
       truncNotice: (reasons) => ' · some files not counted' + reasons,
@@ -1039,7 +1039,7 @@
         search_files: { title: '폴더 핵심 위치만 탐색', desc: '전체 파일 열기 대신 관련 위치 선별' },
         checkpoint: { title: '긴 대화 요약 이어받기', desc: '이전 대화 재전송 대신 핵심 상태만 인계' },
       },
-      toolFlow: (origTok, sentTok, pct) => '약 ' + origTok + ' → ' + sentTok + ' 토큰 (-' + pct + '%)',
+      toolFlow: (origTok, sentTok, pct) => '약 ' + origTok + ' → ' + sentTok + ' 토큰 (' + (pct > 0 ? '-' + pct : '0') + '%)',
       secAudit: '지침 파일 (발견된 파일 · 추정 토큰)',
       auditSummary: (count, tok, trunc) => count + '개 발견 · 약 ' + tok + ' 추정 토큰 (발견된 파일 기준)' + trunc,
       truncNotice: (reasons) => ' · 일부 파일 미집계' + reasons,
@@ -1374,7 +1374,7 @@
               '<span class="tool-meta-pill">' + esc(s.callsUnit(v.calls)) + '</span>' +
               '<span class="tool-meta-pill">' + esc(basisTag) + '</span>' +
             '</div>' +
-            '<div class="' + savedCls + '">-' + fmtNum(v.savedTokens) + ' ' + esc(s.tokUnit) + '</div>' +
+            '<div class="' + savedCls + '">' + ((v.savedTokens || 0) > 0 ? '-' : '') + fmtNum(v.savedTokens) + ' ' + esc(s.tokUnit) + '</div>' +
           '</div>' +
           '<div class="bar-track"><div class="bar-fill" style="width:' + pctWidth + '%"></div></div>' +
           '<div class="tool-item-sub">' +
