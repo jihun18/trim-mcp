@@ -1,0 +1,39 @@
+# Changelog
+
+All notable releases of **trim-mcp** (zero-dependency MCP server, adaptive platform profiles, and interactive MCP App dashboard).
+
+## [v2.12.6] — 2026-12-24
+- **Per-operation net stats accuracy:** Hash normalized file paths (`file:<sha256-12>:<size>`) so distinct same-name/same-length files in different directories stay separate operations while repeat reads of the same file merge cleanly.
+- **Signed net savings:** Sum signed original/output deltas across all operations before clamping to `0`, keeping top KPI totals and Before/After comparison bars mathematically consistent even when re-reads expand output.
+
+## [v2.12.5] — 2026-12-24
+- **Operation-level net aggregation:** Group `trim_compress_log` + `refId` raw re-reads and session multi-page reads so original size is counted once and all follow-up outputs sum into total sent chars.
+- **Verified-fact quality labels:** Exclude warned/incomplete reads (`ocr-needed`, `partial`, `failed`, `truncated`) from `Exact Span Reads` (`verbatimReads`); update UI wording (`원문 범위 읽기`, `기록된 경고 없음`) and separate selective reads from compression ratios.
+- **2-step `Reset Stats` confirmation:** Separate `통계 초기화` / `Reset Stats` from `Refresh` and require inline confirmation before calling `trim_app_clear_stats`.
+- **Test isolation:** Isolate legacy stdio tests from the user's `~/.trim-mcp/stats.jsonl`.
+
+## [v2.12.1 – v2.12.4] — 2026-12-24
+- **Dashboard UX & Bilingual UI:** Added automatic locale detection + `EN / 한국어` toggle, centered responsive 2-column bento layout (`max-width: 960px`), Before/After comparison bar, human-friendly tool roles, and **Quality Guardrail** panel (`verbatimReads`, `rawRecoveries`, `losslessStructured`, `warningsSurfaced` + recent flagged items).
+
+## [v2.12.0] — 2026-12-23
+- **Server-side log reading (`trim_compress_log(filePath)`):** Reads and compresses local log files server-side before raw text enters model context (preserving 6 model-visible tools, strict `text`/`filePath`/`refId` mutual exclusivity, `--root`/symlink guard, 20 MiB cap, binary guard, and UTF-16LE/EUC-KR/CRLF fidelity). Live-verified on OpenAI Codex (`0` shell raw reads, `7,008 → 1,104 chars`, `-84%`).
+
+## [v2.11.0 – v2.11.3] — 2026-12-23
+- **Dashboard instruction-file audit:** Lists discovered project rule files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, etc.) with per-file & discovered-only token totals and explicit scan-limit notices (`depth-limit`, `size-limit`, `entry-limit`, `unreadable`/EACCES).
+- **`pytest` frame-divider fix (`v2.11.3`):** Ignore multi-frame `_ _ _ _ _` and `_ _ _ helper _ _ _` traceback dividers in `FAILURES`/`ERRORS` blocks so failure counts and `refId` traceback spans remain exact.
+
+## [v2.10.0 – v2.10.1] — 2026-12-23
+- **`pytest` CLI compressor:** Separates collection/setup errors from test failures, preserves `xpassed`/`xfailed`, links exact traceback `refId` ranges, and cross-checks counts (`partial parse`).
+- **Direct-jump guidance & benchmark:** Updated auto-instructions for direct `page` / `symbol` / `refId` calls and added reproducible `npm run bench` (`docs/BENCHMARK.md`).
+
+## [v2.9.0 – v2.9.1] — 2026-12-23
+- **`tsc` & `eslint` CLI compressors:** Preserves file/line/col/code-or-rule IDs with verbatim `refId` span recovery, mixed-tool protection, ruleless ESLint warning handling, and `partial parse` safety checks.
+
+## [v2.8.0 – v2.8.1] — 2026-12-23
+- **JS/TS `symbol` direct read:** Zero-dependency lexer for named function & class declarations (handling generics, overloads, inline object return types, template literals, regexes after control-flow blocks/for-await/labels, and duplicate candidate lists).
+
+## [v2.7.0 – v2.7.1] — 2026-12-23
+- **Session `refId` lossless raw log cache:** Bounded in-memory LRU/TTL cache with exact LF/CRLF/ANSI line-range re-reads and surrogate-safe `charOffset` continuation for >24,000-char single-line logs.
+
+## [v2.5.0 – v2.6.8] — 2026-12-23
+- **Separated PDF engine & physical page status model:** Auto Poppler `pdftotext` + built-in JS fallback, per-page `ok`/`empty`/`ocr-needed`/`partial`/`failed` classification, drawn-image coverage & split-scan union, `/ObjStm` unpacking, direct `trim_read_excerpt(page)` + `trim_search_files` `p.N` citations, Windows temp-file handling, and GitHub Actions CI (Linux Node 22/24 + Windows Node 22).

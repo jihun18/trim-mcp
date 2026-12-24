@@ -1,9 +1,9 @@
 ---
 name: trim-token-saver
-description: Apply TRIM v2.10 quality-preserving token-saving techniques (direct PDF page & JS/TS symbol reads, BM25/outline/range lossless reading, folder search, ANSI/diff/JSON/tsc/eslint/pytest log compression with refId raw recovery, cross-chat checkpoints, Plan-and-Budget, TALE, and CONCISON).
+description: Apply TRIM v2.12 quality-preserving token-saving techniques (direct PDF page & JS/TS symbol reads, BM25/outline/range lossless reading, folder search, server-side filePath & ANSI/diff/JSON/tsc/eslint/pytest log compression with refId raw recovery, cross-chat checkpoints, Plan-and-Budget, TALE, and CONCISON).
 ---
 
-# TRIM Token Saver (v2.10)
+# TRIM Token Saver (v2.12)
 
 Minimize unnecessary input and output tokens **without sacrificing answer accuracy or deliverable quality**:
 

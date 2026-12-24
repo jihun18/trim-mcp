@@ -1,6 +1,13 @@
 <div align="center">
   <img src="assets/trim-mcp-logo.svg" width="72" height="72" alt="TRIM Token Saver Logo" />
-  <h1>trim-mcp (v2.11)</h1>
+  <h1>trim-mcp (v2.12)</h1>
+  <p>
+    <a href="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml"><img src="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22" />
+    <img src="https://img.shields.io/badge/dependencies-0-blue" alt="Zero Dependencies" />
+    <img src="https://img.shields.io/badge/MCP%20tools-6-purple" alt="6 MCP Tools" />
+    <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT License" />
+  </p>
   <p><strong>Zero-dependency, zero-friction automatic token saver &amp; interactive MCP App dashboard</strong></p>
   <p>Works out of the box on <strong>Claude Desktop (Free/Pro)</strong>, <strong>Claude Code</strong>, <strong>Antigravity</strong>, <strong>Gemini CLI</strong>, <strong>OpenAI Codex / ChatGPT</strong>, and <strong>Cursor</strong></p>
 </div>
@@ -10,10 +17,10 @@
 ## Why `trim-mcp`?
 
 - **Install once, saves tokens automatically** — injects MCP `initialize.instructions` (works automatically even on Claude Desktop!) plus marked global rules (`CLAUDE.md` / `GEMINI.md` / `AGENTS.md`) so the AI uses `trim_*` tools on its own without you ever reminding it.
-- **Interactive MCP App Dashboard (`ui://trim/dashboard.html`)** — displays local measured vs. estimated savings, local 5-minute activity timer, saved checkpoints, and recent trimmed operations inside SEP-1865 MCP Apps hosts — refreshing the UI costs **0 model tokens**.
+- **Interactive MCP App Dashboard (`ui://trim/dashboard.html`)** — responsive centered bento layout with **Korean/English toggle**, per-operation net savings (counts original size once per log/file session including `refId` re-reads), **Quality Guardrail** verified counters (exact-span reads, `refId` recoveries, lossless compaction, and surfaced scan/partial warnings), discovered project instruction-file token audit, local 5-minute activity timer, checkpoints, and 2-step stats reset confirmation — refreshing the UI costs **0 model tokens**.
 - **Hardened Data Fidelity & Security Boundaries** — structure-aware TOML updater (preserves indented sections and `.orig.bak`), per-font PDF `ToUnicode CMap` binding, C-quoted Korean `git diff` handling, strict uniform-schema/safe-integer JSON compaction, optional `--root` / `TRIM_ALLOWED_ROOTS` directory sandboxing, and decompression byte limits.
 - **Adaptive Platform Profiles (`--profile auto|claude|antigravity|gemini|chatgpt`)** — auto-detects the host AI both during installation (`install.js`) and during MCP `initialize.clientInfo`.
-- **Quality-preserving by design** — never runs lossy secondary LLM summaries; combines direct PDF `page` & JS/TS `symbol` reads, BM25 + Korean/code-aware excerpting, `outline` maps (~95% smaller), lossless `range` reads, deterministic `tsc`/`eslint`/`pytest`/`git diff`/JSON compression with session `refId` verbatim raw recovery (preserving ANSI & LF/CRLF), and ~100-token cross-chat checkpoints.
+- **Quality-preserving by design** — never runs lossy secondary LLM summaries; combines direct PDF `page` & JS/TS `symbol` reads, BM25 + Korean/code-aware excerpting, `outline` maps (~95% smaller), lossless `range` reads, server-side `trim_compress_log(filePath)` & deterministic `tsc`/`eslint`/`pytest`/`git diff`/JSON compression with session `refId` verbatim raw recovery (preserving ANSI & LF/CRLF), and ~100-token cross-chat checkpoints.
 - **Separated PDF Engine & Native Document Parser** — zero npm dependencies; automatically uses Poppler `pdftotext` when installed for full-fidelity PDF extraction (`TRIM_PDF_ENGINE=auto|pdftotext|builtin`), with an automatic built-in JS fallback supporting Korean `ToUnicode CMap`, Standard-14 encodings/AFM widths, ordered `/Filter` chains (`/ASCII85Decode`, `/ASCIIHexDecode`, `/RunLengthDecode`, `/FlateDecode`), scan/OCR-needed detection, plus native **DOCX, HWPX, HWP, and EUC-KR/CP949** parsing with `mtime` caching.
 
 ---
@@ -83,13 +90,19 @@ Scripted local MCP stdio comparison across 1 representative fixture per task (30
 npm run bench
 ```
 
+**Observed Live Host Check (OpenAI Codex, `v2.12.0`):** On a 150-line failing `pytest` log (`7,008 chars`) with a plain natural-language prompt (no tool names mentioned), Codex performed **0 shell raw reads → 1 `trim_compress_log(filePath)` (`339 chars`) → 1 `refId` traceback re-read (`765 chars`)**, totaling **`1,104 chars` (-84% vs. raw log)** in `16s` (down from `22s` before `filePath`) with exact failure/error counts and verbatim traceback lines.
+
 ---
 
-## Test
+## Test & Changelog
+
+63 automated tests covering PDF engines (`auto`/Poppler & `builtin`), JS/TS symbol lexer, CLI log compression + `refId` recovery, `filePath` security guards, dashboard net aggregation, and cross-platform CI (Linux Node 22/24 & Windows Node 22).
 
 ```bash
 node --test trim-mcp.test.js
 ```
+
+See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ## License
 
