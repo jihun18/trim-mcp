@@ -3789,6 +3789,15 @@ function recordTrimStat(event = {}, customPath) {
       cached: Boolean(event.cached),
       estimated: Boolean(event.estimated),
     };
+    if (typeof event.fidelity === 'string' && event.fidelity.trim()) {
+      record.fidelity = event.fidelity.trim().slice(0, 32);
+    }
+    if (event.warningFlagged) {
+      record.warningFlagged = true;
+      if (event.warningDetail) {
+        record.warningDetail = String(event.warningDetail).slice(0, 140);
+      }
+    }
     fs.appendFileSync(statsPath, JSON.stringify(record) + '\n', 'utf8');
 
     // Trim oversized log occasionally
@@ -3832,6 +3841,11 @@ function getTrimStats(options = {}) {
   let estimatedSavedChars = 0;
   let totalSavedTokens = 0;
   let cacheHits = 0;
+  let verbatimReads = 0;
+  let rawRecoveries = 0;
+  let losslessStructured = 0;
+  let warningsSurfaced = 0;
+  const recentWarnings = [];
   const byTool = {};
 
   for (const e of events) {
@@ -3840,10 +3854,36 @@ function getTrimStats(options = {}) {
     const saved = Math.max(0, Number(e.savedChars) || (orig - out));
     const tok = Math.max(0, Number(e.savedTokens) || 0);
     const tool = e.tool || 'unknown';
+    const target = String(e.target || '');
     // Classify legacy v2.3.x rows lacking `estimated` accurately by tool type
     const isEstimated = e.estimated !== undefined
       ? Boolean(e.estimated)
       : (tool === 'trim_search_files' || tool === 'trim_checkpoint');
+
+    // Classify quality-guardrail fidelity (explicit field or inferred cleanly from legacy targets)
+    let fidelity = typeof e.fidelity === 'string' ? e.fidelity : '';
+    if (!fidelity) {
+      if (tool === 'trim_read_excerpt' && /\((?:page|symbol|range)\)$/.test(target)) {
+        fidelity = 'verbatim';
+      } else if (tool === 'trim_compress_log' && target.startsWith('raw:')) {
+        fidelity = 'raw-recovery';
+      } else if (tool === 'trim_compress_log' && /(?:json-array|json-raw|git-diff)/.test(target)) {
+        fidelity = 'lossless';
+      }
+    }
+    if (fidelity === 'verbatim') verbatimReads += 1;
+    else if (fidelity === 'raw-recovery') rawRecoveries += 1;
+    else if (fidelity === 'lossless') losslessStructured += 1;
+
+    if (e.warningFlagged) {
+      warningsSurfaced += 1;
+      recentWarnings.push({
+        ts: e.ts || 0,
+        tool,
+        target,
+        detail: String(e.warningDetail || 'partial/unverified content flagged'),
+      });
+    }
 
     totalOriginalChars += orig;
     totalOutputChars += out;
@@ -3894,6 +3934,13 @@ function getTrimStats(options = {}) {
     cacheHits,
     estimationNote: 'Token counts are local estimates (chars*0.35). Search (1,800 chars/file) and checkpoints (12,000 chars baseline) are heuristic estimates; excerpt/log savings are measured character diffs.',
     byTool,
+    qualityGuardrail: {
+      verbatimReads,
+      rawRecoveries,
+      losslessStructured,
+      warningsSurfaced,
+      recentWarnings: recentWarnings.slice(-5).reverse(),
+    },
     promptCache: {
       estimated: true,
       source: 'local-trim-events',

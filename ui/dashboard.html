@@ -321,6 +321,94 @@
   }
   .compare-val.after { color: var(--text); }
 
+  /* Quality Guardrail Card */
+  .guardrail-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 13px 16px;
+    box-shadow: var(--shadow-card);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .guardrail-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .guardrail-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .guardrail-sub {
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+  .guardrail-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  @media (min-width: 640px) {
+    .guardrail-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+  .qg-tile {
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 9px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .qg-tile.warn-active {
+    background: var(--warn-bg);
+    border-color: rgba(245, 158, 11, 0.35);
+  }
+  .qg-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+  .qg-value {
+    font-size: 16px;
+    font-weight: 750;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+  }
+  .qg-tile.warn-active .qg-value { color: var(--warn); }
+  .qg-desc {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    line-height: 1.35;
+  }
+  .qg-warnings {
+    border-top: 1px solid var(--border);
+    padding-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .qg-warn-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+  .qg-warn-main {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .qg-warn-main strong { color: var(--text); font-weight: 600; }
+
   /* Compact 1-line timer strip */
   .status-strip {
     display: flex;
@@ -647,7 +735,7 @@
         <div class="title-text">
           <div class="title-row">
             <h1>TRIM Token Saver</h1>
-            <span class="ver-chip" id="verChip">v2.12.3</span>
+            <span class="ver-chip" id="verChip">v2.12.4</span>
           </div>
           <div class="subtitle" id="subtitle">Zero-loss automatic token reduction</div>
         </div>
@@ -703,6 +791,36 @@
           <div class="compare-val after" id="valAfter">0 tok</div>
         </div>
       </div>
+    </div>
+
+    <div class="guardrail-card" id="guardrailCard">
+      <div class="guardrail-head">
+        <div class="guardrail-title" id="qgTitle">Quality Guardrail</div>
+        <div class="guardrail-sub" id="qgSub">Tracks verified verbatim reads &amp; surfaced warnings (not a guessed AI score).</div>
+      </div>
+      <div class="guardrail-grid">
+        <div class="qg-tile">
+          <div class="qg-label" id="qgLblVerbatim">Verbatim Reads</div>
+          <div class="qg-value" id="qgValVerbatim">0</div>
+          <div class="qg-desc" id="qgDescVerbatim">Exact PDF pages, symbols &amp; line ranges</div>
+        </div>
+        <div class="qg-tile">
+          <div class="qg-label" id="qgLblRecovery">Raw Log Recovery</div>
+          <div class="qg-value" id="qgValRecovery">0</div>
+          <div class="qg-desc" id="qgDescRecovery">Exact tracebacks restored via refId</div>
+        </div>
+        <div class="qg-tile">
+          <div class="qg-label" id="qgLblLossless">Lossless Structure</div>
+          <div class="qg-value" id="qgValLossless">0</div>
+          <div class="qg-desc" id="qgDescLossless">Zero-loss git diff &amp; JSON compaction</div>
+        </div>
+        <div class="qg-tile" id="qgTileWarn">
+          <div class="qg-label" id="qgLblWarn">Warnings Surfaced</div>
+          <div class="qg-value" id="qgValWarn">0</div>
+          <div class="qg-desc" id="qgDescWarn">Scanned/partial pages flagged, never hidden</div>
+        </div>
+      </div>
+      <div class="qg-warnings" id="qgWarnings" style="display:none;"></div>
     </div>
 
     <div class="status-strip" id="cacheBanner">
@@ -795,6 +913,19 @@
       lblBefore: 'Without TRIM',
       lblAfter: 'Sent via TRIM',
       tokShort: (n) => '~' + n + ' tok',
+      qgTitle: 'Quality Guardrail (How Accuracy Was Protected)',
+      qgSub: 'Verified verbatim reads & surfaced warnings (never a guessed AI answer score).',
+      qgLblVerbatim: 'Verbatim Reads',
+      qgDescVerbatim: 'Exact PDF pages, symbols & line ranges',
+      qgLblRecovery: 'Raw Log Recovery',
+      qgDescRecovery: 'Exact tracebacks restored via refId',
+      qgLblLossless: 'Lossless Structure',
+      qgDescLossless: 'Zero-loss git diff & JSON compaction',
+      qgLblWarn: 'Scan / Partial Warnings',
+      qgDescWarnIdle: 'No unread scans or partial parses',
+      qgDescWarnActive: 'Flagged to AI (not silently dropped)',
+      qgCountUnit: (n) => fmtNum(n),
+      qgWarnBadge: 'flagged to AI',
       secTools: 'Where Tokens Were Saved',
       toolsHint: 'Before → After (local est.)',
       noTools: 'No tool calls recorded yet.',
@@ -882,6 +1013,19 @@
       lblBefore: '원래 보낼 분량',
       lblAfter: 'TRIM 실제 전송',
       tokShort: (n) => '약 ' + n + ' 토큰',
+      qgTitle: '품질 보호 현황 (정확도를 어떻게 지켰나요?)',
+      qgSub: 'AI 답변 점수를 임의 추정하지 않고, 실제 무손실 원문 확인·경고 전달 기록만 표시합니다.',
+      qgLblVerbatim: '무손실 원문 읽기',
+      qgDescVerbatim: 'PDF 페이지·함수 선언·정확한 줄 범위',
+      qgLblRecovery: '로그 원문 복원',
+      qgDescRecovery: '압축 후 필요한 traceback만 refId 복원',
+      qgLblLossless: '무손실 구조 압축',
+      qgDescLossless: '코드·수치 손실 없는 git diff·JSON',
+      qgLblWarn: '누락·스캔 경고 감지',
+      qgDescWarnIdle: '미확인 스캔·부분 누락 없음',
+      qgDescWarnActive: '숨기지 않고 AI에 명시 경고 전달됨',
+      qgCountUnit: (n) => fmtNum(n) + '건',
+      qgWarnBadge: 'AI에 경고 전달',
       secTools: '어디서 토큰을 아꼈나요?',
       toolsHint: '원래 → 실제 전송 (로컬 추정)',
       noTools: '아직 기록된 도구 호출이 없습니다.',
@@ -1074,6 +1218,16 @@
     document.getElementById('lblHandoffs').textContent = s.lblHandoffs;
     document.getElementById('lblBefore').textContent = s.lblBefore;
     document.getElementById('lblAfter').textContent = s.lblAfter;
+    document.getElementById('qgTitle').textContent = s.qgTitle;
+    document.getElementById('qgSub').textContent = s.qgSub;
+    document.getElementById('qgLblVerbatim').textContent = s.qgLblVerbatim;
+    document.getElementById('qgDescVerbatim').textContent = s.qgDescVerbatim;
+    document.getElementById('qgLblRecovery').textContent = s.qgLblRecovery;
+    document.getElementById('qgDescRecovery').textContent = s.qgDescRecovery;
+    document.getElementById('qgLblLossless').textContent = s.qgLblLossless;
+    document.getElementById('qgDescLossless').textContent = s.qgDescLossless;
+    document.getElementById('qgLblWarn').textContent = s.qgLblWarn;
+    document.getElementById('qgDescWarn').textContent = s.qgDescWarnIdle;
     document.getElementById('secTools').textContent = s.secTools;
     document.getElementById('toolsHint').textContent = s.toolsHint;
     document.getElementById('secAudit').textContent = s.secAudit;
@@ -1099,7 +1253,7 @@
     lastData = data;
     const s = t();
     applyStaticLabels();
-    document.getElementById('verChip').textContent = 'v' + (data.version || '2.12.3');
+    document.getElementById('verChip').textContent = 'v' + (data.version || '2.12.4');
     document.getElementById('subtitle').textContent = s.activeOn(data.profileLabel || data.profile || 'auto');
     document.getElementById('profilePill').textContent = s.profilePill(data.profile || 'auto');
 
@@ -1140,6 +1294,34 @@
       document.getElementById('valBefore').textContent = s.tokShort('0');
       document.getElementById('valAfter').textContent = s.tokShort('0');
       chipsEl.innerHTML = '';
+    }
+
+    // Quality Guardrail metrics
+    const qg = data.qualityGuardrail || {};
+    const warnCount = Number(qg.warningsSurfaced || 0);
+    document.getElementById('qgValVerbatim').textContent = s.qgCountUnit(qg.verbatimReads || 0);
+    document.getElementById('qgValRecovery').textContent = s.qgCountUnit(qg.rawRecoveries || 0);
+    document.getElementById('qgValLossless').textContent = s.qgCountUnit(qg.losslessStructured || 0);
+    document.getElementById('qgValWarn').textContent = s.qgCountUnit(warnCount);
+    const qgTileWarn = document.getElementById('qgTileWarn');
+    qgTileWarn.className = warnCount > 0 ? 'qg-tile warn-active' : 'qg-tile';
+    document.getElementById('qgDescWarn').textContent = warnCount > 0 ? s.qgDescWarnActive : s.qgDescWarnIdle;
+
+    const qgWarnList = document.getElementById('qgWarnings');
+    const recentWarns = Array.isArray(qg.recentWarnings) ? qg.recentWarnings.slice(0, 3) : [];
+    if (recentWarns.length > 0) {
+      qgWarnList.style.display = 'flex';
+      qgWarnList.innerHTML = recentWarns.map((w) => (
+        '<div class="qg-warn-row">' +
+          '<div class="qg-warn-main" title="' + esc((w.target || w.tool) + ' · ' + (w.detail || '')) + '">' +
+            '<strong>' + esc(w.target || w.tool) + '</strong> · ' + esc(w.detail || '') +
+          '</div>' +
+          '<span class="badge warn">' + esc(s.qgWarnBadge) + '</span>' +
+        '</div>'
+      )).join('');
+    } else {
+      qgWarnList.style.display = 'none';
+      qgWarnList.innerHTML = '';
     }
 
     // 5-min timer strip
@@ -1372,7 +1554,7 @@
   (async function init() {
     try {
       const initRes = await requestHost('ui/initialize', {
-        appInfo: { name: 'trim-dashboard', version: '2.12.3' },
+        appInfo: { name: 'trim-dashboard', version: '2.12.4' },
         appCapabilities: {},
         protocolVersion: '2026-01-26',
       });

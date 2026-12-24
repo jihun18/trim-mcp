@@ -62,7 +62,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.12.3',
+  version: '2.12.4',
 };
 
 let lastDashboardAuditDir = null;
@@ -482,6 +482,9 @@ function handleRequest(req) {
           savedPct: res.savedPct,
           cached: res.cached,
           estimated: false,
+          fidelity: (res.mode === 'page' || res.mode === 'symbol' || res.mode === 'range') ? 'verbatim' : 'summary',
+          warningFlagged: Boolean(res.warning || res.ocrNeeded),
+          warningDetail: res.warning || undefined,
         });
         const cacheTag = res.cached ? ' · cached' : '';
         const encTag = res.encoding && res.encoding !== 'utf-8' ? ` · ${res.encoding}` : '';
@@ -531,6 +534,11 @@ function handleRequest(req) {
           outputChars: res.text.length,
           savedPct,
           estimated: true,
+          fidelity: 'summary',
+          warningFlagged: Boolean(res.partialFiles && res.partialFiles.length > 0),
+          warningDetail: res.partialFiles && res.partialFiles.length > 0
+            ? res.partialFiles.slice(0, 2).map((p) => `${p.rel}: ${p.warning}`).join('; ')
+            : undefined,
         });
         const partialTag = res.truncated ? ` · PARTIAL (next offset=${res.nextOffset})` : '';
         const docWarnTag = res.partialFiles && res.partialFiles.length > 0
@@ -570,6 +578,7 @@ function handleRequest(req) {
             savedPct: res.savedPct,
             cached: true,
             estimated: false,
+            fidelity: 'raw-recovery',
           });
           const offsetTag = res.truncated && res.nextStartLine === res.endLine && res.nextCharOffset > 0
             ? ` · chars=${res.charOffset}..${res.endCharOffset}`
@@ -603,6 +612,11 @@ function handleRequest(req) {
             outputChars: res.text.length,
             savedPct: res.savedPct,
             estimated: false,
+            fidelity: (res.mode === 'lossless-json' || res.mode === 'json-unmodified' || res.mode === 'git-diff') ? 'lossless' : 'recoverable',
+            warningFlagged: Boolean(res.partialParse || res.rawCacheSkipReason === 'exceeds-max-entry-bytes'),
+            warningDetail: res.partialParse
+              ? `${res.mode}: partial parse`
+              : (res.rawCacheSkipReason === 'exceeds-max-entry-bytes' ? 'raw not cached (>size limit)' : undefined),
           });
           const fileTag = res.file ? ` · ${res.file}${res.encoding && res.encoding !== 'utf-8' ? ` (${res.encoding})` : ''}` : '';
           const refTag = res.refId

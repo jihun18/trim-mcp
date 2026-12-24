@@ -465,7 +465,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.12.3');
+    assert.equal(initRes.result.serverInfo.version, '2.12.4');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -5077,9 +5077,59 @@ test('v2.12.1 dashboard UI includes valid Korean/English i18n toggle without alt
   assert.ok(html.includes('절감 토큰 (로컬 추정)'), 'Korean i18n must translate KPI labels');
   assert.ok(html.includes('어디서 토큰을 아꼈나요?') && html.includes('Where Tokens Were Saved'), 'bilingual savings breakdown heading');
   assert.ok(html.includes('원래 보낼 분량') && html.includes('Without TRIM'), 'bilingual before/after comparison bars');
+  assert.ok(html.includes('품질 보호 현황') && html.includes('Quality Guardrail'), 'bilingual quality guardrail panel');
   assert.ok(html.includes('trim_dashboard_lang'), 'dashboard must persist user language selection when storage is available');
   const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
   assert.ok(scriptMatch, 'dashboard must contain inline script');
   // Parse-check inline script syntax strictly
   assert.doesNotThrow(() => new Function(scriptMatch[1]), 'dashboard inline script must have valid JavaScript syntax');
+});
+
+test('v2.12.4 qualityGuardrail telemetry tracks verbatim reads, refId recoveries, lossless compaction, and surfaced scan/partial warnings', () => {
+  const { recordTrimStat, getTrimStats } = require('./trim-core');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v2124-qg-'));
+  try {
+    const statsFile = path.join(tmpDir, 'stats.jsonl');
+    const cpFile = path.join(tmpDir, 'cp.json');
+
+    // Legacy rows without explicit fidelity field (must infer accurately)
+    recordTrimStat({ tool: 'trim_read_excerpt', target: 'policy.pdf (page)', originalChars: 50000, outputChars: 1500, savedPct: 97 }, statsFile);
+    recordTrimStat({ tool: 'trim_read_excerpt', target: 'billing.ts (symbol)', originalChars: 11000, outputChars: 800, savedPct: 93 }, statsFile);
+    recordTrimStat({ tool: 'trim_compress_log', target: 'raw:log-1-abcd', originalChars: 7000, outputChars: 700, savedPct: 90, cached: true }, statsFile);
+    recordTrimStat({ tool: 'trim_compress_log', target: 'git-diff (200L)', originalChars: 9000, outputChars: 1800, savedPct: 80 }, statsFile);
+
+    // Explicit v2.12.4 rows with surfaced scan/partial warnings
+    recordTrimStat({
+      tool: 'trim_read_excerpt',
+      target: 'policy.pdf (page)',
+      originalChars: 50000,
+      outputChars: 20,
+      savedPct: 100,
+      fidelity: 'verbatim',
+      warningFlagged: true,
+      warningDetail: 'pdf-no-text-layer-ocr-needed:pages=30',
+    }, statsFile);
+    recordTrimStat({
+      tool: 'trim_compress_log',
+      target: 'pytest-run.log (pytest (1F/0E))',
+      originalChars: 8000,
+      outputChars: 400,
+      savedPct: 95,
+      fidelity: 'recoverable',
+      warningFlagged: true,
+      warningDetail: 'cli-pytest: partial parse',
+    }, statsFile);
+
+    const stats = getTrimStats({ statsPath: statsFile, checkpointPath: cpFile });
+    assert.ok(stats.qualityGuardrail, 'getTrimStats must include qualityGuardrail');
+    assert.equal(stats.qualityGuardrail.verbatimReads, 3, 'must count legacy + explicit verbatim reads');
+    assert.equal(stats.qualityGuardrail.rawRecoveries, 1, 'must count refId raw recoveries');
+    assert.equal(stats.qualityGuardrail.losslessStructured, 1, 'must count lossless git-diff/JSON');
+    assert.equal(stats.qualityGuardrail.warningsSurfaced, 2, 'must count surfaced warnings');
+    assert.equal(stats.qualityGuardrail.recentWarnings.length, 2);
+    assert.equal(stats.qualityGuardrail.recentWarnings[0].detail, 'cli-pytest: partial parse');
+    assert.equal(stats.qualityGuardrail.recentWarnings[1].detail, 'pdf-no-text-layer-ocr-needed:pages=30');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
