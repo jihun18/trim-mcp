@@ -6,127 +6,365 @@
 <title>TRIM Token Saver Dashboard</title>
 <style>
   :root {
-    --bg: var(--color-background-primary, #0f1117);
-    --bg-card: var(--color-background-secondary, #171a23);
-    --bg-subtle: var(--color-background-tertiary, #1f2430);
-    --text: var(--color-text-primary, #e8ecf4);
-    --text-muted: var(--color-text-secondary, #98a2b3);
-    --border: var(--color-border-primary, rgba(148, 163, 184, 0.2));
+    --bg: var(--color-background-primary, #0b0e14);
+    --bg-card: var(--color-background-secondary, #131823);
+    --bg-subtle: var(--color-background-tertiary, #1b2232);
+    --text: var(--color-text-primary, #edf2f7);
+    --text-muted: var(--color-text-secondary, #8e9bb0);
+    --border: var(--color-border-primary, rgba(148, 163, 184, 0.16));
+    --border-strong: rgba(148, 163, 184, 0.26);
     --accent: var(--color-text-info, #38bdf8);
-    --success: var(--color-text-success, #34d399);
-    --warn: var(--color-text-warning, #fbbf24);
-    --danger: var(--color-text-danger, #f87171);
-    --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+    --brand-purple: #a855f7;
+    --brand-blue: #3b82f6;
+    --success: var(--color-text-success, #10b981);
+    --success-bg: rgba(16, 185, 129, 0.12);
+    --warn: var(--color-text-warning, #f59e0b);
+    --warn-bg: rgba(245, 158, 11, 0.12);
+    --danger: var(--color-text-danger, #ef4444);
+    --danger-bg: rgba(239, 68, 68, 0.10);
+    --muted-bg: rgba(148, 163, 184, 0.12);
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.16);
+    --radius-lg: 14px;
+    --radius-md: 10px;
+    --radius-sm: 7px;
+    --font: var(--font-sans, "Pretendard", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
   }
   * { box-sizing: border-box; }
-  body {
+  html, body {
     margin: 0;
-    padding: 16px;
+    padding: 0;
     background: var(--bg);
     color: var(--text);
     font-family: var(--font);
     font-size: 13px;
-    line-height: 1.45;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
   }
+  body {
+    padding: 18px 16px 24px;
+  }
+  .shell {
+    max-width: 960px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  /* Header */
   .header {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    margin-bottom: 14px;
     flex-wrap: wrap;
+    padding: 2px 2px 4px;
   }
   .title-wrap {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 12px;
+    min-width: 0;
   }
   .logo {
-    width: 32px;
-    height: 32px;
-    border-radius: 8px;
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
     display: flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.18);
   }
-  h1 { margin: 0; font-size: 16px; font-weight: 700; }
-  .subtitle { color: var(--text-muted); font-size: 11px; }
-  .pills { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .title-text { min-width: 0; }
+  .title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  h1 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .ver-chip {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--bg-subtle);
+    color: var(--text-muted);
+    border: 1px solid var(--border);
+  }
+  .subtitle {
+    color: var(--text-muted);
+    font-size: 11.5px;
+    margin-top: 1px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .controls {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
   .pill {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    padding: 3px 9px;
+    gap: 6px;
+    padding: 4px 10px;
     border-radius: 999px;
     font-size: 11px;
     font-weight: 600;
     background: var(--bg-card);
     border: 1px solid var(--border);
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
   }
-  .pill.warm { border-color: var(--success); color: var(--success); }
-  .pill.cold { border-color: var(--warn); color: var(--warn); }
+  .pill .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    flex-shrink: 0;
+  }
+  .pill.warm {
+    border-color: rgba(16, 185, 129, 0.35);
+    background: var(--success-bg);
+    color: var(--success);
+  }
+  .pill.warm .dot {
+    background: var(--success);
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22);
+  }
+  .pill.cold {
+    border-color: rgba(245, 158, 11, 0.35);
+    background: var(--warn-bg);
+    color: var(--warn);
+  }
+  .pill.cold .dot { background: var(--warn); }
+
+  .btn-group {
+    display: inline-flex;
+    align-items: center;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+  }
   .btn {
     padding: 4px 10px;
     border-radius: 6px;
-    border: 1px solid var(--border);
-    background: var(--bg-card);
+    border: 1px solid transparent;
+    background: transparent;
     color: var(--text);
-    font-size: 11px;
+    font-family: inherit;
+    font-size: 11.5px;
     font-weight: 600;
     cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
   }
   .btn:hover { background: var(--bg-subtle); }
   .btn.danger { color: var(--danger); }
-  .grid {
+  .btn.danger:hover { background: var(--danger-bg); }
+  .btn.standalone {
+    background: var(--bg-card);
+    border-color: var(--border);
+  }
+  .btn.standalone:hover { background: var(--bg-subtle); }
+
+  /* KPI Grid */
+  .kpi-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
-    margin-bottom: 14px;
   }
-  .card {
+  @media (min-width: 640px) {
+    .kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+  .kpi-card {
+    position: relative;
     background: var(--bg-card);
     border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 11px 12px;
+    border-radius: var(--radius-lg);
+    padding: 13px 14px;
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
   }
-  .kpi-label { font-size: 11px; color: var(--text-muted); margin-bottom: 4px; }
-  .kpi-value { font-size: 20px; font-weight: 700; }
+  .kpi-card::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 2.5px;
+    opacity: 0.85;
+  }
+  .kpi-card.accent-green::before { background: linear-gradient(90deg, #10b981, #34d399); }
+  .kpi-card.accent-blue::before { background: linear-gradient(90deg, #3b82f6, #38bdf8); }
+  .kpi-card.accent-purple::before { background: linear-gradient(90deg, #a855f7, #6366f1); }
+  .kpi-card.accent-slate::before { background: linear-gradient(90deg, #64748b, #94a3b8); }
+  .kpi-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin-bottom: 6px;
+  }
+  .kpi-value {
+    font-size: 22px;
+    font-weight: 750;
+    letter-spacing: -0.025em;
+    line-height: 1.15;
+    font-variant-numeric: tabular-nums;
+  }
   .kpi-value.green { color: var(--success); }
-  .kpi-sub { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
-  .banner {
+  .kpi-sub {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Compact status strip */
+  .status-strip {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
     background: var(--bg-card);
     border: 1px solid var(--border);
-    border-left: 3px solid var(--accent);
-    border-radius: 8px;
-    padding: 9px 12px;
-    margin-bottom: 14px;
-    font-size: 12px;
+    border-radius: var(--radius-md);
+    padding: 10px 13px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+    box-shadow: var(--shadow-card);
   }
-  .banner.warm { border-left-color: var(--success); }
-  .banner.cold { border-left-color: var(--warn); }
-  .section { margin-bottom: 14px; }
-  .section-title {
+  .status-strip .strip-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    margin-top: 5px;
+    flex-shrink: 0;
+    background: var(--accent);
+  }
+  .status-strip.warm .strip-dot { background: var(--success); }
+  .status-strip.cold .strip-dot { background: var(--warn); }
+  .status-strip .strip-text {
+    flex: 1;
+    min-width: 0;
+    line-height: 1.5;
+  }
+  .status-strip .strip-main {
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  /* Responsive Bento Main Layout */
+  .bento-main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    align-items: start;
+  }
+  @media (min-width: 760px) {
+    .bento-main {
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+    }
+  }
+  .col-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+  }
+
+  /* Panel cards */
+  .panel {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+    min-width: 0;
+  }
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .panel-title {
     font-size: 12px;
     font-weight: 700;
-    color: var(--text-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    margin: 0 0 8px 0;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
+    letter-spacing: -0.01em;
+    color: var(--text);
+    margin: 0;
   }
+  .panel-meta {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .panel-body {
+    padding: 12px 14px;
+  }
+  .panel-list {
+    display: flex;
+    flex-direction: column;
+  }
+  .panel-list.scrollable {
+    max-height: 410px;
+    overflow-y: auto;
+  }
+  .panel-list.scrollable::-webkit-scrollbar { width: 6px; }
+  .panel-list.scrollable::-webkit-scrollbar-thumb {
+    background: var(--border-strong);
+    border-radius: 999px;
+  }
+
+  /* By-tool horizontal bars */
   .bar-row {
     display: grid;
-    grid-template-columns: 140px 1fr 78px;
-    gap: 8px;
+    grid-template-columns: 128px minmax(0, 1fr) 92px;
+    gap: 10px;
     align-items: center;
-    margin-bottom: 7px;
+    padding: 6px 0;
     font-size: 12px;
   }
+  .bar-row + .bar-row { border-top: 1px solid var(--border); }
+  .bar-name {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .bar-name strong {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .bar-count {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    background: var(--bg-subtle);
+    padding: 0 5px;
+    border-radius: 999px;
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+  }
   .bar-track {
-    height: 8px;
+    height: 7px;
     border-radius: 999px;
     background: var(--bg-subtle);
     overflow: hidden;
@@ -134,124 +372,208 @@
   .bar-fill {
     height: 100%;
     border-radius: 999px;
-    background: linear-gradient(90deg, #10b981, #38bdf8);
+    background: linear-gradient(90deg, var(--brand-purple), var(--brand-blue), var(--success));
   }
-  .list { display: flex; flex-direction: column; gap: 6px; }
-  .row {
+  .bar-val {
+    text-align: right;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    font-size: 11.5px;
+  }
+
+  /* List rows inside panels */
+  .list-row {
     display: flex;
     justify-content: space-between;
     align-items: center;
     gap: 10px;
-    padding: 8px 10px;
-    border-radius: 8px;
-    background: var(--bg-card);
-    border: 1px solid var(--border);
+    padding: 10px 14px;
+    transition: background 0.12s ease;
   }
+  .list-row + .list-row { border-top: 1px solid var(--border); }
+  .list-row:hover { background: var(--bg-subtle); }
   .row-main { min-width: 0; flex: 1; }
+  .row-title-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .tool-tag {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--bg-subtle);
+    color: var(--text-muted);
+    border: 1px solid var(--border);
+    flex-shrink: 0;
+    letter-spacing: 0.01em;
+  }
+  .tool-tag.excerpt { color: #3b82f6; background: rgba(59, 130, 246, 0.10); border-color: rgba(59, 130, 246, 0.22); }
+  .tool-tag.log { color: #a855f7; background: rgba(168, 85, 247, 0.10); border-color: rgba(168, 85, 247, 0.22); }
+  .tool-tag.search { color: #0ea5e9; background: rgba(14, 165, 233, 0.10); border-color: rgba(14, 165, 233, 0.22); }
+  .tool-tag.checkpoint { color: #10b981; background: rgba(16, 185, 129, 0.10); border-color: rgba(16, 185, 129, 0.22); }
   .row-title {
     font-weight: 600;
+    font-size: 12px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .row-sub { font-size: 11px; color: var(--text-muted); }
+  .row-sub {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+  }
+
   .badge {
     font-size: 11px;
     font-weight: 700;
-    padding: 2px 7px;
-    border-radius: 6px;
-    background: rgba(52, 211, 153, 0.14);
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: var(--success-bg);
     color: var(--success);
     white-space: nowrap;
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
   }
-  .empty { color: var(--text-muted); font-size: 12px; padding: 10px; text-align: center; }
+  .badge.neutral {
+    background: var(--muted-bg);
+    color: var(--text-muted);
+  }
+  .badge.warn {
+    background: var(--warn-bg);
+    color: var(--warn);
+  }
+  .empty {
+    color: var(--text-muted);
+    font-size: 12px;
+    padding: 20px 14px;
+    text-align: center;
+    line-height: 1.5;
+  }
 </style>
 </head>
 <body>
-  <div class="header">
-    <div class="title-wrap">
-      <div class="logo" aria-label="TRIM MCP">
-        <svg viewBox="0 0 64 64" width="32" height="32" fill="none">
-          <defs>
-            <linearGradient id="dbBg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#283344"/><stop offset="100%" stop-color="#10151E"/></linearGradient>
-            <linearGradient id="dbP" x1="10" y1="12" x2="52" y2="28" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#C084FC"/><stop offset="100%" stop-color="#9333EA"/></linearGradient>
-            <linearGradient id="dbB" x1="15" y1="24" x2="48" y2="38" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#60A5FA"/><stop offset="100%" stop-color="#2563EB"/></linearGradient>
-            <linearGradient id="dbG" x1="27" y1="36" x2="36" y2="54" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#4ADE80"/><stop offset="100%" stop-color="#16A34A"/></linearGradient>
-            <linearGradient id="dbM" x1="35" y1="44" x2="58" y2="57" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#A855F7"/><stop offset="50%" stop-color="#38BDF8"/><stop offset="100%" stop-color="#22C55E"/></linearGradient>
-          </defs>
-          <rect x="2" y="2" width="60" height="60" rx="15" fill="#0B0F17"/>
-          <rect x="3.5" y="3.5" width="57" height="57" rx="13.5" fill="url(#dbBg)" stroke="#3B485E" stroke-width="1.4"/>
-          <g stroke="#0C111A" stroke-width="1.35" stroke-linejoin="round">
-            <path d="M10.5 14.2 H24.5 C27.2 14.2 29.2 15.6 30.2 17.5 C28.6 19.6 27.6 21.6 27.0 22.8 H19.2 C13.8 22.8 10.9 19.2 10.5 14.2 Z" fill="url(#dbP)"/>
-            <path d="M15.8 24.4 H24.4 C25.2 24.4 25.7 24.9 25.6 25.8 L25.2 31.6 C20.1 31.4 16.5 28.8 15.8 24.4 Z" fill="url(#dbB)"/>
-            <path d="M27.6 30.8 C27.8 20.6 33.4 14.2 44.0 14.2 H52.8 C51.6 19.8 47.6 22.8 41.2 22.8 C35.2 22.8 31.2 25.6 27.6 30.8 Z" fill="url(#dbP)"/>
-            <path d="M27.4 41.2 C27.8 31.8 33.2 25.2 43.2 24.8 H48.0 C46.8 30.2 43.0 32.8 37.8 33.0 C33.2 33.2 30.2 36.2 27.4 41.2 Z" fill="url(#dbB)"/>
-            <path d="M35.8 35.8 C36.8 43.4 33.8 50.0 27.2 53.0 C26.6 46.2 29.8 39.8 35.8 35.8 Z" fill="url(#dbG)"/>
-          </g>
-          <rect x="37" y="45.5" width="21.5" height="11.8" rx="5.9" fill="#0D1320" stroke="url(#dbM)" stroke-width="1.2"/>
-          <text x="47.75" y="53.7" text-anchor="middle" fill="#F1F5F9" font-family="system-ui,sans-serif" font-size="7.0" font-weight="800">MCP</text>
-        </svg>
+  <div class="shell">
+    <div class="header">
+      <div class="title-wrap">
+        <div class="logo" aria-label="TRIM MCP">
+          <svg viewBox="0 0 64 64" width="36" height="36" fill="none">
+            <defs>
+              <linearGradient id="dbBg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#283344"/><stop offset="100%" stop-color="#10151E"/></linearGradient>
+              <linearGradient id="dbP" x1="10" y1="12" x2="52" y2="28" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#C084FC"/><stop offset="100%" stop-color="#9333EA"/></linearGradient>
+              <linearGradient id="dbB" x1="15" y1="24" x2="48" y2="38" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#60A5FA"/><stop offset="100%" stop-color="#2563EB"/></linearGradient>
+              <linearGradient id="dbG" x1="27" y1="36" x2="36" y2="54" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#4ADE80"/><stop offset="100%" stop-color="#16A34A"/></linearGradient>
+              <linearGradient id="dbM" x1="35" y1="44" x2="58" y2="57" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#A855F7"/><stop offset="50%" stop-color="#38BDF8"/><stop offset="100%" stop-color="#22C55E"/></linearGradient>
+            </defs>
+            <rect x="2" y="2" width="60" height="60" rx="15" fill="#0B0F17"/>
+            <rect x="3.5" y="3.5" width="57" height="57" rx="13.5" fill="url(#dbBg)" stroke="#3B485E" stroke-width="1.4"/>
+            <g stroke="#0C111A" stroke-width="1.35" stroke-linejoin="round">
+              <path d="M10.5 14.2 H24.5 C27.2 14.2 29.2 15.6 30.2 17.5 C28.6 19.6 27.6 21.6 27.0 22.8 H19.2 C13.8 22.8 10.9 19.2 10.5 14.2 Z" fill="url(#dbP)"/>
+              <path d="M15.8 24.4 H24.4 C25.2 24.4 25.7 24.9 25.6 25.8 L25.2 31.6 C20.1 31.4 16.5 28.8 15.8 24.4 Z" fill="url(#dbB)"/>
+              <path d="M27.6 30.8 C27.8 20.6 33.4 14.2 44.0 14.2 H52.8 C51.6 19.8 47.6 22.8 41.2 22.8 C35.2 22.8 31.2 25.6 27.6 30.8 Z" fill="url(#dbP)"/>
+              <path d="M27.4 41.2 C27.8 31.8 33.2 25.2 43.2 24.8 H48.0 C46.8 30.2 43.0 32.8 37.8 33.0 C33.2 33.2 30.2 36.2 27.4 41.2 Z" fill="url(#dbB)"/>
+              <path d="M35.8 35.8 C36.8 43.4 33.8 50.0 27.2 53.0 C26.6 46.2 29.8 39.8 35.8 35.8 Z" fill="url(#dbG)"/>
+            </g>
+            <rect x="37" y="45.5" width="21.5" height="11.8" rx="5.9" fill="#0D1320" stroke="url(#dbM)" stroke-width="1.2"/>
+            <text x="47.75" y="53.7" text-anchor="middle" fill="#F1F5F9" font-family="system-ui,sans-serif" font-size="7.0" font-weight="800">MCP</text>
+          </svg>
+        </div>
+        <div class="title-text">
+          <div class="title-row">
+            <h1>TRIM Token Saver</h1>
+            <span class="ver-chip" id="verChip">v2.12.2</span>
+          </div>
+          <div class="subtitle" id="subtitle">Zero-loss automatic token reduction</div>
+        </div>
       </div>
-      <div>
-        <h1>TRIM Token Saver</h1>
-        <div class="subtitle" id="subtitle">Zero-loss automatic token reduction</div>
+      <div class="controls">
+        <span class="pill" id="profilePill">profile: auto</span>
+        <span class="pill" id="cachePill"><span class="dot"></span><span id="cachePillText">5m local timer: idle</span></span>
+        <div class="btn-group">
+          <button class="btn" id="langBtn" aria-label="Toggle language">한국어</button>
+          <button class="btn" id="refreshBtn">Refresh</button>
+          <button class="btn danger" id="resetBtn">Reset</button>
+        </div>
       </div>
     </div>
-    <div class="pills">
-      <span class="pill" id="profilePill">profile: auto</span>
-      <span class="pill" id="cachePill">5m timer (est.): idle</span>
-      <button class="btn" id="langBtn" aria-label="Toggle language">한국어</button>
-      <button class="btn" id="refreshBtn">Refresh</button>
-      <button class="btn danger" id="resetBtn">Reset</button>
-    </div>
-  </div>
 
-  <div class="grid">
-    <div class="card">
-      <div class="kpi-label" id="lblTokens">Saved Tokens (local est.)</div>
-      <div class="kpi-value green" id="kpiTokens">0</div>
-      <div class="kpi-sub" id="kpiChars">0 measured + 0 est. chars</div>
+    <div class="kpi-grid">
+      <div class="kpi-card accent-green">
+        <div class="kpi-label" id="lblTokens">Saved Tokens (local est.)</div>
+        <div class="kpi-value green" id="kpiTokens">0</div>
+        <div class="kpi-sub" id="kpiChars">0 measured · 0 est. chars</div>
+      </div>
+      <div class="kpi-card accent-blue">
+        <div class="kpi-label" id="lblPct">Avg Reduction</div>
+        <div class="kpi-value" id="kpiPct">0%</div>
+        <div class="kpi-sub" id="lblQuality">quality preserved</div>
+      </div>
+      <div class="kpi-card accent-purple">
+        <div class="kpi-label" id="lblCalls">Auto Tool Calls</div>
+        <div class="kpi-value" id="kpiCalls">0</div>
+        <div class="kpi-sub" id="kpiCacheHits">0 file cache hits</div>
+      </div>
+      <div class="kpi-card accent-slate">
+        <div class="kpi-label" id="lblCps">Checkpoints</div>
+        <div class="kpi-value" id="kpiCps">0</div>
+        <div class="kpi-sub" id="lblHandoffs">cross-chat handoffs</div>
+      </div>
     </div>
-    <div class="card">
-      <div class="kpi-label" id="lblPct">Avg Reduction</div>
-      <div class="kpi-value" id="kpiPct">0%</div>
-      <div class="kpi-sub" id="lblQuality">quality preserved</div>
+
+    <div class="status-strip" id="cacheBanner">
+      <span class="strip-dot"></span>
+      <div class="strip-text" id="cacheBannerText">Waiting for data...</div>
     </div>
-    <div class="card">
-      <div class="kpi-label" id="lblCalls">Auto Tool Calls</div>
-      <div class="kpi-value" id="kpiCalls">0</div>
-      <div class="kpi-sub" id="kpiCacheHits">0 file cache hits</div>
+
+    <div class="bento-main">
+      <div class="col-stack">
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title" id="secTools">Savings by Tool</h2>
+          </div>
+          <div class="panel-body" id="toolBars">
+            <div class="empty">No tool calls recorded yet.</div>
+          </div>
+        </div>
+
+        <div class="panel" id="auditSection" style="display:none;">
+          <div class="panel-head">
+            <h2 class="panel-title" id="secAudit">Instruction Files (Discovered · est. tokens)</h2>
+            <span class="panel-meta" id="auditSummary"></span>
+          </div>
+          <div class="panel-list" id="auditList"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title" id="secCheckpoints">Saved Checkpoints</h2>
+          </div>
+          <div class="panel-list" id="cpList">
+            <div class="empty">No checkpoints saved yet.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="col-stack">
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title" id="secRecent">Recent Trimmed Operations</h2>
+            <span class="panel-meta" id="recentCount"></span>
+          </div>
+          <div class="panel-list scrollable" id="recentList">
+            <div class="empty">No recent operations yet.</div>
+          </div>
+        </div>
+      </div>
     </div>
-    <div class="card">
-      <div class="kpi-label" id="lblCps">Checkpoints</div>
-      <div class="kpi-value" id="kpiCps">0</div>
-      <div class="kpi-sub" id="lblHandoffs">cross-chat handoffs</div>
-    </div>
-  </div>
-
-  <div class="banner" id="cacheBanner">Waiting for data...</div>
-
-  <div class="section">
-    <div class="section-title"><span id="secTools">Savings by Tool</span></div>
-    <div class="card" id="toolBars"><div class="empty">No tool calls recorded yet.</div></div>
-  </div>
-
-  <div class="section" id="auditSection" style="display:none;">
-    <div class="section-title">
-      <span id="secAudit">Instruction Files (Discovered · est. tokens)</span>
-      <span class="row-sub" id="auditSummary"></span>
-    </div>
-    <div class="list" id="auditList"></div>
-  </div>
-
-  <div class="section">
-    <div class="section-title"><span id="secCheckpoints">Saved Checkpoints</span></div>
-    <div class="list" id="cpList"><div class="empty">No checkpoints saved yet.</div></div>
-  </div>
-
-  <div class="section">
-    <div class="section-title"><span id="secRecent">Recent Trimmed Operations</span></div>
-    <div class="list" id="recentList"><div class="empty">No recent operations yet.</div></div>
   </div>
 
 <script>
@@ -267,11 +589,11 @@
       refreshBtn: 'Refresh',
       resetBtn: 'Reset',
       defaultSubtitle: 'Zero-loss automatic token reduction',
-      activeOn: (v, label) => 'v' + v + ' · Active on ' + label,
+      activeOn: (label) => 'Active on ' + label,
       profilePill: (p) => 'profile: ' + p,
-      timerWarm: (m, s) => '5m local timer: ' + m + 'm ' + s + 's',
-      timerExpired: '5m local timer: expired',
-      timerIdle: '5m local timer: idle',
+      timerWarm: (m, s) => '5m timer: ' + m + 'm ' + s + 's',
+      timerExpired: '5m timer: expired',
+      timerIdle: '5m timer: idle',
       waiting: 'Waiting for data...',
       lblTokens: 'Saved Tokens (local est.)',
       kpiChars: (m, e) => m + ' measured · ' + e + ' est. chars',
@@ -303,23 +625,28 @@
       noGoal: '(no goal)',
       deleteBtn: 'Delete',
       secRecent: 'Recent Trimmed Operations',
+      recentCount: (n) => 'latest ' + n,
       noRecent: 'No recent operations yet.',
       recentSub: (orig, out, cached, ago) => orig + ' → ' + out + ' chars' + (cached ? ' · cached' : '') + ' · ' + ago,
       agoSec: (s) => s + 's ago',
       agoMin: (m) => m + 'm ago',
       agoHr: (h) => h + 'h ago',
-      bannerText: (pc, data) => (pc.advice || 'Ready.') + (data.estimationNote ? ' — ' + data.estimationNote : ''),
+      bannerHtml: (pc, data) => {
+        const main = esc(pc.advice || 'Ready.');
+        const note = data.estimationNote ? ' <span>' + esc(data.estimationNote) + '</span>' : '';
+        return '<span class="strip-main">' + main + '</span>' + note;
+      },
     },
     ko: {
       toggleBtn: 'EN',
       refreshBtn: '새로고침',
       resetBtn: '초기화',
       defaultSubtitle: '품질 저하 없는 자동 토큰 절감',
-      activeOn: (v, label) => 'v' + v + ' · ' + label + '에서 활성',
+      activeOn: (label) => label + '에서 활성',
       profilePill: (p) => '프로필: ' + p,
-      timerWarm: (m, s) => '5분 로컬 타이머: ' + m + '분 ' + s + '초',
-      timerExpired: '5분 로컬 타이머: 만료',
-      timerIdle: '5분 로컬 타이머: 대기',
+      timerWarm: (m, s) => '5분 타이머: ' + m + '분 ' + s + '초',
+      timerExpired: '5분 타이머: 만료',
+      timerIdle: '5분 타이머: 대기',
       waiting: '데이터를 불러오는 중...',
       lblTokens: '절감 토큰 (로컬 추정)',
       kpiChars: (m, e) => '실측 ' + m + '자 · 추정 ' + e + '자',
@@ -351,23 +678,25 @@
       noGoal: '(목표 없음)',
       deleteBtn: '삭제',
       secRecent: '최근 압축 작업',
+      recentCount: (n) => '최근 ' + n + '건',
       noRecent: '최근 작업 내역이 없습니다.',
       recentSub: (orig, out, cached, ago) => orig + ' → ' + out + '자' + (cached ? ' · 캐시됨' : '') + ' · ' + ago,
       agoSec: (s) => s + '초 전',
       agoMin: (m) => m + '분 전',
       agoHr: (h) => h + '시간 전',
-      bannerText: (pc) => {
-        const prefix = '[로컬 5분 타이머 추정 — API 실측값 아님] ';
-        const note = ' 토큰 수는 로컬 추정치(글자 수×0.35)이며, 검색·체크포인트는 휴리스틱 추정, 발췌·로그 압축은 실측 문자 차이를 반영합니다.';
+      bannerHtml: (pc) => {
+        const note = '로컬 추정치(글자 수×0.35 · API 실측 아님)이며 검색·체크포인트는 휴리스틱, 발췌·로그 압축은 실측 문자 차이를 반영합니다.';
+        let main = '아직 기록된 TRIM 도구 호출이 없습니다.';
         if (pc && pc.lastCallAtMs) {
           if (pc.likelyWarm) {
             const m = Math.floor((pc.remainingMs || 0) / 60000);
-            const s = Math.floor(((pc.remainingMs || 0) % 60000) / 1000);
-            return prefix + '마지막 TRIM 호출 후 약 ' + m + '분 ' + s + '초 남음.' + note;
+            const sec = Math.floor(((pc.remainingMs || 0) % 60000) / 1000);
+            main = '5분 로컬 타이머 활성 — 마지막 TRIM 호출 후 약 ' + m + '분 ' + sec + '초 남음.';
+          } else {
+            main = '5분 경과로 캐시가 만료됐을 수 있습니다. 새 채팅 전 체크포인트 저장을 권장합니다.';
           }
-          return prefix + '5분 경과로 캐시가 만료됐을 수 있습니다. 새 채팅 전 체크포인트 저장을 권장합니다.' + note;
         }
-        return prefix + '아직 기록된 TRIM 도구 호출이 없습니다.' + note;
+        return '<span class="strip-main">' + esc(main) + '</span> ' + esc(note);
       },
     },
   };
@@ -388,35 +717,6 @@
 
   function t() {
     return I18N[lang] || I18N.en;
-  }
-
-  function applyStaticLabels() {
-    const s = t();
-    document.documentElement.lang = lang;
-    document.getElementById('langBtn').textContent = s.toggleBtn;
-    document.getElementById('refreshBtn').textContent = s.refreshBtn;
-    document.getElementById('resetBtn').textContent = s.resetBtn;
-    document.getElementById('lblTokens').textContent = s.lblTokens;
-    document.getElementById('lblPct').textContent = s.lblPct;
-    document.getElementById('lblQuality').textContent = s.lblQuality;
-    document.getElementById('lblCalls').textContent = s.lblCalls;
-    document.getElementById('lblCps').textContent = s.lblCps;
-    document.getElementById('lblHandoffs').textContent = s.lblHandoffs;
-    document.getElementById('secTools').textContent = s.secTools;
-    document.getElementById('secAudit').textContent = s.secAudit;
-    document.getElementById('secCheckpoints').textContent = s.secCheckpoints;
-    document.getElementById('secRecent').textContent = s.secRecent;
-    if (!lastData) {
-      document.getElementById('subtitle').textContent = s.defaultSubtitle;
-      document.getElementById('profilePill').textContent = s.profilePill('auto');
-      document.getElementById('cachePill').textContent = s.timerIdle;
-      document.getElementById('cacheBanner').textContent = s.waiting;
-      document.getElementById('kpiChars').textContent = s.kpiChars('0', '0');
-      document.getElementById('kpiCacheHits').textContent = s.kpiCacheHits('0');
-      document.getElementById('toolBars').innerHTML = '<div class="empty">' + esc(s.noTools) + '</div>';
-      document.getElementById('cpList').innerHTML = '<div class="empty">' + esc(s.noCheckpoints) + '</div>';
-      document.getElementById('recentList').innerHTML = '<div class="empty">' + esc(s.noRecent) + '</div>';
-    }
   }
 
   function postRpc(msg) {
@@ -448,12 +748,14 @@
       }
     }
     if (hostCtx.theme === 'light') {
-      document.documentElement.style.setProperty('--bg', 'var(--color-background-primary, #ffffff)');
-      document.documentElement.style.setProperty('--bg-card', 'var(--color-background-secondary, #f8fafc)');
+      document.documentElement.style.setProperty('--bg', 'var(--color-background-primary, #f4f6fa)');
+      document.documentElement.style.setProperty('--bg-card', 'var(--color-background-secondary, #ffffff)');
       document.documentElement.style.setProperty('--bg-subtle', 'var(--color-background-tertiary, #f1f5f9)');
       document.documentElement.style.setProperty('--text', 'var(--color-text-primary, #0f172a)');
-      document.documentElement.style.setProperty('--text-muted', 'var(--color-text-secondary, #475569)');
-      document.documentElement.style.setProperty('--border', 'var(--color-border-primary, rgba(15, 23, 42, 0.12))');
+      document.documentElement.style.setProperty('--text-muted', 'var(--color-text-secondary, #64748b)');
+      document.documentElement.style.setProperty('--border', 'var(--color-border-primary, rgba(15, 23, 42, 0.10))');
+      document.documentElement.style.setProperty('--border-strong', 'rgba(15, 23, 42, 0.18)');
+      document.documentElement.style.setProperty('--shadow-card', '0 1px 2px rgba(15, 23, 42, 0.05)');
     }
     const vars = hostCtx.styles && hostCtx.styles.variables;
     if (vars && typeof vars === 'object') {
@@ -466,7 +768,7 @@
   }
 
   function reportSize() {
-    const h = Math.max(260, document.body.scrollHeight + 16);
+    const h = Math.max(280, document.body.scrollHeight + 16);
     postRpc({ jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { height: h } });
   }
 
@@ -490,35 +792,75 @@
     return s.agoHr(hr);
   }
 
+  function toolTagClass(toolName) {
+    const clean = String(toolName || '').replace(/^trim_/, '');
+    if (clean === 'read_excerpt') return { cls: 'excerpt', label: 'excerpt' };
+    if (clean === 'compress_log') return { cls: 'log', label: 'log' };
+    if (clean === 'search_files') return { cls: 'search', label: 'search' };
+    if (clean === 'checkpoint') return { cls: 'checkpoint', label: 'checkpoint' };
+    return { cls: '', label: clean || 'trim' };
+  }
+
+  function applyStaticLabels() {
+    const s = t();
+    document.documentElement.lang = lang;
+    document.getElementById('langBtn').textContent = s.toggleBtn;
+    document.getElementById('refreshBtn').textContent = s.refreshBtn;
+    document.getElementById('resetBtn').textContent = s.resetBtn;
+    document.getElementById('lblTokens').textContent = s.lblTokens;
+    document.getElementById('lblPct').textContent = s.lblPct;
+    document.getElementById('lblQuality').textContent = s.lblQuality;
+    document.getElementById('lblCalls').textContent = s.lblCalls;
+    document.getElementById('lblCps').textContent = s.lblCps;
+    document.getElementById('lblHandoffs').textContent = s.lblHandoffs;
+    document.getElementById('secTools').textContent = s.secTools;
+    document.getElementById('secAudit').textContent = s.secAudit;
+    document.getElementById('secCheckpoints').textContent = s.secCheckpoints;
+    document.getElementById('secRecent').textContent = s.secRecent;
+    if (!lastData) {
+      document.getElementById('subtitle').textContent = s.defaultSubtitle;
+      document.getElementById('profilePill').textContent = s.profilePill('auto');
+      document.getElementById('cachePillText').textContent = s.timerIdle;
+      document.getElementById('cacheBannerText').textContent = s.waiting;
+      document.getElementById('kpiChars').textContent = s.kpiChars('0', '0');
+      document.getElementById('kpiCacheHits').textContent = s.kpiCacheHits('0');
+      document.getElementById('toolBars').innerHTML = '<div class="empty">' + esc(s.noTools) + '</div>';
+      document.getElementById('cpList').innerHTML = '<div class="empty">' + esc(s.noCheckpoints) + '</div>';
+      document.getElementById('recentList').innerHTML = '<div class="empty">' + esc(s.noRecent) + '</div>';
+    }
+  }
+
   function render(data) {
     if (!data || typeof data !== 'object') return;
     lastData = data;
     const s = t();
     applyStaticLabels();
-    document.getElementById('subtitle').textContent = s.activeOn(data.version || '2.12.1', data.profileLabel || data.profile || 'auto');
+    document.getElementById('verChip').textContent = 'v' + (data.version || '2.12.2');
+    document.getElementById('subtitle').textContent = s.activeOn(data.profileLabel || data.profile || 'auto');
     document.getElementById('profilePill').textContent = s.profilePill(data.profile || 'auto');
 
     const pc = data.promptCache || {};
     const cachePill = document.getElementById('cachePill');
+    const cachePillText = document.getElementById('cachePillText');
     const banner = document.getElementById('cacheBanner');
     if (pc.lastCallAtMs) {
       if (pc.likelyWarm) {
         const m = Math.floor((pc.remainingMs || 0) / 60000);
         const sec = Math.floor(((pc.remainingMs || 0) % 60000) / 1000);
-        cachePill.textContent = s.timerWarm(m, sec);
+        cachePillText.textContent = s.timerWarm(m, sec);
         cachePill.className = 'pill warm';
-        banner.className = 'banner warm';
+        banner.className = 'status-strip warm';
       } else {
-        cachePill.textContent = s.timerExpired;
+        cachePillText.textContent = s.timerExpired;
         cachePill.className = 'pill cold';
-        banner.className = 'banner cold';
+        banner.className = 'status-strip cold';
       }
     } else {
-      cachePill.textContent = s.timerIdle;
+      cachePillText.textContent = s.timerIdle;
       cachePill.className = 'pill';
-      banner.className = 'banner';
+      banner.className = 'status-strip';
     }
-    banner.textContent = s.bannerText(pc, data);
+    document.getElementById('cacheBannerText').innerHTML = s.bannerHtml(pc, data);
 
     document.getElementById('kpiTokens').textContent = fmtNum(data.totalSavedTokens);
     document.getElementById('kpiChars').textContent =
@@ -538,11 +880,11 @@
     } else {
       const maxTok = Math.max(1, ...toolEntries.map(([, v]) => v.savedTokens || 0));
       toolBars.innerHTML = toolEntries.map(([name, v]) => {
-        const pct = Math.max(4, Math.round(((v.savedTokens || 0) / maxTok) * 100));
+        const pct = v.savedTokens > 0 ? Math.max(5, Math.round(((v.savedTokens || 0) / maxTok) * 100)) : 0;
         return '<div class="bar-row">' +
-          '<div><strong>' + esc(name.replace(/^trim_/, '')) + '</strong> <span class="row-sub">(' + v.calls + ')</span></div>' +
+          '<div class="bar-name"><strong>' + esc(name.replace(/^trim_/, '')) + '</strong><span class="bar-count">' + v.calls + '</span></div>' +
           '<div class="bar-track"><div class="bar-fill" style="width:' + pct + '%"></div></div>' +
-          '<div style="text-align:right;font-weight:600">' + fmtNum(v.savedTokens) + ' ' + esc(s.tokUnit) + '</div>' +
+          '<div class="bar-val">' + fmtNum(v.savedTokens) + ' ' + esc(s.tokUnit) + '</div>' +
         '</div>';
       }).join('');
     }
@@ -565,16 +907,16 @@
         auditList.innerHTML = '<div class="empty">' + esc(s.noAudit(audit.root || 'project')) + '</div>';
       } else {
         const oversizeHtml = skippedOversize.map((o) => (
-          '<div class="row">' +
+          '<div class="list-row">' +
             '<div class="row-main">' +
               '<div class="row-title">' + esc(o.path) + '</div>' +
               '<div class="row-sub">' + esc(s.oversizeSub((o.bytes / (1024 * 1024)).toFixed(2))) + '</div>' +
             '</div>' +
-            '<span class="badge" style="background:rgba(251,191,36,0.16);color:#fbbf24;">' + esc(s.oversizeBadge) + '</span>' +
+            '<span class="badge warn">' + esc(s.oversizeBadge) + '</span>' +
           '</div>'
         )).join('');
         const filesHtml = auditFiles.map((f) => (
-          '<div class="row">' +
+          '<div class="list-row">' +
             '<div class="row-main">' +
               '<div class="row-title">' + esc(f.path) + '</div>' +
               '<div class="row-sub">' + esc(s.fileSub(fmtNum(f.chars), fmtNum(f.lines))) + '</div>' +
@@ -594,12 +936,12 @@
       cpList.innerHTML = '<div class="empty">' + esc(s.noCheckpoints) + '</div>';
     } else {
       cpList.innerHTML = cps.map((c) => (
-        '<div class="row">' +
+        '<div class="list-row">' +
           '<div class="row-main">' +
             '<div class="row-title">' + esc(c.id) + ' <span class="row-sub">· ' + esc(c.updatedAt || '') + '</span></div>' +
             '<div class="row-sub">' + esc(c.goal || s.noGoal) + '</div>' +
           '</div>' +
-          '<button class="btn danger" data-del-cp="' + esc(c.id) + '">' + esc(s.deleteBtn) + '</button>' +
+          '<button class="btn standalone danger" data-del-cp="' + esc(c.id) + '">' + esc(s.deleteBtn) + '</button>' +
         '</div>'
       )).join('');
       cpList.querySelectorAll('[data-del-cp]').forEach((btn) => {
@@ -616,18 +958,29 @@
     // Recent calls
     const recent = Array.isArray(data.recent) ? data.recent.slice(0, 12) : [];
     const recentList = document.getElementById('recentList');
+    document.getElementById('recentCount').textContent = recent.length > 0 ? s.recentCount(recent.length) : '';
     if (recent.length === 0) {
       recentList.innerHTML = '<div class="empty">' + esc(s.noRecent) + '</div>';
     } else {
-      recentList.innerHTML = recent.map((r) => (
-        '<div class="row">' +
+      recentList.innerHTML = recent.map((r) => {
+        const tag = toolTagClass(r.tool);
+        const pct = Number(r.savedPct || 0);
+        const badgeCls = pct > 0 ? 'badge' : 'badge neutral';
+        const badgeText = pct > 0
+          ? '-' + pct + '% (' + fmtNum(r.savedTokens) + ' ' + s.tokUnit + ')'
+          : '0%';
+        const targetText = r.target ? String(r.target) : String(r.tool || '');
+        return '<div class="list-row">' +
           '<div class="row-main">' +
-            '<div class="row-title">' + esc(r.tool) + (r.target ? ' · ' + esc(r.target) : '') + '</div>' +
+            '<div class="row-title-line">' +
+              '<span class="tool-tag ' + tag.cls + '">' + esc(tag.label) + '</span>' +
+              '<span class="row-title" title="' + esc(targetText) + '">' + esc(targetText) + '</span>' +
+            '</div>' +
             '<div class="row-sub">' + esc(s.recentSub(fmtNum(r.originalChars), fmtNum(r.outputChars), Boolean(r.cached), fmtAgo(r.ts))) + '</div>' +
           '</div>' +
-          '<span class="badge">-' + (r.savedPct || 0) + '% (' + fmtNum(r.savedTokens) + ' ' + esc(s.tokUnit) + ')</span>' +
-        '</div>'
-      )).join('');
+          '<span class="' + badgeCls + '">' + esc(badgeText) + '</span>' +
+        '</div>';
+      }).join('');
     }
     setTimeout(reportSize, 30);
   }
@@ -682,7 +1035,7 @@
   (async function init() {
     try {
       const initRes = await requestHost('ui/initialize', {
-        appInfo: { name: 'trim-dashboard', version: '2.3.0' },
+        appInfo: { name: 'trim-dashboard', version: '2.12.2' },
         appCapabilities: {},
         protocolVersion: '2026-01-26',
       });
@@ -690,7 +1043,6 @@
       postRpc({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} });
       if (!lastData) await refresh();
     } catch {
-      // Standalone browser preview fallback
       reportSize();
     }
   })();
