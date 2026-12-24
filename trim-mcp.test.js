@@ -465,7 +465,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.14.0');
+    assert.equal(initRes.result.serverInfo.version, '2.14.1');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -5969,13 +5969,22 @@ test('v2.14.0 PPTX direct slide read: search Slide N -> slide jump, strict per-s
       'ppt/slides/slide1.xml': `<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Clean slide text with damaged archive entry</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
       'ppt/media/corrupt-extra.xml': '<extra>broken</extra>',
     };
+    const missingSlide2Files = {
+      'ppt/presentation.xml': `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/><p:sldId id="258" r:id="rId3"/></p:sldIdLst></p:presentation>`,
+      'ppt/_rels/presentation.xml.rels': `<Relationships><Relationship Id="rId1" Target="slides/slide1.xml"/><Relationship Id="rId2" Target="slides/slide2.xml"/><Relationship Id="rId3" Target="slides/slide3.xml"/></Relationships>`,
+      'ppt/slides/slide1.xml': `<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Opening cover slide</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+      // ppt/slides/slide2.xml intentionally missing!
+      'ppt/slides/slide3.xml': `<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>ThirdDeckSentinel942 final milestone</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+    };
 
     const dir = path.join(tmpDir, 'decks');
     fs.mkdirSync(dir, { recursive: true });
     const pptxPath = path.join(dir, 'plan.pptx');
     const corruptPptxPath = path.join(dir, 'damaged.pptx');
+    const missingSlide2Path = path.join(dir, 'missing-slide2.pptx');
     fs.writeFileSync(pptxPath, buildZip(deckFiles));
     fs.writeFileSync(corruptPptxPath, buildZip(corruptDeckFiles, new Set(['ppt/media/corrupt-extra.xml'])));
+    fs.writeFileSync(missingSlide2Path, buildZip(missingSlide2Files));
 
     // 1. Search -> Slide 1 citation -> direct readFileExcerpt({ slide: 1 })
     const s = searchFiles(dir, '3분기 확정 예산');
@@ -6015,6 +6024,26 @@ test('v2.14.0 PPTX direct slide read: search Slide N -> slide jump, strict per-s
     assert.equal(damagedSlide1.truncated, true);
     assert.ok(damagedSlide1.warning && damagedSlide1.warning.includes('zip-entry-corrupt'), `Must preserve unlocated doc warning: ${damagedSlide1.warning}`);
     assert.ok(damagedSlide1.text.includes('Clean slide text with damaged archive entry'), damagedSlide1.text);
+
+    // 3b. Missing Slide 2 in 3-slide PPTX: preserve presentation numbering (Slide 3 stays Slide 3!) & flag Slide 2 as failed
+    const searchSlide3 = searchFiles(dir, 'ThirdDeckSentinel942');
+    assert.equal(searchSlide3.matchedFiles, 1);
+    assert.ok(searchSlide3.text.includes('(Slide 3)'), `Search must cite Slide 3 (not shifted Slide 2):\n${searchSlide3.text}`);
+    assert.ok(searchSlide3.text.includes('pptx-failed-slides:slides=2'), `Search must warn about missing Slide 2:\n${searchSlide3.text}`);
+
+    const missingS2 = readFileExcerpt(missingSlide2Path, '', 4800, { slide: 2 });
+    assert.equal(missingS2.totalSlides, 3);
+    assert.equal(missingS2.slideStatus, 'failed');
+    assert.equal(missingS2.truncated, true);
+    assert.equal(missingS2.warning, 'pptx-failed-slides:slides=2');
+    assert.ok(!missingS2.text.includes('ThirdDeckSentinel942'), `Slide 2 must not return Slide 3 text:\n${missingS2.text}`);
+
+    const intactS3 = readFileExcerpt(missingSlide2Path, '', 4800, { slide: 3 });
+    assert.equal(intactS3.totalSlides, 3);
+    assert.equal(intactS3.slideStatus, 'ok');
+    assert.equal(intactS3.truncated, false);
+    assert.equal(intactS3.warning, undefined, 'Healthy Slide 3 must stay ok without Slide 2 failure taint');
+    assert.ok(intactS3.text.includes('ThirdDeckSentinel942 final milestone'), intactS3.text);
 
     // 4. Validation errors (mutual exclusivity & out of range)
     assert.throws(() => readFileExcerpt(pptxPath, '', 4800, { slide: 1, page: 1 }), /only one direct selector/i);
@@ -6069,6 +6098,10 @@ test('v2.14.0 PPTX direct slide read: search Slide N -> slide jump, strict per-s
       send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: corruptPptxPath, slide: 1 } } });
       const mcpDamaged = (await wait(5)).result.content[0].text;
       assert.ok(mcpDamaged.includes('zip-entry-corrupt') && mcpDamaged.includes('Clean slide text with damaged archive entry'), mcpDamaged);
+
+      send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: missingSlide2Path, slide: 2 } } });
+      const mcpMissing2 = (await wait(6)).result.content[0].text;
+      assert.ok(mcpMissing2.includes('Slide 2/3 · status=failed') && mcpMissing2.includes('pptx-failed-slides:slides=2') && mcpMissing2.includes('Slide 2 failed to read'), mcpMissing2);
     } finally {
       child.kill();
     }
@@ -6172,17 +6205,19 @@ test('v2.14.0 XLSX direct sheet/cellRange read: search Sheet!Cell -> jump, bound
     // 3. Ambiguous multi-sheet error (no guessing)
     assert.throws(() => readFileExcerpt(xlsxPath, '', 4800, { cellRange: 'A1:B2' }), /Multiple sheets.*매출.*Q1 Sales/);
 
-    // 4. Oversized single row (A20:D20) — must report truncation & advise narrowing columns, NEVER loop on R20
-    const overSingle = readFileExcerpt(xlsxPath, '', 240, { sheet: '매출', cellRange: 'A20:D20' });
+    // 4. Oversized single row (A20:D20) at strict maxChars=200 — must fit strictly <= 200 incl. guidance, advise narrowing columns, NEVER loop on R20
+    const overSingle = readFileExcerpt(xlsxPath, '', 200, { sheet: '매출', cellRange: 'A20:D20' });
     assert.equal(overSingle.truncated, true);
     assert.equal(overSingle.oversizedRow, 20);
     assert.equal(overSingle.next, undefined, 'Oversized single row must NOT emit a looping next hint for R20');
-    assert.ok(overSingle.text.includes('narrow cellRange to fewer columns for R20'), overSingle.text);
+    assert.ok(overSingle.text.length <= 200, `Output incl. guidance must stay <= maxChars (200), got ${overSingle.text.length}:\n${overSingle.text}`);
+    assert.ok(overSingle.text.includes('narrow columns'), overSingle.text);
 
-    // Oversized row followed by another row (A20:D21) — next MUST advance strictly past R20 to R21:D21
-    const overWithMore = readFileExcerpt(xlsxPath, '', 240, { sheet: '매출', cellRange: 'A20:D21' });
+    // Oversized row followed by another row (A20:D21) at strict maxChars=200 — stays <= 200 and advances strictly past R20 to A21:D21
+    const overWithMore = readFileExcerpt(xlsxPath, '', 200, { sheet: '매출', cellRange: 'A20:D21' });
     assert.equal(overWithMore.oversizedRow, 20);
     assert.deepEqual(overWithMore.next, { sheet: '매출', cellRange: 'A21:D21' });
+    assert.ok(overWithMore.text.length <= 200, `Output incl. guidance+next must stay <= maxChars (200), got ${overWithMore.text.length}:\n${overWithMore.text}`);
 
     // 5. Confirmed-empty range vs. unverified range (xlsx-row-limit)
     const confirmedEmpty = readFileExcerpt(xlsxPath, '', 4800, { sheet: '매출', cellRange: 'A30:C35' });

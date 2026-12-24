@@ -1609,9 +1609,11 @@ function readFileExcerpt(filePath, query = '', maxChars = 4800, options = {}) {
     }
     const origLen = loaded.rawText.length || rawSlideText.length;
     const savedPct = origLen > 0 ? Math.max(0, Math.round((1 - outText.length / origLen) * 100)) : 0;
-    const slideWarning = rec.status === 'image-only'
-      ? `pptx-image-only-slides:slides=${slideNum}`
-      : (rec.status === 'visual-media' ? `pptx-visual-media-slides:slides=${slideNum}` : null);
+    const slideWarning = rec.status === 'failed'
+      ? `pptx-failed-slides:slides=${slideNum}`
+      : (rec.status === 'image-only'
+          ? `pptx-image-only-slides:slides=${slideNum}`
+          : (rec.status === 'visual-media' ? `pptx-visual-media-slides:slides=${slideNum}` : null));
     // Preserve unlocated document-level warnings (without `:slides=`) without leaking other slides' warnings
     const docLevelWarnings = loaded.docWarning
       ? String(loaded.docWarning)
@@ -1637,11 +1639,12 @@ function readFileExcerpt(filePath, query = '', maxChars = 4800, options = {}) {
       hasVisualMedia: Boolean(rec.hasVisualMedia),
       text: outText,
       sliced: loaded.pptxSlides.length > 1 || charTruncated,
-      truncated: Boolean(charTruncated || docLevelWarnings.length > 0),
+      truncated: Boolean(charTruncated || rec.status === 'failed' || docLevelWarnings.length > 0),
       originalChars: origLen,
       outputChars: outText.length,
       savedPct,
     };
+    if (rec.reason) out.slideReason = rec.reason;
     if (combinedWarning) out.warning = combinedWarning;
     if (docLevelWarnings.length > 0) out.docWarning = docLevelWarnings.join('; ');
     return out;
@@ -1724,8 +1727,23 @@ function readFileExcerpt(filePath, query = '', maxChars = 4800, options = {}) {
 
     const limit = Math.max(200, Math.min(20000, Number(maxChars) || 4800));
     const header = `## Sheet: ${sheetObj.name} (${rangeLabel})`;
-    const footerReserve = 170;
-    const bodyBudget = Math.max(80, limit - header.length - footerReserve);
+    const sliceSafe = (str, maxLen) => {
+      if (maxLen <= 0) return '';
+      if (str.length <= maxLen) return str;
+      if (maxLen <= 4) return str.slice(0, maxLen);
+      let cut = maxLen - 4;
+      if (cut > 0 && cut < str.length) {
+        const c = str.charCodeAt(cut - 1);
+        if (c >= 0xD800 && c <= 0xDBFF) cut -= 1;
+      }
+      return str.slice(0, cut) + ' ...';
+    };
+    const makeContFooter = (nh) =>
+      `\n\n[TRUNCATED: more rows remain — next: sheet="${nh.sheet}", cellRange="${nh.cellRange}"]`;
+    const makeOversizedFooter = (rowNum, nh) =>
+      nh
+        ? `\n\n[TRUNCATED: R${rowNum} > maxChars; narrow columns. next: sheet="${nh.sheet}", cellRange="${nh.cellRange}"]`
+        : `\n\n[TRUNCATED: R${rowNum} > maxChars; narrow columns]`;
 
     const emittedLines = [];
     let bodyLen = 0;
@@ -1741,8 +1759,15 @@ function readFileExcerpt(filePath, query = '', maxChars = 4800, options = {}) {
     } else {
       for (let i = 0; i < matchedRows.length; i++) {
         const line = matchedRows[i].lineText;
+        const isLast = i === matchedRows.length - 1;
+        const nextIfStopAfterThis = isLast
+          ? null
+          : { sheet: sheetObj.name, cellRange: buildNextCellRange(matchedRows[i + 1].row) };
+        const footerLenIfStopAfterThis = nextIfStopAfterThis ? makeContFooter(nextIfStopAfterThis).length : 0;
         const addLen = (emittedLines.length === 0 ? 0 : 1) + line.length;
-        if (emittedLines.length > 0 && bodyLen + addLen > bodyBudget) {
+        const totalIfAdded = header.length + 1 + bodyLen + addLen + footerLenIfStopAfterThis;
+
+        if (emittedLines.length > 0 && totalIfAdded > limit) {
           charTruncated = true;
           nextHint = {
             sheet: sheetObj.name,
@@ -1750,21 +1775,13 @@ function readFileExcerpt(filePath, query = '', maxChars = 4800, options = {}) {
           };
           break;
         }
-        if (emittedLines.length === 0 && line.length > bodyBudget) {
-          let cut = Math.max(40, bodyBudget - 4);
-          if (cut > 0 && cut < line.length) {
-            const c = line.charCodeAt(cut - 1);
-            if (c >= 0xD800 && c <= 0xDBFF) cut -= 1;
-          }
-          emittedLines.push(line.slice(0, cut) + ' ...');
+        if (emittedLines.length === 0 && totalIfAdded > limit) {
           charTruncated = true;
           oversizedRow = matchedRows[i].row;
-          if (i + 1 < matchedRows.length) {
-            nextHint = {
-              sheet: sheetObj.name,
-              cellRange: buildNextCellRange(matchedRows[i + 1].row),
-            };
-          }
+          nextHint = nextIfStopAfterThis;
+          const exactFooter = makeOversizedFooter(oversizedRow, nextHint);
+          const availForRow = limit - header.length - 1 - exactFooter.length;
+          emittedLines.push(availForRow > 0 ? sliceSafe(line, availForRow) : '');
           break;
         }
         emittedLines.push(line);
@@ -1772,14 +1789,16 @@ function readFileExcerpt(filePath, query = '', maxChars = 4800, options = {}) {
       }
     }
 
-    let outText = `${header}\n${emittedLines.join('\n')}`;
+    let outText = emittedLines.length > 0 && emittedLines[0] !== ''
+      ? `${header}\n${emittedLines.join('\n')}`
+      : header;
     if (oversizedRow !== null) {
-      const subseqPart = nextHint
-        ? ` Remaining rows: next: sheet="${nextHint.sheet}", cellRange="${nextHint.cellRange}"`
-        : '';
-      outText += `\n\n[TRUNCATED: Row ${oversizedRow} exceeds maxChars (${limit}); narrow cellRange to fewer columns for R${oversizedRow} or increase maxChars.${subseqPart}]`;
+      outText += makeOversizedFooter(oversizedRow, nextHint);
     } else if (charTruncated && nextHint) {
-      outText += `\n\n[TRUNCATED: more rows remain in requested range — next: sheet="${nextHint.sheet}", cellRange="${nextHint.cellRange}"]`;
+      outText += makeContFooter(nextHint);
+    }
+    if (outText.length > limit) {
+      outText = sliceSafe(outText, limit);
     }
 
     const origLen = loaded.rawText.length || outText.length;

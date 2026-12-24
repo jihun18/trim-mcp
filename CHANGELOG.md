@@ -2,6 +2,10 @@
 
 All notable releases of **trim-mcp** (zero-dependency MCP server, adaptive platform profiles, and interactive MCP App dashboard).
 
+## [v2.14.1] — 2026-12-24
+- **Damaged PPTX slide numbering preservation:** Keep exact presentation `<p:sldId>` slot numbers even when an intermediate slide target/entry is missing (e.g. Slide 3 stays Slide 3 when Slide 2 is missing), mark missing slots as `status=failed` with `pptx-failed-slides:slides=...` warning across `trim_search_files` and `trim_read_excerpt(slide)`.
+- **Strict XLSX `maxChars` budget:** Account for header and truncation/continuation guidance length when computing XLSX row budgets so `outText.length` stays strictly `<= maxChars` (including at `maxChars=200` on oversized single rows).
+
 ## [v2.14.0] — 2026-12-24
 - **Direct PPTX `slide` & XLSX `sheet`/`cellRange` reading (`trim_read_excerpt`):** Completes the `search -> direct coordinate read -> citation` workflow for Office files while keeping strictly 6 model-visible MCP tools.
   - **PPTX (`slide`):** Reads a 1-based physical slide directly (body, tables, and speaker notes) with strict per-slide warning isolation (`ok` / `visual-media` / `image-only` / `empty`) while preserving unlocated document-level warnings (`zip-*`, `encrypted-office-document`).

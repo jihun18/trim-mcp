@@ -248,8 +248,8 @@ function extractPptxText(buf, state) {
   const entries = readZipEntries(buf, state);
   const getEntry = buildZipLookup(entries);
 
-  // Resolve slide paths in exact presentation order
-  const slidePaths = [];
+  // Resolve slide slots in exact presentation order (preserve slot numbers even when a slide target is missing)
+  const slideSpecs = [];
   const seenSlides = new Set();
   const presBuf = getEntry('ppt/presentation.xml');
   const presRels = parseOoxmlRels(getEntry('ppt/_rels/presentation.xml.rels'));
@@ -261,27 +261,60 @@ function extractPptxText(buf, state) {
       const attrs = parseXmlAttrs(m[1]);
       const rId = attrs['r:id'] || attrs.id;
       const rel = rId ? presRels.get(rId) : null;
-      if (!rel || String(rel.targetMode).toLowerCase() === 'external') continue;
+      if (!rel) {
+        slideSpecs.push({ path: null, missingReason: 'missing-slide-rel' });
+        continue;
+      }
+      if (String(rel.targetMode).toLowerCase() === 'external') {
+        slideSpecs.push({ path: null, missingReason: 'external-slide-target' });
+        continue;
+      }
       const resolved = resolveZipRelTarget('ppt', rel.target);
-      const normKey = resolved.toLowerCase();
-      if (resolved && !seenSlides.has(normKey) && getEntry(resolved)) {
+      const normKey = resolved ? resolved.toLowerCase() : '';
+      if (!resolved || !getEntry(resolved)) {
+        slideSpecs.push({ path: resolved || null, missingReason: 'missing-slide-entry' });
+        continue;
+      }
+      if (!seenSlides.has(normKey)) {
         seenSlides.add(normKey);
-        slidePaths.push(resolved);
+        slideSpecs.push({ path: resolved, missingReason: null });
       }
     }
   }
-  if (slidePaths.length === 0) {
+  if (slideSpecs.length === 0) {
     const fallback = [...entries.keys()]
       .filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
       .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-    slidePaths.push(...fallback);
+    for (const p of fallback) {
+      slideSpecs.push({ path: p, missingReason: null });
+    }
   }
 
   const sections = [];
-  for (let idx = 0; idx < slidePaths.length; idx++) {
-    const slidePath = slidePaths[idx];
-    const slideBuf = getEntry(slidePath);
-    if (!slideBuf) continue;
+  for (let idx = 0; idx < slideSpecs.length; idx++) {
+    const spec = slideSpecs[idx];
+    const slideNum = idx + 1;
+    const slideBuf = spec.path ? getEntry(spec.path) : null;
+    if (!slideBuf || spec.missingReason) {
+      const reason = spec.missingReason || 'missing-slide-entry';
+      const blockText = sanitizeExtractedText(`## Slide ${slideNum}\n(failed to read slide — ${reason}; verify manually)`);
+      if (state) {
+        state.truncated = true;
+        if (!Array.isArray(state.failedSlides)) state.failedSlides = [];
+        state.failedSlides.push(slideNum);
+      }
+      sections.push({
+        slide: slideNum,
+        status: 'failed',
+        reason,
+        hasVisualMedia: false,
+        hasText: false,
+        hasNotes: false,
+        text: blockText,
+      });
+      continue;
+    }
+    const slidePath = spec.path;
     const slideText = extractDrawingMlText(slideBuf.toString('utf8'));
 
     // Check optional speaker notes via slide _rels
@@ -317,7 +350,7 @@ function extractPptxText(buf, state) {
         bodyParts.push('[Visual media present — image/chart content not extracted; visual check recommended]');
         if (state) {
           if (!Array.isArray(state.visualSlides)) state.visualSlides = [];
-          state.visualSlides.push(idx + 1);
+          state.visualSlides.push(slideNum);
         }
       } else {
         slideStatus = 'ok';
@@ -327,7 +360,7 @@ function extractPptxText(buf, state) {
       bodyParts.push('(no extractable text — contains image/visual; visual check needed)');
       if (state) {
         if (!Array.isArray(state.imageOnlySlides)) state.imageOnlySlides = [];
-        state.imageOnlySlides.push(idx + 1);
+        state.imageOnlySlides.push(slideNum);
       }
     }
     if (notesText) {
@@ -335,15 +368,18 @@ function extractPptxText(buf, state) {
       if (slideStatus === 'empty') slideStatus = 'ok';
     }
     if (bodyParts.length === 0) bodyParts.push('(empty slide)');
-    const blockText = sanitizeExtractedText(`## Slide ${idx + 1}\n${bodyParts.join('\n\n')}`);
+    const blockText = sanitizeExtractedText(`## Slide ${slideNum}\n${bodyParts.join('\n\n')}`);
     sections.push({
-      slide: idx + 1,
+      slide: slideNum,
       status: slideStatus,
       hasVisualMedia,
       hasText: Boolean(slideText),
       hasNotes: Boolean(notesText),
       text: blockText,
     });
+  }
+  if (state && Array.isArray(state.failedSlides) && state.failedSlides.length > 0) {
+    state.warnings.push(`pptx-failed-slides:slides=${state.failedSlides.join(',')}`);
   }
   if (state && Array.isArray(state.imageOnlySlides) && state.imageOnlySlides.length > 0) {
     state.warnings.push(`pptx-image-only-slides:slides=${state.imageOnlySlides.join(',')}`);
@@ -363,6 +399,7 @@ function extractPptxText(buf, state) {
     state.pptxSlides = sections.map((s) => ({
       slide: s.slide,
       status: s.status,
+      reason: s.reason || undefined,
       hasVisualMedia: s.hasVisualMedia,
       hasText: s.hasText,
       hasNotes: s.hasNotes,
@@ -3943,6 +3980,7 @@ function extractDocumentText(buf, fileName = '', options = {}) {
     var pptxSlideLineRanges = Array.isArray(pptState.slideLineRanges) ? pptState.slideLineRanges : [];
     var pptxImageOnlySlides = Array.isArray(pptState.imageOnlySlides) ? pptState.imageOnlySlides : [];
     var pptxVisualSlides = Array.isArray(pptState.visualSlides) ? pptState.visualSlides : [];
+    var pptxFailedSlides = Array.isArray(pptState.failedSlides) ? pptState.failedSlides : [];
     var pptxSlides = Array.isArray(pptState.pptxSlides) ? pptState.pptxSlides : [];
   } else if (ext === '.xlsx') {
     const xlsState = {
@@ -4037,6 +4075,7 @@ function extractDocumentText(buf, fileName = '', options = {}) {
     if (pptxSlideLineRanges.length > 0) result.slideLineRanges = pptxSlideLineRanges;
     if (pptxImageOnlySlides.length > 0) result.imageOnlySlides = pptxImageOnlySlides;
     if (pptxVisualSlides.length > 0) result.visualSlides = pptxVisualSlides;
+    if (pptxFailedSlides.length > 0) result.failedSlides = pptxFailedSlides;
     if (pptxSlides.length > 0) result.pptxSlides = pptxSlides;
   }
   if (ext === '.xlsx') {

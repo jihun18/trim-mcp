@@ -63,7 +63,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.14.0',
+  version: '2.14.1',
 };
 
 let lastDashboardAuditDir = null;
@@ -93,6 +93,11 @@ function formatHumanWarningHint(warningStr) {
     }
     if (w === 'encrypted-office-document') {
       hints.push('Document appears encrypted and cannot be extracted.');
+      continue;
+    }
+    const pptFailM = w.match(/^pptx-failed-slides:slides=(.+)$/);
+    if (pptFailM) {
+      hints.push(`Slide ${pptFailM[1]} failed to read (missing or damaged slide data); verify manually.`);
       continue;
     }
     const pptImgM = w.match(/^pptx-image-only-slides:slides=(.+)$/);
