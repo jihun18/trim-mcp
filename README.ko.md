@@ -3,6 +3,7 @@
   <h1>trim-mcp (v2.14.2) — 한국어 상세 가이드</h1>
   <p>
     <a href="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml"><img src="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="https://github.com/jihun18/trim-mcp/releases/latest"><img src="https://img.shields.io/badge/Claude%20Desktop-.mcpb%20%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C-blueviolet" alt="Download .mcpb" /></a>
     <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22" />
     <img src="https://img.shields.io/badge/dependencies-0-blue" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/MCP%20tools-6-purple" alt="6 MCP Tools" />
@@ -82,7 +83,12 @@
 
 ### 방법 0: Claude Desktop 원클릭 설치 (`.mcpb` 번들)
 
-터미널이나 JSON 편집 없이 GitHub Releases에서 [**`trim-mcp.mcpb`**](https://github.com/jihun18/trim-mcp/releases/latest/download/trim-mcp.mcpb) 파일을 받아 더블클릭(또는 Claude Desktop 설정 창에 드래그)하면 작성자(`jihun18`)·로고 아이콘과 함께 바로 설치됩니다. *(Node.js `>= 22.0.0` 필요)*
+1. GitHub Releases에서 [**`trim-mcp.mcpb`**](https://github.com/jihun18/trim-mcp/releases/latest/download/trim-mcp.mcpb) 파일을 다운로드합니다 *(Node.js `>= 22.0.0` 필요)*.
+2. **Claude Desktop**에서 **`설정 → 데스크톱 앱 → 확장 프로그램 → 관리 → 고급 설정 → 확장 프로그램 설치…`**를 눌러 `trim-mcp.mcpb`를 선택합니다 *(또는 Claude Desktop 메인 창에 파일을 드래그하세요. 참고: `플러그인 업로드` 메뉴는 `.skill`/`.plugin` 전용입니다)*.
+3. *(권장)* 설치된 **TRIM Token Saver → 설정**에서 로컬 읽기 전용 도구(`trim_read_excerpt`, `trim_search_files`, `trim_compress_log`, `trim_budget_check`, `trim_dashboard`)를 **`항상 허용`**으로 두면 승인 팝업 없이 자동 동작합니다.
+4. 새 채팅에서 **`trim-dashboard`** 프롬프트나 *"트림 대시보드 열어줘"*를 입력하면 채팅창 안에 인터랙티브 위젯이 열립니다. *(Antigravity · Claude Desktop · Codex는 모두 `~/.trim-mcp/stats.jsonl`을 실시간 공유합니다.)*
+
+*(참고: 로컬에서 직접 번들을 만들려면 `npm run build:mcpb`를 실행하면 됩니다. 공식 스토어 서명이 없는 로컬 `.mcpb`에는 Claude Desktop 보안 정책상 `알 수 없는 개발자`가 표시됩니다.)*
 
 ### 방법 A: 사용 중인 AI에게 한 줄 복붙으로 자동 설치
 
@@ -107,6 +113,7 @@ bash "$HOME/.trim-mcp-src/install.sh" --target auto
 ```
 
 - `-Target` / `--target`: `auto`, `claude-desktop`, `claude-code`, `antigravity`, `gemini`, `codex`, `cursor`, `all`
+- Windows 설치기는 최신 Claude Desktop v19+ (`%LOCALAPPDATA%\Claude-Data\claude_*`), 구형 MSIX (`%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude`), 클래식 `%APPDATA%\Claude` 경로를 우선순위에 따라 자동 감지합니다.
 - 기존 설정은 `.bak` / `.orig.bak`으로 백업한 뒤 `trim` 항목과 `<!-- trim-mcp:start --> ... <!-- trim-mcp:end -->` 규칙 블록만 안전하게 병합합니다.
 
 ### 삭제 (Uninstall)

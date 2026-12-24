@@ -3,6 +3,7 @@
   <h1>trim-mcp (v2.14.2)</h1>
   <p>
     <a href="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml"><img src="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="https://github.com/jihun18/trim-mcp/releases/latest"><img src="https://img.shields.io/badge/Claude%20Desktop-.mcpb%20download-blueviolet" alt="Download .mcpb" /></a>
     <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22" />
     <img src="https://img.shields.io/badge/dependencies-0-blue" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/MCP%20tools-6-purple" alt="6 MCP Tools" />
@@ -48,7 +49,12 @@ See [docs/INSTALL_AGENT.md](docs/INSTALL_AGENT.md) for agent safety rules and un
 
 ### Claude Desktop 1-Click Extension (`.mcpb`)
 
-Download [**`trim-mcp.mcpb`**](https://github.com/jihun18/trim-mcp/releases/latest/download/trim-mcp.mcpb) from GitHub Releases and double-click (or drag into Claude Desktop Settings) to install with logo and `jihun18` author metadata — no terminal or JSON editing required. *(Requires Node.js >= 22.)*
+1. Download [**`trim-mcp.mcpb`**](https://github.com/jihun18/trim-mcp/releases/latest/download/trim-mcp.mcpb) from GitHub Releases *(requires Node.js `>= 22.0.0`)*.
+2. In **Claude Desktop**, open **Settings → Desktop app → Extensions → Manage → Advanced settings → Install Extension…** and select `trim-mcp.mcpb` *(or drag `trim-mcp.mcpb` onto the main Claude Desktop window; note that `Plugins → Upload` is only for `.skill`/`.plugin` archives)*.
+3. *(Recommended)* In the installed **TRIM Token Saver → Settings** panel, switch the read-only tools (`trim_read_excerpt`, `trim_search_files`, `trim_compress_log`, `trim_budget_check`, `trim_dashboard`) to **Always allow** so TRIM runs without repeated approval prompts.
+4. Call the **`trim-dashboard`** prompt (or ask *"Open TRIM dashboard"*) to view the live interactive savings widget inline. *(All local clients — Antigravity, Claude Desktop, and Codex — share `~/.trim-mcp/stats.jsonl` in real time.)*
+
+*(You can also build `dist/trim-mcp.mcpb` locally anytime via `npm run build:mcpb`. Unsigned local `.mcpb` bundles show "Unknown developer" in Claude Desktop by security policy even with `author` metadata included.)*
 
 ### AI Prompt Auto-Install (Claude Code · Codex · Antigravity · Gemini · Cursor)
 
@@ -70,7 +76,7 @@ git clone https://github.com/jihun18/trim-mcp.git "$HOME/.trim-mcp-src"
 bash "$HOME/.trim-mcp-src/install.sh" --target auto
 ```
 
-*(Uninstall anytime via `./uninstall.ps1` or `./uninstall.sh` — removes only the `trim` MCP entry and the marked `<!-- trim-mcp:start -->` rule block.)*
+*(Windows installer automatically detects Claude Desktop v19+ `%LOCALAPPDATA%\Claude-Data\claude_*`, legacy MSIX `Packages\Claude_*\LocalCache\Roaming\Claude`, and classic `%APPDATA%\Claude`. Uninstall anytime via `./uninstall.ps1` or `./uninstall.sh` — removes only the `trim` MCP entry and the marked `<!-- trim-mcp:start -->` rule block.)*
 
 ---
 
