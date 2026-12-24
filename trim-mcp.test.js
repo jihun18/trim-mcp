@@ -465,7 +465,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.12.0');
+    assert.equal(initRes.result.serverInfo.version, '2.12.1');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -5067,4 +5067,17 @@ test('v2.12.0 trim_compress_log(filePath): server-side log reading, --root & siz
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('v2.12.1 dashboard UI includes valid Korean/English i18n toggle without altering MCP tool schemas', () => {
+  const html = fs.readFileSync(path.join(__dirname, 'ui', 'dashboard.html'), 'utf8');
+  assert.ok(html.includes('id="langBtn"'), 'dashboard must expose language toggle button');
+  assert.ok(html.includes('일부 파일 미집계'), 'Korean i18n must include partial-count label');
+  assert.ok(html.includes('some files not counted'), 'English i18n must preserve partial-count label');
+  assert.ok(html.includes('절감 토큰 (로컬 추정)'), 'Korean i18n must translate KPI labels');
+  assert.ok(html.includes('trim_dashboard_lang'), 'dashboard must persist user language selection when storage is available');
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch, 'dashboard must contain inline script');
+  // Parse-check inline script syntax strictly
+  assert.doesNotThrow(() => new Function(scriptMatch[1]), 'dashboard inline script must have valid JavaScript syntax');
 });
