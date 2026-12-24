@@ -294,9 +294,11 @@ function extractPptxText(buf, state) {
         const notesPath = resolveZipRelTarget(slideDir, rel.target);
         const notesBuf = getEntry(notesPath);
         if (notesBuf) {
-          // Strip slide-number placeholder shapes so notes don't repeat bare slide numbers
-          const notesXml = notesBuf.toString('utf8')
-            .replace(/<p:sp\b[^>]*>[\s\S]*?<p:ph\b[^>]*type="sldNum"[\s\S]*?<\/p:sp>/gi, '');
+          // Remove ONLY the specific <p:sp> shape containing type="sldNum" (never match across sibling shapes!)
+          const notesXml = notesBuf.toString('utf8').replace(
+            /<p:sp\b[^>]*>(?:(?!<p:sp\b|<\/p:sp>)[\s\S])*?<\/p:sp>/gi,
+            (shapeXml) => (/<p:ph\b[^>]*\btype\s*=\s*(?:"sldNum"|'sldNum')/i.test(shapeXml) ? '' : shapeXml)
+          );
           const extracted = extractDrawingMlText(notesXml);
           if (extracted) notesText = extracted;
         }
@@ -304,13 +306,37 @@ function extractPptxText(buf, state) {
       }
     }
 
+    const slideXmlStr = slideBuf.toString('utf8');
+    const hasVisualMedia = /<(?:p:pic|a:blip|p:oleObj|c:chart)\b/i.test(slideXmlStr);
     const bodyParts = [];
-    if (slideText) bodyParts.push(slideText);
+    if (slideText) {
+      bodyParts.push(slideText);
+    } else if (hasVisualMedia) {
+      bodyParts.push('(no extractable text — contains image/visual; visual check needed)');
+      if (state) {
+        if (!Array.isArray(state.imageOnlySlides)) state.imageOnlySlides = [];
+        state.imageOnlySlides.push(idx + 1);
+      }
+    }
     if (notesText) bodyParts.push(`[Notes]\n${notesText}`);
     if (bodyParts.length === 0) bodyParts.push('(empty slide)');
-    sections.push(`## Slide ${idx + 1}\n${bodyParts.join('\n\n')}`);
+    const blockText = sanitizeExtractedText(`## Slide ${idx + 1}\n${bodyParts.join('\n\n')}`);
+    sections.push({ slide: idx + 1, text: blockText });
   }
-  return sections.join('\n\n').trim();
+  if (state && Array.isArray(state.imageOnlySlides) && state.imageOnlySlides.length > 0) {
+    state.warnings.push(`pptx-image-only-slides:slides=${state.imageOnlySlides.join(',')}`);
+  }
+  if (state) {
+    const slideLineRanges = [];
+    let curLine = 1;
+    for (let i = 0; i < sections.length; i++) {
+      const lineCount = sections[i].text.split('\n').length;
+      slideLineRanges.push({ slide: sections[i].slide, startLine: curLine, endLine: curLine + lineCount - 1 });
+      curLine += lineCount + 1; // +1 for the blank separator line from '\n\n'
+    }
+    state.slideLineRanges = slideLineRanges;
+  }
+  return sections.map((s) => s.text).join('\n\n').trim();
 }
 
 function xlsxColLettersToIndex(colLetters) {
@@ -322,6 +348,101 @@ function xlsxColLettersToIndex(colLetters) {
     idx = idx * 26 + (code - 64);
   }
   return idx - 1;
+}
+
+function xlsxIndexToColLetters(colIdx) {
+  if (!Number.isInteger(colIdx) || colIdx < 0) return '';
+  let n = colIdx + 1;
+  let out = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    out = String.fromCharCode(65 + rem) + out;
+    n = Math.floor((n - 1) / 26);
+  }
+  return out;
+}
+
+function isXlsxDateFormatCode(formatCode) {
+  if (!formatCode) return false;
+  const cleaned = decodeXmlEntities(String(formatCode))
+    .replace(/"[^"]*"/g, '')
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/\\./g, '')
+    .replace(/_./g, '');
+  if (!/[ymdhs]/i.test(cleaned)) return false;
+  if (/[#?]/.test(cleaned)) return false;
+  return true;
+}
+
+function isXlsxBuiltinDateNumFmt(numFmtId) {
+  return (
+    (numFmtId >= 14 && numFmtId <= 22) ||
+    (numFmtId >= 27 && numFmtId <= 36) ||
+    (numFmtId >= 45 && numFmtId <= 47) ||
+    (numFmtId >= 50 && numFmtId <= 58)
+  );
+}
+
+function parseXlsxDateStyleIndices(stylesBuf) {
+  const dateStyleSet = new Set();
+  if (!stylesBuf) return dateStyleSet;
+  const xml = stylesBuf.toString('utf8');
+
+  const customFmtMap = new Map();
+  const numFmtRe = /<numFmt\b([^>]+?)\/?\s*>/gi;
+  let m;
+  while ((m = numFmtRe.exec(xml)) !== null) {
+    const attrs = parseXmlAttrs(m[1]);
+    const id = Number(attrs.numFmtId);
+    if (Number.isInteger(id) && attrs.formatCode !== undefined) {
+      customFmtMap.set(id, attrs.formatCode);
+    }
+  }
+
+  const cellXfsM = xml.match(/<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/i);
+  if (!cellXfsM) return dateStyleSet;
+  const xfRe = /<xf\b([^>]*?)(?:\/>|>[\s\S]*?<\/xf>)/gi;
+  let xfIdx = 0;
+  while ((m = xfRe.exec(cellXfsM[1])) !== null) {
+    const attrs = parseXmlAttrs(m[1]);
+    const numFmtId = Number(attrs.numFmtId);
+    if (Number.isInteger(numFmtId)) {
+      if (isXlsxBuiltinDateNumFmt(numFmtId) || (customFmtMap.has(numFmtId) && isXlsxDateFormatCode(customFmtMap.get(numFmtId)))) {
+        dateStyleSet.add(xfIdx);
+      }
+    }
+    xfIdx += 1;
+  }
+  return dateStyleSet;
+}
+
+function formatXlsxSerialDate(serial, is1904) {
+  const num = Number(serial);
+  if (!Number.isFinite(num) || num < 0 || num > 2958466) return null;
+  const intDays = Math.floor(num);
+  const frac = num - intDays;
+  const totalSec = Math.round(frac * 86400);
+  const carryDay = totalSec >= 86400 ? 1 : 0;
+  const secOfDay = totalSec % 86400;
+  const hh = String(Math.floor(secOfDay / 3600)).padStart(2, '0');
+  const mm = String(Math.floor((secOfDay % 3600) / 60)).padStart(2, '0');
+  const ss = String(secOfDay % 60).padStart(2, '0');
+
+  if (intDays === 0 && !is1904 && carryDay === 0) {
+    return `${hh}:${mm}:${ss}`;
+  }
+  // Standard 1900 Excel date system includes Lotus 1-2-3 leap-year bug (serial 60 = 1900-02-29)
+  const epochOffset = is1904 ? 24107 : (intDays + carryDay >= 60 ? 25569 : 25568);
+  const utcMs = (intDays + carryDay - epochOffset) * 86400000;
+  const d = new Date(utcMs);
+  if (Number.isNaN(d.getTime())) return null;
+  const yyyy = String(d.getUTCFullYear()).padStart(4, '0');
+  const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  if (secOfDay > 0) {
+    return `${yyyy}-${mo}-${dd} ${hh}:${mm}:${ss}`;
+  }
+  return `${yyyy}-${mo}-${dd}`;
 }
 
 function extractXlsxRichText(fragment) {
@@ -339,9 +460,11 @@ function extractXlsxRichText(fragment) {
 /**
  * Pure Node.js Excel (.xlsx) extractor:
  * - Resolves exact workbook sheet names & order from xl/workbook.xml + _rels
+ * - Formats Excel date serials via xl/styles.xml (1900 & 1904 date systems)
  * - Parses sharedStrings.xml (stripping <rPh> phonetic runs), inlineStr, formula strings,
  *   booleans, errors, numbers, and unevaluated formulas
- * - Aligns sparse columns safely and emits `## Sheet: <Name>` headings
+ * - Preserves exact original row & cell addresses (e.g. `[R10] B10=72000\tC10=2026-12-23`)
+ *   and attaches per-line cell metadata for `Sheet!Cell` citations in search results
  */
 function extractXlsxText(buf, state) {
   if (isOle2Container(buf)) {
@@ -354,7 +477,7 @@ function extractXlsxText(buf, state) {
   const entries = readZipEntries(buf, state);
   const getEntry = buildZipLookup(entries);
 
-  // 1. Parse sharedStrings.xml
+  // 1. Parse sharedStrings.xml & styles.xml date formats
   const sharedStrings = [];
   const ssBuf = getEntry('xl/sharedStrings.xml');
   if (ssBuf) {
@@ -365,14 +488,16 @@ function extractXlsxText(buf, state) {
       sharedStrings.push(extractXlsxRichText(m[1]));
     }
   }
+  const dateStyleIndices = parseXlsxDateStyleIndices(getEntry('xl/styles.xml'));
 
-  // 2. Resolve sheet list & names in workbook order
+  // 2. Resolve sheet list, names, and 1904 date flag in workbook order
   const sheets = [];
   const seenSheets = new Set();
   const wbBuf = getEntry('xl/workbook.xml');
+  const wbXml = wbBuf ? wbBuf.toString('utf8') : '';
+  const is1904DateSystem = /<workbookPr\b[^>]*\bdate1904\s*=\s*(?:"(?:1|true)"|'(?:1|true)')/i.test(wbXml);
   const wbRels = parseOoxmlRels(getEntry('xl/_rels/workbook.xml.rels'));
-  if (wbBuf && wbRels.size > 0) {
-    const wbXml = wbBuf.toString('utf8');
+  if (wbXml && wbRels.size > 0) {
     const sheetRe = /<sheet\b([^>]+?)\/?\s*>/gi;
     let m;
     while ((m = sheetRe.exec(wbXml)) !== null) {
@@ -400,17 +525,17 @@ function extractXlsxText(buf, state) {
   }
 
   const MAX_ROWS_PER_SHEET = 50000;
-  const MAX_DENSE_COLS = 256;
   const sections = [];
 
   for (const sheet of sheets) {
     const sheetBuf = getEntry(sheet.path);
     if (!sheetBuf) continue;
     const sheetXml = sheetBuf.toString('utf8');
-    const rowLines = [];
+    const rowEntries = [];
     let rowCount = 0;
+    let lastRowNum = 0;
 
-    const rowRe = /<row\b[^>]*>([\s\S]*?)<\/row>/gi;
+    const rowRe = /<row\b([^>]*)>([\s\S]*?)<\/row>/gi;
     let rowM;
     while ((rowM = rowRe.exec(sheetXml)) !== null) {
       rowCount += 1;
@@ -422,20 +547,28 @@ function extractXlsxText(buf, state) {
         break;
       }
 
-      const cells = [];
-      const overflowCells = [];
+      const rowAttrs = parseXmlAttrs(rowM[1]);
+      const parsedRowNum = Number(rowAttrs.r);
+      const rowNum = Number.isInteger(parsedRowNum) && parsedRowNum > 0 ? parsedRowNum : lastRowNum + 1;
+      lastRowNum = rowNum;
+
+      const cellPairs = [];
       let nextColIdx = 0;
       const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/gi;
       let cellM;
-      while ((cellM = cellRe.exec(rowM[1])) !== null) {
+      while ((cellM = cellRe.exec(rowM[2])) !== null) {
         const attrs = parseXmlAttrs(cellM[1]);
         const body = cellM[2] || '';
-        const ref = attrs.r || '';
-        const colLettersMatch = ref.match(/^([A-Za-z]+)/);
-        const colIdx = colLettersMatch ? xlsxColLettersToIndex(colLettersMatch[1]) : nextColIdx;
+        const rawRef = attrs.r || '';
+        const refMatch = rawRef.match(/^([A-Za-z]+)(\d+)?$/);
+        const colIdx = refMatch ? xlsxColLettersToIndex(refMatch[1]) : nextColIdx;
         if (colIdx >= 0) nextColIdx = colIdx + 1;
+        const cellRef = refMatch
+          ? `${refMatch[1].toUpperCase()}${refMatch[2] || rowNum}`
+          : `${xlsxIndexToColLetters(colIdx)}${rowNum}`;
 
         const cellType = attrs.t || '';
+        const styleIdx = attrs.s !== undefined ? Number(attrs.s) : -1;
         let val = '';
         if (cellType === 's') {
           const vm = body.match(/<v\b[^>]*>([\s\S]*?)<\/v>/i);
@@ -451,13 +584,19 @@ function extractXlsxText(buf, state) {
         } else if (cellType === 'b') {
           const vm = body.match(/<v\b[^>]*>([\s\S]*?)<\/v>/i);
           if (vm) val = vm[1].trim() === '1' ? 'TRUE' : 'FALSE';
-        } else if (cellType === 'str' || cellType === 'e') {
+        } else if (cellType === 'str' || cellType === 'e' || cellType === 'd') {
           const vm = body.match(/<v\b[^>]*>([\s\S]*?)<\/v>/i);
-          if (vm) val = decodeXmlEntities(vm[1]);
+          if (vm) val = decodeXmlEntities(vm[1].trim());
         } else {
           const vm = body.match(/<v\b[^>]*>([\s\S]*?)<\/v>/i);
           if (vm && vm[1].trim() !== '') {
-            val = decodeXmlEntities(vm[1].trim());
+            const rawNumStr = decodeXmlEntities(vm[1].trim());
+            if (dateStyleIndices.has(styleIdx)) {
+              const formattedDate = formatXlsxSerialDate(rawNumStr, is1904DateSystem);
+              val = formattedDate || rawNumStr;
+            } else {
+              val = rawNumStr;
+            }
           } else {
             const fm = body.match(/<f\b[^>]*>([\s\S]*?)<\/f>/i);
             if (fm && fm[1].trim() !== '') {
@@ -466,28 +605,42 @@ function extractXlsxText(buf, state) {
           }
         }
 
-        const cleanVal = String(val).replace(/\r?\n/g, ' ').replace(/\t/g, ' ').trim();
+        const cleanVal = sanitizeExtractedText(String(val)).replace(/\r?\n/g, ' ').replace(/\t/g, ' ').trim();
         if (cleanVal === '') continue;
-
-        if (colIdx >= 0 && colIdx < MAX_DENSE_COLS) {
-          while (cells.length < colIdx) cells.push('');
-          cells[colIdx] = cleanVal;
-        } else {
-          overflowCells.push(`${ref || `C${colIdx + 1}`}=${cleanVal}`);
-        }
+        cellPairs.push({ ref: cellRef, val: cleanVal });
       }
 
-      while (cells.length > 0 && cells[cells.length - 1] === '') cells.pop();
-      if (cells.length > 0 || overflowCells.length > 0) {
-        const base = cells.join('\t');
-        const extra = overflowCells.length > 0 ? (base ? '\t' : '') + `[${overflowCells.join(', ')}]` : '';
-        rowLines.push(base + extra);
+      if (cellPairs.length > 0) {
+        const lineText = `[R${rowNum}] ${cellPairs.map((c) => `${c.ref}=${c.val}`).join('\t')}`;
+        rowEntries.push({ row: rowNum, cells: cellPairs, text: lineText });
       }
     }
 
-    sections.push(`## Sheet: ${sheet.name}\n${rowLines.length > 0 ? rowLines.join('\n') : '(empty sheet)'}`);
+    const headerLine = sanitizeExtractedText(`## Sheet: ${sheet.name}`);
+    const bodyLines = rowEntries.length > 0 ? rowEntries : [{ row: null, cells: [], text: '(empty sheet)' }];
+    sections.push({ sheet: sheet.name, headerLine, rows: bodyLines });
   }
-  return sections.join('\n\n').trim();
+
+  const outBlocks = [];
+  const lineMeta = {};
+  let curLine = 1;
+  for (let i = 0; i < sections.length; i++) {
+    const sec = sections[i];
+    const blockLines = [sec.headerLine];
+    lineMeta[curLine] = { sheet: sec.sheet, row: null, cells: [] };
+    curLine += 1;
+    for (const r of sec.rows) {
+      blockLines.push(r.text);
+      if (r.row !== null) {
+        lineMeta[curLine] = { sheet: sec.sheet, row: r.row, cells: r.cells };
+      }
+      curLine += 1;
+    }
+    outBlocks.push(blockLines.join('\n'));
+    curLine += 1; // blank separator line between sheets
+  }
+  if (state) state.xlsxLineMeta = lineMeta;
+  return outBlocks.join('\n\n').trim();
 }
 
 function extractDocxText(buf) {
@@ -3637,11 +3790,14 @@ function extractDocumentText(buf, fileName = '', options = {}) {
     text = extractPptxText(buf, pptState);
     parserTruncated = pptState.truncated;
     parserWarnings = pptState.warnings;
+    var pptxSlideLineRanges = Array.isArray(pptState.slideLineRanges) ? pptState.slideLineRanges : [];
+    var pptxImageOnlySlides = Array.isArray(pptState.imageOnlySlides) ? pptState.imageOnlySlides : [];
   } else if (ext === '.xlsx') {
     const xlsState = { truncated: false, warnings: [] };
     text = extractXlsxText(buf, xlsState);
     parserTruncated = xlsState.truncated;
     parserWarnings = xlsState.warnings;
+    var xlsxLineMeta = xlsState.xlsxLineMeta || null;
   } else if (ext === '.pdf') {
     const requestedEngine = String((options && options.pdfEngine) || process.env.TRIM_PDF_ENGINE || 'auto').toLowerCase();
     const hasBuiltinTestLimits = Boolean(
@@ -3720,6 +3876,13 @@ function extractDocumentText(buf, fileName = '', options = {}) {
     truncated,
   };
   if (parserWarnings.length > 0) result.warning = parserWarnings.join('; ');
+  if (ext === '.pptx') {
+    if (pptxSlideLineRanges.length > 0) result.slideLineRanges = pptxSlideLineRanges;
+    if (pptxImageOnlySlides.length > 0) result.imageOnlySlides = pptxImageOnlySlides;
+  }
+  if (ext === '.xlsx' && xlsxLineMeta) {
+    result.xlsxLineMeta = xlsxLineMeta;
+  }
   if (ext === '.pdf') {
     if (pdfEngineUsed) result.engine = pdfEngineUsed;
     if (pdfPages.length > 0) {

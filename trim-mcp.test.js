@@ -465,7 +465,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.13.0');
+    assert.equal(initRes.result.serverInfo.version, '2.13.1');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -5562,10 +5562,10 @@ test('v2.13.0 native PPTX (slide order, tables, speaker notes) & XLSX (sheets, s
     const xlsRes = extractDocumentText(xlsxBuf, 'finance.xlsx', { maxChars: 0 });
     assert.equal(xlsRes.format, 'xlsx');
     assert.ok(xlsRes.text.indexOf('## Sheet: 매출 & 손익') !== -1 && xlsRes.text.indexOf('## Sheet: 매출 & 손익') < xlsRes.text.indexOf('## Sheet: Budget 2026'), xlsRes.text);
-    assert.ok(xlsRes.text.includes('항목\t\t비고'), `Sparse column A1..C1 must preserve empty B1 tab:\n${xlsRes.text}`);
-    assert.ok(xlsRes.text.includes('漢字\t12500\tTRUE') && !xlsRes.text.includes('かんじ'), `rPh phonetic run must be stripped:\n${xlsRes.text}`);
-    assert.ok(xlsRes.text.includes('클라우드 인프라\t=SUM(B2:B2)\t#DIV/0!'), `Unevaluated formula & error cell must be preserved:\n${xlsRes.text}`);
-    assert.ok(xlsRes.text.includes('HSM Rotation Budget\t72000'), xlsRes.text);
+    assert.ok(xlsRes.text.includes('[R1] A1=항목\tC1=비고'), `Sparse column A1..C1 must preserve exact cell addresses:\n${xlsRes.text}`);
+    assert.ok(xlsRes.text.includes('[R2] A2=漢字\tB2=12500\tC2=TRUE') && !xlsRes.text.includes('かんじ'), `rPh phonetic run must be stripped:\n${xlsRes.text}`);
+    assert.ok(xlsRes.text.includes('[R3] A3=클라우드 인프라\tB3==SUM(B2:B2)\tC3=#DIV/0!'), `Unevaluated formula & error cell must be preserved:\n${xlsRes.text}`);
+    assert.ok(xlsRes.text.includes('[R1] A1=HSM Rotation Budget\tB1=72000'), xlsRes.text);
 
     const encRes = extractDocumentText(encryptedXlsx, 'locked.xlsx', { maxChars: 0 });
     assert.equal(encRes.truncated, true);
@@ -5618,11 +5618,155 @@ test('v2.13.0 native PPTX (slide order, tables, speaker notes) & XLSX (sheets, s
 
       send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: xlsxPath, query: 'HSM Rotation Budget' } } });
       const mcpXls = (await wait(3)).result.content[0].text;
-      assert.ok(mcpXls.includes('(XLSX)') && mcpXls.includes('HSM Rotation Budget\t72000'), mcpXls);
+      assert.ok(mcpXls.includes('(XLSX)') && mcpXls.includes('A1=HSM Rotation Budget\tB1=72000'), mcpXls);
 
       send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: encPath } } });
       const mcpEnc = (await wait(4)).result.content[0].text;
       assert.ok(mcpEnc.includes('encrypted-office-document') && mcpEnc.includes('Document appears encrypted'), mcpEnc);
+    } finally {
+      child.kill();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.13.1 Office audit fixes: PPTX notes before sldNum preserved, image-only slides flagged (not empty), XLSX Sheet!Cell citations & Excel date serial formatting', async () => {
+  const { extractDocumentText } = require('./doc-parser');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-v2131-office-'));
+
+  const buildZip = (fileMap) => {
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+    for (const [name, content] of Object.entries(fileMap)) {
+      const nameBuf = Buffer.from(name, 'utf8');
+      const rawBuf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
+      const compBuf = zlib.deflateRawSync(rawBuf);
+      const localHdr = Buffer.alloc(30);
+      localHdr.writeUInt32LE(0x04034b50, 0);
+      localHdr.writeUInt16LE(20, 4);
+      localHdr.writeUInt16LE(8, 8);
+      localHdr.writeUInt32LE(compBuf.length, 18);
+      localHdr.writeUInt32LE(rawBuf.length, 22);
+      localHdr.writeUInt16LE(nameBuf.length, 26);
+      localParts.push(localHdr, nameBuf, compBuf);
+
+      const cdHdr = Buffer.alloc(46);
+      cdHdr.writeUInt32LE(0x02014b50, 0);
+      cdHdr.writeUInt16LE(20, 4);
+      cdHdr.writeUInt16LE(20, 6);
+      cdHdr.writeUInt16LE(8, 10);
+      cdHdr.writeUInt32LE(compBuf.length, 20);
+      cdHdr.writeUInt32LE(rawBuf.length, 24);
+      cdHdr.writeUInt16LE(nameBuf.length, 28);
+      cdHdr.writeUInt32LE(offset, 42);
+      centralParts.push(cdHdr, nameBuf);
+
+      offset += 30 + nameBuf.length + compBuf.length;
+    }
+    const cdBuf = Buffer.concat(centralParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(Object.keys(fileMap).length, 8);
+    eocd.writeUInt16LE(Object.keys(fileMap).length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...localParts, cdBuf, eocd]);
+  };
+
+  try {
+    // 1. PPTX: Slide 1 has speaker notes shape BEFORE sldNum shape; Slide 2 is image-only (<p:pic>/<a:blip>); Slide 3 is truly blank
+    const pptxBuf = buildZip({
+      'ppt/presentation.xml': `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/><p:sldId id="258" r:id="rId3"/></p:sldIdLst></p:presentation>`,
+      'ppt/_rels/presentation.xml.rels': `<Relationships><Relationship Id="rId1" Target="slides/slide1.xml"/><Relationship Id="rId2" Target="slides/slide2.xml"/><Relationship Id="rId3" Target="slides/slide3.xml"/></Relationships>`,
+      'ppt/slides/slide1.xml': `<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>보안 아키텍처 개요</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+      'ppt/slides/_rels/slide1.xml.rels': `<Relationships><Relationship Id="rIdN1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/></Relationships>`,
+      // Notes body comes FIRST, sldNum comes SECOND (the exact ordering that triggered greedy regex deletion!)
+      'ppt/notesSlides/notesSlide1.xml': `<p:notes><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>중요 발표자 단서: 키 순환 유예 72시간 유지</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:nvPr><p:ph type="sldNum"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>1</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>`,
+      'ppt/slides/slide2.xml': `<p:sld><p:cSld><p:spTree><p:pic><p:blipFill><a:blip r:embed="rIdImg1"/></p:blipFill></p:pic></p:spTree></p:cSld></p:sld>`,
+      'ppt/slides/slide3.xml': `<p:sld><p:cSld><p:spTree/></p:cSld></p:sld>`,
+    });
+
+    // 2. XLSX: Sheet "매출" with row 10: B10=72000 (numeric), C10=46379 (built-in date numFmtId=14 -> 2026-12-23), D10=46379.5 (custom Korean date/time -> 2026-12-23 12:00:00)
+    const xlsxBuf = buildZip({
+      'xl/workbook.xml': `<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="매출" sheetId="1" r:id="rIdS1"/></sheets></workbook>`,
+      'xl/_rels/workbook.xml.rels': `<Relationships><Relationship Id="rIdS1" Target="worksheets/sheet1.xml"/></Relationships>`,
+      'xl/styles.xml': `<styleSheet><numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy&quot;년&quot; mm&quot;월&quot; dd&quot;일&quot; hh:mm"/><numFmt numFmtId="165" formatCode="&quot;items&quot; #,##0"/></numFmts><cellXfs count="4"><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="164"/><xf numFmtId="165"/></cellXfs></styleSheet>`,
+      'xl/sharedStrings.xml': `<sst><si><t>항목</t></si><si><t>금액</t></si><si><t>일자</t></si><si><t>엔터프라이즈 라이선스</t></si></sst>`,
+      'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c></row><row r="10"><c r="A10" t="s"><v>3</v></c><c r="B10" s="3"><v>72000</v></c><c r="C10" s="1"><v>46379</v></c><c r="D10" s="2"><v>46379.5</v></c></row></sheetData></worksheet>`,
+    });
+
+    const dir = path.join(tmpDir, 'docs');
+    fs.mkdirSync(dir, { recursive: true });
+    const pptxPath = path.join(dir, 'security-deck.pptx');
+    const xlsxPath = path.join(dir, 'sales.xlsx');
+    fs.writeFileSync(pptxPath, pptxBuf);
+    fs.writeFileSync(xlsxPath, xlsxBuf);
+
+    // Direct extraction checks
+    const pptRes = extractDocumentText(pptxBuf, 'security-deck.pptx', { maxChars: 0 });
+    assert.ok(pptRes.text.includes('중요 발표자 단서: 키 순환 유예 72시간 유지'), `Notes before sldNum must be preserved:\n${pptRes.text}`);
+    assert.ok(!pptRes.text.includes('[Notes]\n중요 발표자 단서: 키 순환 유예 72시간 유지\n1'), `sldNum must still be removed:\n${pptRes.text}`);
+    assert.ok(pptRes.text.includes('## Slide 2\n(no extractable text — contains image/visual; visual check needed)'), `Image-only slide must NOT say (empty slide):\n${pptRes.text}`);
+    assert.ok(pptRes.text.includes('## Slide 3\n(empty slide)'), `Truly blank slide stays (empty slide):\n${pptRes.text}`);
+    assert.ok(pptRes.warning && pptRes.warning.includes('pptx-image-only-slides:slides=2'), pptRes.warning);
+
+    const xlsRes = extractDocumentText(xlsxBuf, 'sales.xlsx', { maxChars: 0 });
+    assert.ok(xlsRes.text.includes('[R10] A10=엔터프라이즈 라이선스\tB10=72000\tC10=2026-12-23\tD10=2026-12-23 12:00:00'), `XLSX must keep exact cell refs, format dates, and keep quoted-text numeric format as 72000:\n${xlsRes.text}`);
+    assert.ok(!xlsRes.text.includes('46379'), `Date serial 46379 must be formatted as ISO date:\n${xlsRes.text}`);
+
+    // Search checks: XLSX returns 매출!B10 and 매출!C10, PPTX returns Slide 1 & image-only Slide 2 warning
+    const searchAmt = searchFiles(dir, '72000');
+    assert.equal(searchAmt.matchedFiles, 1);
+    assert.ok(searchAmt.text.includes('매출!B10'), `XLSX search must cite 매출!B10:\n${searchAmt.text}`);
+    assert.ok(searchAmt.hasDocumentWarnings && searchAmt.text.includes('pptx-image-only-slides:slides=2'), `Search must surface image-only slide warning:\n${searchAmt.text}`);
+
+    const searchDate = searchFiles(dir, '2026-12-23');
+    assert.equal(searchDate.matchedFiles, 1);
+    assert.ok(searchDate.text.includes('매출!C10'), `XLSX date search must cite 매출!C10:\n${searchDate.text}`);
+
+    const searchNote = searchFiles(dir, '키 순환 유예');
+    assert.equal(searchNote.matchedFiles, 1);
+    assert.ok(searchNote.text.includes('(Slide 1)'), `PPTX note search must cite Slide 1:\n${searchNote.text}`);
+
+    // Live MCP E2E check
+    const child = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TRIM_CHECKPOINT_FILE: path.join(tmpDir, 'cp.json'), TRIM_STATS_FILE: path.join(tmpDir, 'stats.jsonl') },
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (c) => {
+      buf += c.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+    const send = (m) => child.stdin.write(`${JSON.stringify(m)}\n`);
+    const wait = (id) => new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      const iv = setInterval(() => {
+        const hit = responses.find((r) => r.id === id);
+        if (hit) { clearInterval(iv); resolve(hit); }
+        else if (Date.now() - t0 > 5000) { clearInterval(iv); reject(new Error(`Timeout id=${id}`)); }
+      }, 15);
+    });
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'codex', version: '1.0' } } });
+      await wait(1);
+
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'trim_read_excerpt', arguments: { path: pptxPath, mode: 'range', startLine: 1, endLine: 10 } } });
+      const mcpPpt = (await wait(2)).result.content[0].text;
+      assert.ok(mcpPpt.includes('중요 발표자 단서: 키 순환 유예 72시간 유지'), mcpPpt);
+      assert.ok(mcpPpt.includes('Slide 2 has no extractable text'), mcpPpt);
+
+      send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'trim_search_files', arguments: { dir, query: '72000' } } });
+      const mcpSearch = (await wait(3)).result.content[0].text;
+      assert.ok(mcpSearch.includes('매출!B10') && mcpSearch.includes('2026-12-23'), mcpSearch);
     } finally {
       child.kill();
     }

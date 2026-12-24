@@ -2,6 +2,11 @@
 
 All notable releases of **trim-mcp** (zero-dependency MCP server, adaptive platform profiles, and interactive MCP App dashboard).
 
+## [v2.13.1] — 2026-12-24
+- **PPTX speaker notes fix:** Scope `sldNum` placeholder removal strictly to its own `<p:sp>` shape so speaker notes appearing before `sldNum` are never dropped.
+- **PPTX image-only slide detection & slide citations:** Distinguish image/chart-only slides (`no extractable text — contains image/visual; visual check needed` + `pptx-image-only-slides:slides=...` warning) from truly blank slides, and include `Slide N` citations in `trim_search_files`.
+- **XLSX cell addresses (`Sheet!Cell`) & Excel date formatting:** Preserve original row/cell references (`[R10] B10=72000`, `매출!B10` in search hits) and format Excel date serials via `xl/styles.xml` (`1900`/`1904` date systems and custom date `numFmt`s, e.g. `46379` → `2026-12-23`).
+
 ## [v2.13.0] — 2026-12-24
 - **Native PowerPoint (`.pptx`) & Excel (`.xlsx`) support:** Zero-dependency OOXML parsers built on the existing pure-Node ZIP reader with `## Slide N` / `## Sheet: <Name>` headings for `outline`/`excerpt`/`range` and `trim_search_files`.
   - **`.pptx`:** Preserves exact `ppt/presentation.xml` slide order, DrawingML tables (TSV), XML entities, and speaker notes (excluding `sldNum` placeholders).

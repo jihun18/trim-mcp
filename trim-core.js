@@ -719,6 +719,8 @@ function loadFileTextCached(filePath, options = {}) {
   let docUnverifiedPages = null;
   let pages = null;
   let pageLineRanges = null;
+  let slideLineRanges = null;
+  let xlsxLineMeta = null;
   if (isBinaryDocumentExt(ext)) {
     const parsed = extractDocumentText(buf, name, {
       maxChars: 2_000_000,
@@ -736,6 +738,8 @@ function loadFileTextCached(filePath, options = {}) {
     docUnverifiedPages = (parsed && Array.isArray(parsed.unverifiedPages) && parsed.unverifiedPages.length > 0) ? parsed.unverifiedPages : null;
     pages = (parsed && Array.isArray(parsed.pages) && parsed.pages.length > 0) ? parsed.pages : null;
     pageLineRanges = (parsed && Array.isArray(parsed.pageLineRanges) && parsed.pageLineRanges.length > 0) ? parsed.pageLineRanges : null;
+    slideLineRanges = (parsed && Array.isArray(parsed.slideLineRanges) && parsed.slideLineRanges.length > 0) ? parsed.slideLineRanges : null;
+    xlsxLineMeta = (parsed && parsed.xlsxLineMeta && typeof parsed.xlsxLineMeta === 'object') ? parsed.xlsxLineMeta : null;
   } else {
     const decoded = decodeTextBuffer(buf);
     rawText = decoded.text;
@@ -759,6 +763,8 @@ function loadFileTextCached(filePath, options = {}) {
     docUnverifiedPages,
     pages,
     pageLineRanges,
+    slideLineRanges,
+    xlsxLineMeta,
   };
   fileCache.set(cacheKey, entry);
   if (fileCache.size > FILE_CACHE_MAX) {
@@ -780,6 +786,37 @@ function resolveLineToPdfPage(lineNo, pageLineRanges) {
     }
   }
   return null;
+}
+
+function resolveLineToPptxSlide(lineNo, slideLineRanges) {
+  if (!Array.isArray(slideLineRanges) || slideLineRanges.length === 0) return null;
+  for (const r of slideLineRanges) {
+    if (lineNo >= r.startLine && lineNo <= r.endLine) {
+      return r.slide;
+    }
+  }
+  return null;
+}
+
+function resolveLineToXlsxCellCitation(lineNo, xlsxLineMeta, qTermsExact, rawQueryLower) {
+  if (!xlsxLineMeta || !xlsxLineMeta[lineNo]) return null;
+  const info = xlsxLineMeta[lineNo];
+  const sheet = info.sheet || 'Sheet';
+  if (!Array.isArray(info.cells) || info.cells.length === 0) {
+    return info.row ? `${sheet}!R${info.row}` : sheet;
+  }
+  const matchedRefs = [];
+  for (const c of info.cells) {
+    const valLow = String(c.val || '').toLowerCase();
+    const hitRaw = rawQueryLower && rawQueryLower.length >= 2 && valLow.includes(rawQueryLower);
+    const hitTerm = Array.isArray(qTermsExact) && qTermsExact.some((t) => valLow.includes(t));
+    if (hitRaw || hitTerm) matchedRefs.push(c.ref);
+  }
+  if (matchedRefs.length > 0) {
+    const shown = matchedRefs.slice(0, 3).join(',');
+    return `${sheet}!${shown}${matchedRefs.length > 3 ? ',...' : ''}`;
+  }
+  return info.row ? `${sheet}!R${info.row}` : sheet;
 }
 
 const JS_REGEX_PREFIX_KEYWORDS = new Set([
@@ -1708,21 +1745,30 @@ function searchFiles(dirPath, query = '', options = {}) {
       if (rawQueryLower.length >= 3 && lineLow.includes(rawQueryLower)) lineScore += 2;
       if (lineScore > 0) {
         const pg = resolveLineToPdfPage(i + 1, loaded.pageLineRanges);
+        const slide = resolveLineToPptxSlide(i + 1, loaded.slideLineRanges);
+        const cellRef = resolveLineToXlsxCellCitation(i + 1, loaded.xlsxLineMeta, qTerms.exact, rawQueryLower);
         const hit = { lineNo: i + 1, lineScore, text: lines[i].trim().slice(0, 140) };
         if (pg !== null) hit.page = pg;
+        if (slide !== null) hit.slide = slide;
+        if (cellRef !== null) hit.cellRef = cellRef;
         lineHits.push(hit);
       }
     }
     lineHits.sort((a, b) => b.lineScore - a.lineScore || a.lineNo - b.lineNo);
     const topLines = lineHits.slice(0, 3).sort((a, b) => a.lineNo - b.lineNo);
     const matchedPages = [...new Set(topLines.map((l) => l.page).filter((p) => p !== undefined))].sort((a, b) => a - b);
+    const matchedSlides = [...new Set(topLines.map((l) => l.slide).filter((s) => s !== undefined))].sort((a, b) => a - b);
+    const matchedCells = [...new Set(topLines.map((l) => l.cellRef).filter((c) => c !== undefined))];
 
     fileMatches.push({
       rel: f.rel,
       score,
       totalLines: lines.length,
       totalPages: loaded.pages ? loaded.pages.length : null,
+      totalSlides: loaded.slideLineRanges ? loaded.slideLineRanges.length : null,
       matchedPages,
+      matchedSlides,
+      matchedCells,
       topLines,
     });
   }
@@ -1741,12 +1787,19 @@ function searchFiles(dirPath, query = '', options = {}) {
   let used = 0;
   const budget = Math.max(200, maxChars - partialNotice.length - warningsNotice.length);
   for (const m of topFiles) {
-    const pageMeta = m.totalPages
+    const locMeta = m.totalPages
       ? `, ${m.totalPages} pages${m.matchedPages.length > 0 ? `, p.${m.matchedPages.join(',')}` : ''}`
-      : '';
-    const header = `${m.rel} (${m.totalLines} lines${pageMeta})`;
+      : (m.totalSlides
+          ? `, ${m.totalSlides} slides${m.matchedSlides.length > 0 ? `, Slide ${m.matchedSlides.join(',')}` : ''}`
+          : (m.matchedCells && m.matchedCells.length > 0 ? `, ${m.matchedCells.slice(0, 3).join(', ')}` : ''));
+    const header = `${m.rel} (${m.totalLines} lines${locMeta})`;
     const snippets = m.topLines
-      .map((l) => (l.page !== undefined ? `  L${l.lineNo} (p.${l.page}): ${l.text}` : `  L${l.lineNo}: ${l.text}`))
+      .map((l) => {
+        if (l.page !== undefined) return `  L${l.lineNo} (p.${l.page}): ${l.text}`;
+        if (l.slide !== undefined) return `  L${l.lineNo} (Slide ${l.slide}): ${l.text}`;
+        if (l.cellRef !== undefined) return `  L${l.lineNo} (${l.cellRef}): ${l.text}`;
+        return `  L${l.lineNo}: ${l.text}`;
+      })
       .join('\n');
     const block = snippets ? `${header}\n${snippets}` : header;
     if (used + block.length + 2 > budget && blocks.length > 0) break;

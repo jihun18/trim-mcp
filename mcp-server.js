@@ -63,7 +63,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.13.0',
+  version: '2.13.1',
 };
 
 let lastDashboardAuditDir = null;
@@ -93,6 +93,11 @@ function formatHumanWarningHint(warningStr) {
     }
     if (w === 'encrypted-office-document') {
       hints.push('Document appears encrypted and cannot be extracted.');
+      continue;
+    }
+    const pptImgM = w.match(/^pptx-image-only-slides:slides=(.+)$/);
+    if (pptImgM) {
+      hints.push(`Slide ${pptImgM[1]} has no extractable text (contains image/visual; visual check needed).`);
       continue;
     }
     if (w.startsWith('zip-') || w === 'xlsx-row-limit') {

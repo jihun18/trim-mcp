@@ -96,7 +96,7 @@ npm run bench
 
 ## Test & Changelog
 
-65 automated tests covering PDF engines (`auto`/Poppler & `builtin`), native OOXML (`DOCX`/`PPTX`/`XLSX`) & `HWPX`/`HWP` parsers, JS/TS symbol lexer, CLI log compression + `refId` recovery, `filePath` security guards, dashboard per-op & per-app net aggregation, and cross-platform CI (Linux Node 22/24 & Windows Node 22).
+66 automated tests covering PDF engines (`auto`/Poppler & `builtin`), native OOXML (`DOCX`/`PPTX`/`XLSX`) & `HWPX`/`HWP` parsers, JS/TS symbol lexer, CLI log compression + `refId` recovery, `filePath` security guards, dashboard per-op & per-app net aggregation, and cross-platform CI (Linux Node 22/24 & Windows Node 22).
 
 ```bash
 node --test trim-mcp.test.js
