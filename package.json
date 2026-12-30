@@ -16,6 +16,37 @@
   "engines": {
     "node": ">=22.0.0"
   },
+  "author": "jihun18",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jihun18/trim-mcp.git"
+  },
+  "homepage": "https://github.com/jihun18/trim-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/jihun18/trim-mcp/issues"
+  },
+  "files": [
+    "mcp-server.js",
+    "trim-core.js",
+    "doc-parser.js",
+    "profiles.js",
+    "install.js",
+    "install.ps1",
+    "install.sh",
+    "uninstall.ps1",
+    "uninstall.sh",
+    "plugin.json",
+    "mcp_config.json",
+    "ui/",
+    "assets/",
+    "rules/",
+    "skills/",
+    "docs/",
+    "LICENSE",
+    "README.md",
+    "README.ko.md",
+    "CHANGELOG.md"
+  ],
   "keywords": [
     "mcp",
     "model-context-protocol",
