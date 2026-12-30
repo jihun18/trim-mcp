@@ -28,6 +28,7 @@ const { performance } = require('node:perf_hooks');
 
 const { estimateTokens } = require('../trim-core');
 const { extractDocumentText } = require('../doc-parser');
+const { buildStandardZip } = require('./build-mcpb');
 
 const REPO_DIR = path.resolve(__dirname, '..');
 
@@ -288,6 +289,158 @@ function buildBenchmarkPytestLog() {
   return lines.join('\n');
 }
 
+/**
+ * Build a realistic 18-slide PPTX deck (17 dense text/table slides + 1 image-only visual slide #18)
+ * with buried ground-truth table + speaker note evidence on physical Slide 12.
+ */
+function buildBenchmarkPptx() {
+  const totalSlides = 18;
+  const entries = [];
+  const sldIds = [];
+  const rels = [];
+
+  for (let i = 1; i <= totalSlides; i++) {
+    sldIds.push(`<p:sldId id="${255 + i}" r:id="rId${i}"/>`);
+    rels.push(
+      `<Relationship Id="rId${i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${i}.xml"/>`
+    );
+
+    if (i === totalSlides) {
+      // Image-only slide (no text runs) to verify visual/image-only warning preservation
+      entries.push({
+        name: `ppt/slides/slide${i}.xml`,
+        data: Buffer.from(
+          `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:cSld><p:spTree><p:pic><p:nvPicPr><p:cNvPr id="2" name="Architecture Diagram"/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdImg1"/></p:blipFill></p:pic></p:spTree></p:cSld></p:sld>`,
+          'utf8'
+        ),
+      });
+      continue;
+    }
+
+    const bullets = [];
+    for (let b = 1; b <= 10; b++) {
+      bullets.push(
+        `<a:p><a:r><a:t>Slide ${i} Bullet ${b}: Regional quarterly review covering pipeline velocity, enterprise renewal cadence, and infrastructure utilization metrics for cohort ${i}-${b}.</a:t></a:r></a:p>`
+      );
+    }
+
+    let tableXml = '';
+    if (i === 12) {
+      tableXml =
+        `<p:graphicFrame><a:graphic><a:graphicData><a:tbl>` +
+        `<a:tr><a:tc><a:txBody><a:p><a:r><a:t>Segment</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>Q4 ARR</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>YoY Growth</a:t></a:r></a:p></a:txBody></a:tc></a:tr>` +
+        `<a:tr><a:tc><a:txBody><a:p><a:r><a:t>APAC Enterprise ARR</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>$4.82M</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>+31% YoY</a:t></a:r></a:p></a:txBody></a:tc></a:tr>` +
+        `</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
+      entries.push({
+        name: `ppt/slides/_rels/slide${i}.xml.rels`,
+        data: Buffer.from(
+          `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdN1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide${i}.xml"/></Relationships>`,
+          'utf8'
+        ),
+      });
+      entries.push({
+        name: `ppt/notesSlides/notesSlide${i}.xml`,
+        data: Buffer.from(
+          `<p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Speaker Note: CFO confirmed Q4 net retention 118% across APAC enterprise renewals.</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>`,
+          'utf8'
+        ),
+      });
+    }
+
+    entries.push({
+      name: `ppt/slides/slide${i}.xml`,
+      data: Buffer.from(
+        `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Q4 Board Review — Section ${i}</a:t></a:r></a:p>${bullets.join('')}</p:txBody></p:sp>${tableXml}</p:spTree></p:cSld></p:sld>`,
+        'utf8'
+      ),
+    });
+  }
+
+  entries.push({
+    name: 'ppt/presentation.xml',
+    data: Buffer.from(
+      `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst>${sldIds.join('')}</p:sldIdLst></p:presentation>`,
+      'utf8'
+    ),
+  });
+  entries.push({
+    name: 'ppt/_rels/presentation.xml.rels',
+    data: Buffer.from(
+      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels.join('')}</Relationships>`,
+      'utf8'
+    ),
+  });
+
+  return buildStandardZip(entries);
+}
+
+/**
+ * Build a realistic 2-sheet XLSX workbook (Sales: 220 rows, OpsLog: 80 rows)
+ * with buried target row at Sales!A142:D142 including elapsed duration [h]:mm:ss = 36:00:00.
+ */
+function buildBenchmarkXlsx() {
+  const salesRows = [
+    `<row r="1"><c r="A1" t="inlineStr"><is><t>Region</t></is></c><c r="B1" t="inlineStr"><is><t>Segment</t></is></c><c r="C1" t="inlineStr"><is><t>RevenueKRW</t></is></c><c r="D1" t="inlineStr"><is><t>ElapsedSLA</t></is></c></row>`,
+  ];
+  for (let r = 2; r <= 220; r++) {
+    if (r === 142) {
+      salesRows.push(
+        `<row r="${r}"><c r="A${r}" t="inlineStr"><is><t>Seoul-HQ-Flagship</t></is></c><c r="B${r}" t="inlineStr"><is><t>Enterprise</t></is></c><c r="C${r}"><v>4820000</v></c><c r="D${r}" s="1"><v>1.5</v></c></row>`
+      );
+    } else {
+      salesRows.push(
+        `<row r="${r}"><c r="A${r}" t="inlineStr"><is><t>Branch-${String(r).padStart(3, '0')}</t></is></c><c r="B${r}" t="inlineStr"><is><t>Standard</t></is></c><c r="C${r}"><v>${120000 + r * 350}</v></c><c r="D${r}" s="1"><v>0.25</v></c></row>`
+      );
+    }
+  }
+
+  const opsRows = [
+    `<row r="1"><c r="A1" t="inlineStr"><is><t>Batch</t></is></c><c r="B1" t="inlineStr"><is><t>Status</t></is></c><c r="C1" t="inlineStr"><is><t>Notes</t></is></c></row>`,
+  ];
+  for (let r = 2; r <= 80; r++) {
+    opsRows.push(
+      `<row r="${r}"><c r="A${r}" t="inlineStr"><is><t>OPS-${r}</t></is></c><c r="B${r}" t="inlineStr"><is><t>OK</t></is></c><c r="C${r}" t="inlineStr"><is><t>Routine nightly settlement verification batch ${r}</t></is></c></row>`
+    );
+  }
+
+  const entries = [
+    {
+      name: 'xl/workbook.xml',
+      data: Buffer.from(
+        `<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sales" sheetId="1" r:id="rId1"/><sheet name="OpsLog" sheetId="2" r:id="rId2"/></sheets></workbook>`,
+        'utf8'
+      ),
+    },
+    {
+      name: 'xl/_rels/workbook.xml.rels',
+      data: Buffer.from(
+        `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+          `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>` +
+          `<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>` +
+          `</Relationships>`,
+        'utf8'
+      ),
+    },
+    {
+      name: 'xl/styles.xml',
+      data: Buffer.from(
+        `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="[h]:mm:ss"/></numFmts><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="164" applyNumberFormat="1"/></cellXfs></styleSheet>`,
+        'utf8'
+      ),
+    },
+    {
+      name: 'xl/worksheets/sheet1.xml',
+      data: Buffer.from(`<worksheet><sheetData>${salesRows.join('')}</sheetData></worksheet>`, 'utf8'),
+    },
+    {
+      name: 'xl/worksheets/sheet2.xml',
+      data: Buffer.from(`<worksheet><sheetData>${opsRows.join('')}</sheetData></worksheet>`, 'utf8'),
+    },
+  ];
+
+  return buildStandardZip(entries);
+}
+
 function createMcpSession(profileName, tmpDir) {
   const cpFile = path.join(tmpDir, `cp-${profileName}.json`);
   const statsFile = path.join(tmpDir, `stats-${profileName}.jsonl`);
@@ -473,6 +626,65 @@ async function runProfileBenchmark(profileName, fixtures, tmpDir) {
     const t3NewCalls = await runPytestCompressFlow();
     const t3OldBestCalls = await runPytestCompressFlow();
 
+    // --- Task 4: 18-slide PPTX evidence (Slide 12 table + speaker note + Slide 18 image-only warning) ---
+    const baselinePptxTokens = estimateTokens(fixtures.pptxFullText);
+
+    // Multi-step flow (pre-direct-slide): search -> excerpt -> range
+    const t4OldCalls = [];
+    t4OldCalls.push(measureCall('trim_search_files', { dir: fixtures.pptxDir, query: 'APAC Enterprise ARR 4.82M' },
+      await session.callRpc('tools/call', { name: 'trim_search_files', arguments: { dir: fixtures.pptxDir, query: 'APAC Enterprise ARR 4.82M' } })));
+    t4OldCalls.push(measureCall('trim_read_excerpt', { path: fixtures.pptxPath, query: 'APAC Enterprise ARR 4.82M', mode: 'excerpt' },
+      await session.callRpc('tools/call', { name: 'trim_read_excerpt', arguments: { path: fixtures.pptxPath, query: 'APAC Enterprise ARR 4.82M', mode: 'excerpt' } })));
+    const pptxLineMatch = t4OldCalls[0].text.match(/L(\d+)\s+\(Slide 12\):/);
+    assert.ok(pptxLineMatch, `expected Slide 12 match in search: ${t4OldCalls[0].text}`);
+    const pptxHitLine = Number(pptxLineMatch[1]);
+    t4OldCalls.push(measureCall('trim_read_excerpt', { path: fixtures.pptxPath, mode: 'range', startLine: Math.max(1, pptxHitLine - 2), endLine: pptxHitLine + 6 },
+      await session.callRpc('tools/call', { name: 'trim_read_excerpt', arguments: { path: fixtures.pptxPath, mode: 'range', startLine: Math.max(1, pptxHitLine - 2), endLine: pptxHitLine + 6 } })));
+
+    // Direct-jump flow (v2.14.x): search (sees Slide 12 + Slide 18 visual warning) -> read(slide: 12)
+    const t4NewCalls = [];
+    t4NewCalls.push(measureCall('trim_search_files', { dir: fixtures.pptxDir, query: 'APAC Enterprise ARR 4.82M' },
+      await session.callRpc('tools/call', { name: 'trim_search_files', arguments: { dir: fixtures.pptxDir, query: 'APAC Enterprise ARR 4.82M' } })));
+    t4NewCalls.push(measureCall('trim_read_excerpt', { path: fixtures.pptxPath, slide: 12 },
+      await session.callRpc('tools/call', { name: 'trim_read_excerpt', arguments: { path: fixtures.pptxPath, slide: 12 } })));
+
+    // Ground-truth verification for Task 4 (answer, citation, and image-only Slide 18 warning)
+    for (const calls of [t4OldCalls, t4NewCalls]) {
+      const joined = calls.map((c) => c.text).join('\n');
+      assert.ok(joined.includes('$4.82M') && joined.includes('118%'), 'Task 4 PPTX table/note answer missing');
+      assert.ok(joined.includes('Slide 12'), 'Task 4 Slide 12 citation missing');
+      assert.ok(joined.includes('slides=18') || joined.includes('Slide 18') || joined.includes('pptx-visual-media'), 'Task 4 Slide 18 visual warning missing');
+    }
+
+    // --- Task 5: 2-sheet XLSX cell-range lookup (Sales!A142:D142 incl. elapsed [h]:mm:ss 36:00:00) ---
+    const baselineXlsxTokens = estimateTokens(fixtures.xlsxFullText);
+
+    // Multi-step flow (pre-direct-cellRange): search -> excerpt -> range
+    const t5OldCalls = [];
+    t5OldCalls.push(measureCall('trim_search_files', { dir: fixtures.xlsxDir, query: 'Seoul-HQ-Flagship 4820000' },
+      await session.callRpc('tools/call', { name: 'trim_search_files', arguments: { dir: fixtures.xlsxDir, query: 'Seoul-HQ-Flagship 4820000' } })));
+    t5OldCalls.push(measureCall('trim_read_excerpt', { path: fixtures.xlsxPath, query: 'Seoul-HQ-Flagship 4820000', mode: 'excerpt' },
+      await session.callRpc('tools/call', { name: 'trim_read_excerpt', arguments: { path: fixtures.xlsxPath, query: 'Seoul-HQ-Flagship 4820000', mode: 'excerpt' } })));
+    const xlsxLineMatch = t5OldCalls[0].text.match(/L(\d+)\s+\(Sales![A-Z]+\d+[^)]*\):/);
+    assert.ok(xlsxLineMatch, `expected Sales!A142 match in search: ${t5OldCalls[0].text}`);
+    const xlsxHitLine = Number(xlsxLineMatch[1]);
+    t5OldCalls.push(measureCall('trim_read_excerpt', { path: fixtures.xlsxPath, mode: 'range', startLine: Math.max(1, xlsxHitLine - 2), endLine: xlsxHitLine + 3 },
+      await session.callRpc('tools/call', { name: 'trim_read_excerpt', arguments: { path: fixtures.xlsxPath, mode: 'range', startLine: Math.max(1, xlsxHitLine - 2), endLine: xlsxHitLine + 3 } })));
+
+    // Direct-jump flow (v2.14.x): search (sees Sales!A142) -> read(sheet: 'Sales', cellRange: 'A140:D145')
+    const t5NewCalls = [];
+    t5NewCalls.push(measureCall('trim_search_files', { dir: fixtures.xlsxDir, query: 'Seoul-HQ-Flagship 4820000' },
+      await session.callRpc('tools/call', { name: 'trim_search_files', arguments: { dir: fixtures.xlsxDir, query: 'Seoul-HQ-Flagship 4820000' } })));
+    t5NewCalls.push(measureCall('trim_read_excerpt', { path: fixtures.xlsxPath, sheet: 'Sales', cellRange: 'A140:D145' },
+      await session.callRpc('tools/call', { name: 'trim_read_excerpt', arguments: { path: fixtures.xlsxPath, sheet: 'Sales', cellRange: 'A140:D145' } })));
+
+    // Ground-truth verification for Task 5 (answer, elapsed duration 36:00:00, exact sheet/cell citation)
+    for (const calls of [t5OldCalls, t5NewCalls]) {
+      const joined = calls.map((c) => c.text).join('\n');
+      assert.ok(joined.includes('Seoul-HQ-Flagship') && joined.includes('4820000') && joined.includes('36:00:00'), 'Task 5 XLSX answer/elapsed duration missing');
+      assert.ok(joined.includes('Sales!A142') || joined.includes('Sales!A140:D145'), 'Task 5 Sales!Cell citation missing');
+    }
+
     const sumTokens = (arr) => arr.reduce((a, c) => a + c.estTokens, 0);
     const sumInModelTokens = (arr) => arr.reduce((a, c) => a + c.estTokens + (c.inModelArgTokens || 0), 0);
     const sumMs = (arr) => Number(arr.reduce((a, c) => a + c.elapsedMs, 0).toFixed(1));
@@ -516,6 +728,32 @@ async function runProfileBenchmark(profileName, fixtures, tmpDir) {
         v2101PayloadTokens: sumTokens(t3NewCalls),
         v2101InModelTurn1Tokens: sumInModelTokens(t3NewCalls),
         v2101Ms: sumMs(t3NewCalls),
+        answerOk: true,
+        citationOk: true,
+      },
+      {
+        id: 'pptx',
+        label: '18-slide PPTX (Slide 12 + Slide 18 image)',
+        referenceEstTokens: baselinePptxTokens,
+        v2100Calls: t4OldCalls.length,
+        v2100PayloadTokens: sumTokens(t4OldCalls),
+        v2100Ms: sumMs(t4OldCalls),
+        v2101Calls: t4NewCalls.length,
+        v2101PayloadTokens: sumTokens(t4NewCalls),
+        v2101Ms: sumMs(t4NewCalls),
+        answerOk: true,
+        citationOk: true,
+      },
+      {
+        id: 'xlsx',
+        label: '2-sheet XLSX (Sales!A140:D145 + 36:00:00)',
+        referenceEstTokens: baselineXlsxTokens,
+        v2100Calls: t5OldCalls.length,
+        v2100PayloadTokens: sumTokens(t5OldCalls),
+        v2100Ms: sumMs(t5OldCalls),
+        v2101Calls: t5NewCalls.length,
+        v2101PayloadTokens: sumTokens(t5NewCalls),
+        v2101Ms: sumMs(t5NewCalls),
         answerOk: true,
         citationOk: true,
       },
@@ -576,6 +814,20 @@ async function main() {
 
     const pytestLog = buildBenchmarkPytestLog();
 
+    const pptxDir = path.join(tmpDir, 'decks');
+    fs.mkdirSync(pptxDir, { recursive: true });
+    const pptxBuf = buildBenchmarkPptx();
+    const pptxPath = path.join(pptxDir, 'board-deck.pptx');
+    fs.writeFileSync(pptxPath, pptxBuf);
+    const extractedPptx = extractDocumentText(pptxBuf, 'board-deck.pptx', { maxChars: 0 });
+
+    const xlsxDir = path.join(tmpDir, 'sheets');
+    fs.mkdirSync(xlsxDir, { recursive: true });
+    const xlsxBuf = buildBenchmarkXlsx();
+    const xlsxPath = path.join(xlsxDir, 'q4-financials.xlsx');
+    fs.writeFileSync(xlsxPath, xlsxBuf);
+    const extractedXlsx = extractDocumentText(xlsxBuf, 'q4-financials.xlsx', { maxChars: 0 });
+
     const fixtures = {
       pdfDir,
       pdfPath,
@@ -589,6 +841,14 @@ async function main() {
       tsTargetEnd: tsFixture.targetEndLine,
       pytestLog,
       pytestLines: pytestLog.split('\n').length,
+      pptxDir,
+      pptxPath,
+      pptxFullText: extractedPptx.text,
+      pptxSlides: (extractedPptx.slides || []).length,
+      xlsxDir,
+      xlsxPath,
+      xlsxFullText: extractedXlsx.text,
+      xlsxSheets: (extractedXlsx.sheets || []).length,
     };
 
     const results = [];
@@ -609,6 +869,10 @@ async function main() {
         tsLines: fixtures.tsLines,
         pytestChars: fixtures.pytestLog.length,
         pytestLines: fixtures.pytestLines,
+        pptxChars: fixtures.pptxFullText.length,
+        pptxSlides: fixtures.pptxSlides,
+        xlsxChars: fixtures.xlsxFullText.length,
+        xlsxSheets: fixtures.xlsxSheets,
       },
       profiles: results,
     };
@@ -621,7 +885,7 @@ async function main() {
     console.log(`TRIM Scripted Protocol Benchmark v${report.version} (${report.platform}, Node ${report.nodeVersion}, pdfEngine=${report.pdfEngine})`);
     console.log(`Note: Token figures are local estimates [est.] (${report.tokenEstimator}); compares scripted multi-step vs. direct-jump call paths on the same MCP server.\n`);
 
-    console.log('=== 1. Scripted Multi-Step (v2.10.0) -> Direct-Jump (v2.10.1) (3-task session, incl. instructions + schema) ===');
+    console.log('=== 1. Scripted Multi-Step (v2.10.0) -> Direct-Jump (v2.14.x) (5-task session: PDF, TS, pytest, PPTX, XLSX; incl. instructions + schema) ===');
     for (const r of results) {
       const s = r.sessionTotals;
       console.log(
