@@ -237,15 +237,15 @@ bash "$HOME/.trim-mcp-src/uninstall.sh" --target auto
 
 ## 8. 벤치마크 및 실사용 검증 결과
 
-### 로컬 스크립트 벤치마크 (`v2.10.1`, `npm run bench`)
+### 로컬 스크립트 벤치마크 (`v2.14.3`, `npm run bench`)
 
-30페이지 PDF `p.23` 근거 + `p.30` 스캔 경고, 599줄 TS 모듈 `symbol`, 160줄 `pytest` 실패 로그 + `refId` 복원을 대상으로 `initialize.instructions`와 6개 도구 스키마 비용까지 **모두 포함**해 측정했습니다. (세부 내용: [docs/BENCHMARK.md](docs/BENCHMARK.md))
+30페이지 PDF `p.23` 근거 + `p.30` 스캔 경고, 599줄 TS 모듈 `symbol`, 160줄 `pytest` 실패 로그 + `refId` 복원, **18슬라이드 PPTX `Slide 12` 표·발표자 메모 + `Slide 18` 이미지 경고**, **2시트 XLSX `Sales!A140:D145` + `36:00:00` 경과 시간**을 대상으로 `initialize.instructions`와 6개 도구 스키마 비용까지 **모두 포함**해 측정했습니다. (세부 내용: [docs/BENCHMARK.md](docs/BENCHMARK.md))
 
-| 3종 작업 세션 (`claude` 프로파일, 스크립트 경로) | 정답·인용 정확도 | 호출 수 | 사전 컨텍스트 로그 경로 `[est.]` | 1턴 원문 포함 로그 경로 `[est.]` *(원문 인자 포함)* |
+| 5종 작업 세션 (`claude` 프로파일, 스크립트 경로) | 정답·인용·경고 정확도 | 호출 수 | `filePath` 로그 경로 `[est.]` | 인라인 `text` 로그 1턴 경로 `[est.]` *(원문 인자 포함)* |
 |---|---:|---:|---:|---:|
-| **전체 텍스트 전달 기준** *(PDF 전체 + TS 전체 + 로그 원문 가정)* | 3/3 통과 | — | 24,516 tok | 24,516 tok |
-| **TRIM `v2.10.0` 다단계 경로** (`search`→`excerpt`→`range`, `outline`→`range`, `compress`→`refId`) | 3/3 통과 | 7회 | 4,377 tok *(-82%)* | 8,263 tok *(-66%)* |
-| **TRIM `v2.10.1` 직접 이동 경로** (`search`→`page`, `symbol`, `compress`→`refId`) | **3/3 통과** | **5회** | **2,879 tok (-88%)** | **6,765 tok (-72%)** |
+| **전체 텍스트 전달 기준** *(PDF·PPTX·XLSX·TS 전체 + 로그 원문 가정)* | 5/5 통과 | — | 37,649 tok | 37,649 tok |
+| **TRIM `v2.10.0` 다단계 경로** (`search`→`excerpt`→`range`, `outline`→`range`, `compress`→`refId`) | 5/5 통과 | 13회 | 6,622 tok *(-82%)* | 10,473 tok *(-72%)* |
+| **TRIM `v2.14.3` 직접 이동 경로** (`search`→`page`/`slide`/`cellRange`, `symbol`, `filePath`→`refId`) | **5/5 통과** | **9회** | **4,215 tok (-89%)** | **8,066 tok (-79%)** |
 
 ### 실제 호스트 실사용 검증 (도구 이름 미언급 자연어 질문)
 

@@ -126,13 +126,13 @@ bash "$HOME/.trim-mcp-src/install.sh" --target auto
 
 ## Benchmark & Live Host Check
 
-Scripted local MCP stdio comparison across 1 representative fixture per task (30-page PDF `p.23` + `p.30` scan warning, 599-line TS module `symbol`, 160-line failing `pytest` log with `refId` traceback), **including** `initialize.instructions` and the 6-tool `tools/list` schema (`[est.]` local estimates; exact figures vary slightly by PDF engine/OS). See [docs/BENCHMARK.md](docs/BENCHMARK.md) for per-profile tables, log timing split (pre-context vs. in-model turn-1), and methodology limits.
+Scripted local MCP stdio comparison across 1 representative fixture per task (30-page PDF `p.23` + `p.30` scan warning, 599-line TS module `symbol`, 160-line failing `pytest` log with `refId` traceback, 18-slide PPTX `Slide 12` + `Slide 18` image warning, and 2-sheet XLSX `Sales!A140:D145` + `36:00:00`), **including** `initialize.instructions` and the 6-tool `tools/list` schema (`[est.]` local estimates; exact figures vary slightly by PDF engine/OS). See [docs/BENCHMARK.md](docs/BENCHMARK.md) for per-profile and per-task tables, log timing split (pre-context vs. in-model turn-1), and methodology limits.
 
-| 3-Task Session (`claude` profile, scripted paths) | Accuracy & Citation | Calls | Pre-Context Log Total `[est.]` | In-Model Log Turn-1 Total `[est.]` *(incl. raw log arg)* |
+| 5-Task Session (`claude` profile, scripted paths) | Accuracy, Citations & Warnings | Calls | `filePath` Log Total `[est.]` | Inline `text` Log Turn-1 Total `[est.]` *(incl. raw log arg)* |
 |---|---:|---:|---:|---:|
-| **Full-Text Reference** *(assumed full PDF text + full TS file + raw log)* | 3/3 PASS | — | 24,516 tok | 24,516 tok |
-| **TRIM `v2.10.0` multi-step flow** (`search`→`excerpt`→`range`, `outline`→`range`, `compress`→`refId`) | 3/3 PASS | 7 | 4,377 tok *(-82%)* | 8,263 tok *(-66%)* |
-| **TRIM `v2.10.1` direct-jump flow** (`search`→`page`, `symbol`, `compress`→`refId`) | **3/3 PASS** | **5** | **2,879 tok (-88%)** | **6,765 tok (-72%)** |
+| **Full-Text Reference** *(assumed full PDF/PPTX/XLSX/TS + raw log)* | 5/5 PASS | — | 37,649 tok | 37,649 tok |
+| **TRIM `v2.10.0` multi-step flow** (`search`→`excerpt`→`range`, `outline`→`range`, `compress`→`refId`) | 5/5 PASS | 13 | 6,622 tok *(-82%)* | 10,473 tok *(-72%)* |
+| **TRIM `v2.14.3` direct-jump flow** (`search`→`page`/`slide`/`cellRange`, `symbol`, `filePath`→`refId`) | **5/5 PASS** | **9** | **4,215 tok (-89%)** | **8,066 tok (-79%)** |
 
 ```bash
 npm run bench
