@@ -2,6 +2,10 @@
 
 All notable releases of **trim-mcp** (zero-dependency MCP server, adaptive platform profiles, and interactive MCP App dashboard).
 
+## [v2.14.3] — 2026-12-30
+- **Dashboard UI fix (`ui/dashboard.html`):** Widened `.compare-row` label column (`112px` → `168px`) with ellipsis overflow protection and `< 480px` narrow-panel stacking so the English `Total Sent (incl. re-reads)` label no longer overlaps the progress bar.
+- **Packaging & OSS metadata:** Added root MIT `LICENSE` (included in both the npm tarball and `.mcpb` bundle), populated `package.json` metadata/files (`author`, `repository`, `homepage`, `bugs`, `files`), added `SECURITY.md` (with GitHub Private Vulnerability Reporting enabled) and `CONTRIBUTING.md`, and embedded a sample-data dashboard preview screenshot in `README.md` and `README.ko.md`.
+
 ## [v2.14.2] — 2026-12-24
 - **Unverified PPTX slide order guard:** When `ppt/presentation.xml` or `ppt/_rels/presentation.xml.rels` is missing and the parser falls back to `ppt/slides/slide*.xml` filenames, emit `pptx-slide-order-unverified` (and `truncated: true`), label headings as `## Slide (unverified order: slideN.xml)` instead of confirmed `## Slide N`, omit guessed `(Slide N)` search citations, and reject `trim_read_excerpt(slide: N)` with clear guidance to use `outline`/`excerpt`/`range` so shifted slides are never mis-cited as confirmed slide numbers.
 
