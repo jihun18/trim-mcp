@@ -79,6 +79,16 @@
 
 ---
 
+## 대시보드 미리보기
+
+<p align="center">
+  <img src="assets/dashboard-preview.png" width="760" alt="TRIM Token Saver 인터랙티브 MCP App 대시보드 미리보기 (PDF 페이지 읽기, Excel 셀 범위 읽기, 로그 압축 및 refId 원문 재조회)" />
+  <br />
+  <sub><em>샘플 데이터 · 로컬 추정치 (<code>ui://trim/dashboard.html</code>) — PDF 페이지 읽기(<code>p.23</code> + <code>p.30</code> OCR 경고), Excel 셀 범위 읽기(<code>Sales!A8:C12</code>), 로그 압축 → <code>refId</code> 원문 재조회 이력 예시</em></sub>
+</p>
+
+---
+
 ## 4. 설치 및 삭제 방법
 
 ### 방법 0: Claude Desktop 원클릭 설치 (`.mcpb` 번들)

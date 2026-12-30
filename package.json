@@ -39,6 +39,7 @@
     "mcp_config.json",
     "ui/",
     "assets/",
+    "!assets/dashboard-preview.png",
     "rules/",
     "skills/",
     "docs/",
