@@ -2,6 +2,10 @@
 
 All notable releases of **trim-mcp** (zero-dependency MCP server, adaptive platform profiles, and interactive MCP App dashboard).
 
+## [v2.14.4] — 2026-12-30
+- **5-task PPTX & XLSX protocol benchmark (`scripts/benchmark.js`, `docs/BENCHMARK.md`):** Expanded the reproducible MCP stdio benchmark to 5 tasks by adding an 18-slide PPTX deck (`Slide 12` table/speaker notes + `Slide 18` image-only warning isolation) and a 2-sheet XLSX workbook (`Sales!A140:D145` + `[h]:mm:ss` `36:00:00`), with separate search vs. direct-read assertions and real `filePath -> refId` vs. inline `text -> refId` RPC accounting (`13 -> 9` calls, `37,649 -> 4,215` est. tokens, `-89%`).
+- **Cross-platform npm tarball CI smoke verification & npm/npx docs (`scripts/verify-tarball.js`, `.github/workflows/ci.yml`):** Added a shared-tarball CI gate testing global install (`trim-mcp` / `trim-mcp.cmd`), direct `npx`, and `trim-mcp-install` generated `.claude.json` & `.codex/config.toml` configs with spaces in paths and strict JSON-RPC `stdout` checks on both `ubuntu-latest` and `windows-latest`; updated `README.md` and `README.ko.md` with version-pinned `trim-mcp@2.14.4` npm/npx instructions.
+
 ## [v2.14.3] — 2026-12-30
 - **Dashboard UI fix (`ui/dashboard.html`):** Widened `.compare-row` label column (`112px` → `168px`) with ellipsis overflow protection and `< 480px` narrow-panel stacking so the English `Total Sent (incl. re-reads)` label no longer overlaps the progress bar.
 - **Packaging & OSS metadata:** Added root MIT `LICENSE` (included in both the npm tarball and `.mcpb` bundle), populated `package.json` metadata/files (`author`, `repository`, `homepage`, `bugs`, `files`), added `SECURITY.md` (with GitHub Private Vulnerability Reporting enabled) and `CONTRIBUTING.md`, and embedded a sample-data dashboard preview screenshot in `README.md` and `README.ko.md`.
