@@ -36,6 +36,7 @@ jobs:
           node --check install.js
           node --check profiles.js
           node --check scripts/build-mcpb.js
+          node --check scripts/verify-tarball.js
           node --check trim-mcp.test.js
           bash -n install.sh
           bash -n uninstall.sh
@@ -89,3 +90,54 @@ jobs:
 
       - name: Verify npm package dry-run
         run: npm pack --dry-run
+
+  pack-tarball:
+    name: Pack npm tarball
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build single npm tarball
+        run: |
+          mkdir -p pack-out
+          npm pack --pack-destination pack-out
+          ls -lh pack-out
+
+      - name: Upload tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: trim-mcp-tarball
+          path: pack-out/trim-mcp-*.tgz
+          retention-days: 1
+
+  verify-tarball:
+    name: Tarball Install Smoke (${{ matrix.os }})
+    needs: pack-tarball
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download shared tarball artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: trim-mcp-tarball
+          path: pack-in
+
+      - name: Verify global install, npx, and installer-generated MCP configs
+        shell: bash
+        run: |
+          TGZ=$(ls pack-in/trim-mcp-*.tgz | head -n 1)
+          echo "Testing shared tarball: $TGZ"
+          node scripts/verify-tarball.js "$TGZ"
