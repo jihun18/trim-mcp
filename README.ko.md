@@ -3,6 +3,7 @@
   <h1>trim-mcp (v2.14.4) — 한국어 상세 가이드</h1>
   <p>
     <a href="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml"><img src="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="https://www.npmjs.com/package/trim-mcp"><img src="https://img.shields.io/npm/v/trim-mcp?color=cb3837" alt="npm version" /></a>
     <a href="https://github.com/jihun18/trim-mcp/releases/latest"><img src="https://img.shields.io/badge/Claude%20Desktop-.mcpb%20%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C-blueviolet" alt="Download .mcpb" /></a>
     <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22" />
     <img src="https://img.shields.io/badge/dependencies-0-blue" alt="Zero Dependencies" />
