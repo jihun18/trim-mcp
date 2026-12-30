@@ -208,6 +208,7 @@ function buildMcpbBundle(outPath = path.join(REPO_DIR, 'dist', 'trim-mcp.mcpb'))
   const entries = [
     { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 2) + '\n', 'utf8') },
     { name: 'icon.png', data: fs.readFileSync(path.join(REPO_DIR, 'assets', 'trim-mcp-icon.png')) },
+    { name: 'LICENSE', data: fs.readFileSync(path.join(REPO_DIR, 'LICENSE')) },
     { name: 'README.md', data: fs.readFileSync(path.join(REPO_DIR, 'README.md')) },
     { name: 'server/mcp-server.js', data: fs.readFileSync(path.join(REPO_DIR, 'mcp-server.js')) },
     { name: 'server/trim-core.js', data: fs.readFileSync(path.join(REPO_DIR, 'trim-core.js')) },

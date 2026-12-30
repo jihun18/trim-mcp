@@ -6378,7 +6378,7 @@ test('scripts/build-mcpb.js builds a valid MCPB v0.3 ZIP bundle with CRC32 and r
     const entries = readZipEntries(zipBuf);
 
     // Verify required MCPB v0.3 files and CRC-32 checksums
-    for (const reqFile of ['manifest.json', 'icon.png', 'server/mcp-server.js', 'server/trim-core.js', 'server/doc-parser.js', 'server/profiles.js', 'server/ui/dashboard.html']) {
+    for (const reqFile of ['manifest.json', 'icon.png', 'LICENSE', 'README.md', 'server/mcp-server.js', 'server/trim-core.js', 'server/doc-parser.js', 'server/profiles.js', 'server/ui/dashboard.html']) {
       assert.ok(entries.has(reqFile), `Bundle missing ${reqFile}`);
     }
     const iconBuf = entries.get('icon.png');
