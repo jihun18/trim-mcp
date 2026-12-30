@@ -311,7 +311,7 @@
   }
   .compare-row {
     display: grid;
-    grid-template-columns: 112px minmax(0, 1fr) 118px;
+    grid-template-columns: 168px minmax(0, 1fr) 96px;
     gap: 10px;
     align-items: center;
     font-size: 11.5px;
@@ -320,6 +320,17 @@
     color: var(--text-muted);
     font-weight: 600;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  @media (max-width: 480px) {
+    .compare-row {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .compare-track {
+      grid-column: 1 / -1;
+      order: 3;
+    }
   }
   .compare-label.after { color: var(--success); }
   .compare-track {

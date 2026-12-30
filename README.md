@@ -43,6 +43,16 @@ Instead of dumping whole files or relying on lossy secondary LLM summaries, `tri
 
 ---
 
+## Interactive Dashboard Preview
+
+<p align="center">
+  <img src="assets/dashboard-preview.png" width="760" alt="TRIM Token Saver interactive MCP App dashboard showing PDF page read, Excel cell range read, and log compression with refId raw recovery" />
+  <br />
+  <sub><em>Sample data · local estimates (<code>ui://trim/dashboard.html</code>). Shows PDF physical page reads (<code>p.23</code> + <code>p.30</code> OCR warning), Excel cell range reads (<code>Sales!A8:C12</code>), and log compression → verbatim <code>refId</code> re-read.</em></sub>
+</p>
+
+---
+
 ## One-Prompt Auto-Install (Copy & Paste to Your AI)
 
 See [docs/INSTALL_AGENT.md](docs/INSTALL_AGENT.md) for agent safety rules and uninstall instructions.
