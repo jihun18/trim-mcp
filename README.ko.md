@@ -106,7 +106,39 @@
 
 > `https://github.com/jihun18/trim-mcp 를 설치해서 내 현재 AI 환경에 맞게 적용해줘. 먼저 README와 docs/INSTALL_AGENT.md를 읽고, 제공된 통합 설치기(install.ps1 / install.sh)로 자동 감지 설치해줘. 기존 플러그인·MCP·계정·대화 기록은 건드리지 말고, 실행 중인 앱을 강제 종료하지 마. 설치 후 버전과 적용된 프로필을 알려줘.`
 
-### 방법 B: 터미널에서 직접 설치
+### 방법 B: npm / `npx`로 설치 (Codex CLI · Claude Code · Cursor · Gemini CLI)
+
+*(Claude Desktop은 위의 **방법 0 `.mcpb` 번들**을 사용하세요.)* npm 지원 호스트는 목적에 따라 아래 두 경로를 구분해 사용합니다.
+
+1. **버전 고정 `npx`로 MCP 서버 직접 실행** — MCP 설정 파일에 바로 등록할 때 사용합니다(`trim-mcp-install` 실행용 아님):
+   ```bash
+   # OpenAI Codex CLI
+   codex mcp add trim -- npx -y trim-mcp@2.14.3 --profile chatgpt
+
+   # Claude Code
+   claude mcp add trim -- npx -y trim-mcp@2.14.3 --profile claude
+   ```
+   JSON MCP 설정(`.cursor/mcp.json`, `~/.gemini/settings.json`) 예시:
+   ```json
+   {
+     "mcpServers": {
+       "trim": {
+         "command": "npx",
+         "args": ["-y", "trim-mcp@2.14.3", "--profile", "auto"]
+       }
+     }
+   }
+   ```
+   *(Windows JSON 호스트에서 `.cmd` 심(shim)을 직접 실행하지 못하는 경우 `"command": "cmd"`, `"args": ["/c", "npx", "-y", "trim-mcp@2.14.3", "--profile", "auto"]`를 사용하거나, 아래 전역 설치 방식을 사용하면 설정에 `node` 경로가 직접 기록됩니다.)*
+
+2. **전역 설치 후 통합 설치기(`trim-mcp-install`) 실행** — MCP 설정과 자동 사용 규칙(`CLAUDE.md`/`AGENTS.md`/`GEMINI.md`)을 함께 등록할 때 사용합니다:
+   ```bash
+   npm install -g trim-mcp@2.14.3
+   trim-mcp-install --target auto
+   ```
+   *(주의: `trim-mcp-install`은 반드시 **전역 설치 후** 실행하세요. `npx`로 `trim-mcp-install`을 실행하면 임시 `_npx` 캐시 경로가 호스트 설정 파일에 기록될 수 있습니다.)*
+
+### 방법 C: GitHub 소스에서 터미널로 직접 설치
 
 **사전 요구사항**: Node.js `>= 22.0.0` *(선택: Poppler `pdftotext`가 설치되어 있으면 PDF 추출에 자동 활용, 없어도 내장 JS 파서로 동작)*
 

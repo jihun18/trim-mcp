@@ -72,7 +72,39 @@ See [docs/INSTALL_AGENT.md](docs/INSTALL_AGENT.md) for agent safety rules and un
 
 > **한국어**: `https://github.com/jihun18/trim-mcp 를 설치해서 내 현재 AI 환경에 맞게 적용해줘. README와 docs/INSTALL_AGENT.md를 읽고 통합 설치기(install.ps1 / install.sh)로 자동 감지 설치해줘. 기존 설정·플러그인·대화는 건드리지 말고 설치 후 버전과 프로필을 알려줘.`
 
-### Manual Terminal One-Liner
+### npm / `npx` (Codex CLI · Claude Code · Cursor · Gemini CLI)
+
+Choose one of two paths *(Claude Desktop should continue using the 1-click `.mcpb` bundle above)*:
+
+1. **Direct MCP server via version-pinned `npx`** — use this when registering the server directly in MCP config (no `trim-mcp-install`):
+   ```bash
+   # OpenAI Codex CLI
+   codex mcp add trim -- npx -y trim-mcp@2.14.3 --profile chatgpt
+
+   # Claude Code
+   claude mcp add trim -- npx -y trim-mcp@2.14.3 --profile claude
+   ```
+   Or in JSON MCP configs (`.cursor/mcp.json`, `~/.gemini/settings.json`):
+   ```json
+   {
+     "mcpServers": {
+       "trim": {
+         "command": "npx",
+         "args": ["-y", "trim-mcp@2.14.3", "--profile", "auto"]
+       }
+     }
+   }
+   ```
+   *(On Windows JSON hosts that do not resolve `.cmd` shims directly, use `"command": "cmd"`, `"args": ["/c", "npx", "-y", "trim-mcp@2.14.3", "--profile", "auto"]` — or use Global Install below so the config points directly to `node`.)*
+
+2. **Global install + `trim-mcp-install` (writes config + auto-use rules)**:
+   ```bash
+   npm install -g trim-mcp@2.14.3
+   trim-mcp-install --target auto
+   ```
+   *(Important: install globally first before running `trim-mcp-install`. Do **not** run `trim-mcp-install` via transient `npx`, because the installer records its own `mcp-server.js` path and would otherwise save a temporary `_npx` cache path into your host config.)*
+
+### Manual Terminal One-Liner (From GitHub Source)
 
 **Windows (PowerShell):**
 ```powershell
