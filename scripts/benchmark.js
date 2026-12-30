@@ -587,44 +587,43 @@ async function runProfileBenchmark(profileName, fixtures, tmpDir) {
     }
 
     // --- Task 3: 160-line failing pytest log analysis + exact traceback quote ---
-    // Report BOTH accounting paths explicitly:
-    //   (a) preContext / retained-context tokens: compressed output + refId re-read (excludes raw `text` arg)
-    //   (b) inModelTurn1 tokens: includes raw `text` argument passed by the model into trim_compress_log on turn 1
+    // Measure TWO actual RPC paths end-to-end (including all tool arguments + responses):
+    //   (a) filePath -> refId (server-side disk read before raw text enters context)
+    //   (b) inline text -> refId (in-model turn-1 when model pastes raw log as `text` arg)
     const baselineLogTokens = estimateTokens(fixtures.pytestLog);
 
-    const runPytestCompressFlow = async () => {
-      const c1Args = { text: fixtures.pytestLog, maxLines: 25 };
-      const c1Rpc = await session.callRpc('tools/call', { name: 'trim_compress_log', arguments: c1Args });
-      const c1Text = c1Rpc.response.result.content[0].text;
-      const refId = c1Text.match(/refId=(log-\d+-[0-9a-f]+)/)[1];
-      const tbSpan = c1Text.match(/test_divide_zero.*?\[traceback raw L(\d+)-L(\d+)\]/);
-      assert.ok(tbSpan, `expected traceback span in pytest output: ${c1Text}`);
+    const runPytestFilePathFlow = async () => {
+      const c1Args = { filePath: fixtures.pytestPath, maxLines: 25 };
+      const c1 = measureCall('trim_compress_log', c1Args,
+        await session.callRpc('tools/call', { name: 'trim_compress_log', arguments: c1Args }));
+      const refId = c1.text.match(/refId=(log-\d+-[0-9a-f]+)/)[1];
+      const tbSpan = c1.text.match(/test_divide_zero.*?\[traceback raw L(\d+)-L(\d+)\]/);
+      assert.ok(tbSpan, `expected traceback span in pytest filePath output: ${c1.text}`);
       const c2Args = { refId, startLine: Number(tbSpan[1]), endLine: Number(tbSpan[2]) };
-      const c2Rpc = await session.callRpc('tools/call', { name: 'trim_compress_log', arguments: c2Args });
-      const c2Text = c2Rpc.response.result.content[0].text;
-      assert.ok(c1Text.includes("ModuleNotFoundError: No module named 'nonexistent_pkg'"));
-      assert.ok(c2Text.includes('>       assert result == 4'));
-      const rawArgTokens = estimateTokens(JSON.stringify({ name: 'trim_compress_log', arguments: c1Args }));
-      return [
-        {
-          name: 'trim_compress_log(compress)',
-          outChars: c1Text.length,
-          estTokens: estimateTokens(c1Text),
-          inModelArgTokens: rawArgTokens,
-          elapsedMs: c1Rpc.elapsedMs,
-        },
-        {
-          name: 'trim_compress_log(refId)',
-          outChars: c2Text.length,
-          estTokens: estimateTokens(JSON.stringify(c2Args)) + estimateTokens(c2Text),
-          inModelArgTokens: 0,
-          elapsedMs: c2Rpc.elapsedMs,
-        },
-      ];
+      const c2 = measureCall('trim_compress_log', c2Args,
+        await session.callRpc('tools/call', { name: 'trim_compress_log', arguments: c2Args }));
+      assert.ok(c1.text.includes("ModuleNotFoundError: No module named 'nonexistent_pkg'"));
+      assert.ok(c2.text.includes('>       assert result == 4'));
+      return [c1, c2];
     };
 
-    const t3NewCalls = await runPytestCompressFlow();
-    const t3OldBestCalls = await runPytestCompressFlow();
+    const runPytestInlineTextFlow = async () => {
+      const c1Args = { text: fixtures.pytestLog, maxLines: 25 };
+      const c1 = measureCall('trim_compress_log', c1Args,
+        await session.callRpc('tools/call', { name: 'trim_compress_log', arguments: c1Args }));
+      const refId = c1.text.match(/refId=(log-\d+-[0-9a-f]+)/)[1];
+      const tbSpan = c1.text.match(/test_divide_zero.*?\[traceback raw L(\d+)-L(\d+)\]/);
+      assert.ok(tbSpan, `expected traceback span in pytest text output: ${c1.text}`);
+      const c2Args = { refId, startLine: Number(tbSpan[1]), endLine: Number(tbSpan[2]) };
+      const c2 = measureCall('trim_compress_log', c2Args,
+        await session.callRpc('tools/call', { name: 'trim_compress_log', arguments: c2Args }));
+      assert.ok(c1.text.includes("ModuleNotFoundError: No module named 'nonexistent_pkg'"));
+      assert.ok(c2.text.includes('>       assert result == 4'));
+      return [c1, c2];
+    };
+
+    const t3FilePathCalls = await runPytestFilePathFlow();
+    const t3InlineTextCalls = await runPytestInlineTextFlow();
 
     // --- Task 4: 18-slide PPTX evidence (Slide 12 table + speaker note + Slide 18 image-only warning) ---
     const baselinePptxTokens = estimateTokens(fixtures.pptxFullText);
@@ -648,13 +647,19 @@ async function runProfileBenchmark(profileName, fixtures, tmpDir) {
     t4NewCalls.push(measureCall('trim_read_excerpt', { path: fixtures.pptxPath, slide: 12 },
       await session.callRpc('tools/call', { name: 'trim_read_excerpt', arguments: { path: fixtures.pptxPath, slide: 12 } })));
 
-    // Ground-truth verification for Task 4 (answer, citation, and image-only Slide 18 warning)
+    // Ground-truth verification for Task 4 (separate search vs. read assertions)
     for (const calls of [t4OldCalls, t4NewCalls]) {
-      const joined = calls.map((c) => c.text).join('\n');
-      assert.ok(joined.includes('$4.82M') && joined.includes('118%'), 'Task 4 PPTX table/note answer missing');
-      assert.ok(joined.includes('Slide 12'), 'Task 4 Slide 12 citation missing');
-      assert.ok(joined.includes('slides=18') || joined.includes('Slide 18') || joined.includes('pptx-visual-media'), 'Task 4 Slide 18 visual warning missing');
+      assert.ok(calls[0].text.includes('(Slide 12)'), `Task 4 search missing Slide 12 citation: ${calls[0].text}`);
+      assert.ok(
+        /(?:pptx-(?:visual-media|image-only)[^\n]*18|slides=18)/i.test(calls[0].text),
+        `Task 4 search missing Slide 18 image-only warning: ${calls[0].text}`
+      );
     }
+    const t4OldReadText = t4OldCalls.slice(1).map((c) => c.text).join('\n');
+    assert.ok(t4OldReadText.includes('$4.82M') && t4OldReadText.includes('118%'), 'Task 4 multi-step read missing table/note answer');
+    assert.ok(t4NewCalls[1].text.includes('Slide 12'), 'Task 4 direct slide read missing Slide 12 heading');
+    assert.ok(t4NewCalls[1].text.includes('$4.82M') && t4NewCalls[1].text.includes('118%'), 'Task 4 direct slide:12 read missing table/speaker note');
+    assert.ok(!/slides=18/i.test(t4NewCalls[1].text), 'Task 4 direct slide:12 read must isolate Slide 18 warning');
 
     // --- Task 5: 2-sheet XLSX cell-range lookup (Sales!A142:D142 incl. elapsed [h]:mm:ss 36:00:00) ---
     const baselineXlsxTokens = estimateTokens(fixtures.xlsxFullText);
@@ -678,15 +683,19 @@ async function runProfileBenchmark(profileName, fixtures, tmpDir) {
     t5NewCalls.push(measureCall('trim_read_excerpt', { path: fixtures.xlsxPath, sheet: 'Sales', cellRange: 'A140:D145' },
       await session.callRpc('tools/call', { name: 'trim_read_excerpt', arguments: { path: fixtures.xlsxPath, sheet: 'Sales', cellRange: 'A140:D145' } })));
 
-    // Ground-truth verification for Task 5 (answer, elapsed duration 36:00:00, exact sheet/cell citation)
+    // Ground-truth verification for Task 5 (separate search vs. direct cellRange assertions)
     for (const calls of [t5OldCalls, t5NewCalls]) {
-      const joined = calls.map((c) => c.text).join('\n');
-      assert.ok(joined.includes('Seoul-HQ-Flagship') && joined.includes('4820000') && joined.includes('36:00:00'), 'Task 5 XLSX answer/elapsed duration missing');
-      assert.ok(joined.includes('Sales!A142') || joined.includes('Sales!A140:D145'), 'Task 5 Sales!Cell citation missing');
+      assert.ok(calls[0].text.includes('Sales!A142'), `Task 5 search missing exact Sales!A142 citation: ${calls[0].text}`);
     }
+    const t5OldReadText = t5OldCalls.slice(1).map((c) => c.text).join('\n');
+    assert.ok(t5OldReadText.includes('Seoul-HQ-Flagship') && t5OldReadText.includes('4820000') && t5OldReadText.includes('36:00:00'), 'Task 5 multi-step read missing answer/duration');
+    assert.ok(t5NewCalls[1].text.includes('Sales!A140:D145'), 'Task 5 direct cellRange read missing Sales!A140:D145 header');
+    assert.ok(
+      t5NewCalls[1].text.includes('Seoul-HQ-Flagship') && t5NewCalls[1].text.includes('4820000') && t5NewCalls[1].text.includes('36:00:00'),
+      'Task 5 direct cellRange read missing answer/elapsed duration'
+    );
 
     const sumTokens = (arr) => arr.reduce((a, c) => a + c.estTokens, 0);
-    const sumInModelTokens = (arr) => arr.reduce((a, c) => a + c.estTokens + (c.inModelArgTokens || 0), 0);
     const sumMs = (arr) => Number(arr.reduce((a, c) => a + c.elapsedMs, 0).toFixed(1));
 
     const tasks = [
@@ -718,16 +727,16 @@ async function runProfileBenchmark(profileName, fixtures, tmpDir) {
       },
       {
         id: 'pytest',
-        label: '160-line failing pytest + refId traceback',
+        label: '160-line failing pytest (filePath->refId)',
         referenceEstTokens: baselineLogTokens,
-        v2100Calls: t3OldBestCalls.length,
-        v2100PayloadTokens: sumTokens(t3OldBestCalls),
-        v2100InModelTurn1Tokens: sumInModelTokens(t3OldBestCalls),
-        v2100Ms: sumMs(t3OldBestCalls),
-        v2101Calls: t3NewCalls.length,
-        v2101PayloadTokens: sumTokens(t3NewCalls),
-        v2101InModelTurn1Tokens: sumInModelTokens(t3NewCalls),
-        v2101Ms: sumMs(t3NewCalls),
+        v2100Calls: t3FilePathCalls.length,
+        v2100PayloadTokens: sumTokens(t3FilePathCalls),
+        v2100InModelTurn1Tokens: sumTokens(t3InlineTextCalls),
+        v2100Ms: sumMs(t3FilePathCalls),
+        v2101Calls: t3FilePathCalls.length,
+        v2101PayloadTokens: sumTokens(t3FilePathCalls),
+        v2101InModelTurn1Tokens: sumTokens(t3InlineTextCalls),
+        v2101Ms: sumMs(t3FilePathCalls),
         answerOk: true,
         citationOk: true,
       },
@@ -813,6 +822,8 @@ async function main() {
     fs.writeFileSync(tsPath, tsFixture.content, 'utf8');
 
     const pytestLog = buildBenchmarkPytestLog();
+    const pytestPath = path.join(tmpDir, 'pytest-ci.log');
+    fs.writeFileSync(pytestPath, pytestLog, 'utf8');
 
     const pptxDir = path.join(tmpDir, 'decks');
     fs.mkdirSync(pptxDir, { recursive: true });
@@ -839,6 +850,7 @@ async function main() {
       tsLines: tsFixture.totalLines,
       tsTargetStart: tsFixture.targetStartLine,
       tsTargetEnd: tsFixture.targetEndLine,
+      pytestPath,
       pytestLog,
       pytestLines: pytestLog.split('\n').length,
       pptxDir,
