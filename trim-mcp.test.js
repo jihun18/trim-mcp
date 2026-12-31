@@ -5084,11 +5084,12 @@ test('v2.12.1 dashboard UI includes valid Korean/English i18n toggle without alt
   assert.ok(html.includes('일부 파일 미집계'), 'Korean i18n must include partial-count label');
   assert.ok(html.includes('some files not counted'), 'English i18n must preserve partial-count label');
   assert.ok(html.includes('도구 호출') && html.includes('Tool Calls'), 'bilingual Tool Calls KPI label');
-  assert.ok(html.includes('TRIM 응답 문자 수') && html.includes('TRIM Response Chars'), 'bilingual TRIM Response Chars KPI label');
+  assert.ok(html.includes('TRIM 응답 본문 문자 수') && html.includes('TRIM Response Body Chars'), 'bilingual TRIM Response Body Chars KPI label');
   assert.ok(html.includes('원문 재조회') && html.includes('Raw Re-reads'), 'bilingual Raw Re-reads KPI label');
   assert.ok(html.includes('경고 전달') && html.includes('Warnings Surfaced'), 'bilingual Warnings Surfaced KPI label');
   assert.ok(html.includes('도구별 기록') && html.includes('Activity by Tool'), 'bilingual tool breakdown heading');
-  assert.ok(html.includes('실제 읽은 원본 (작업당 1회)') && html.includes('Measured Original (1×/op)'), 'bilingual measured original/response comparison bars');
+  assert.ok(html.includes('원본 / 추출 텍스트 전체 (작업당 1회)') && html.includes('Original / Extracted Text (1×/op)'), 'bilingual measured original/extracted text comparison bars');
+  assert.ok(html.includes('추출 텍스트 전체 ') && html.includes('Full extracted text '), 'bilingual PDF/Office extracted text label');
   assert.ok(html.includes('확인된 읽기 · 경고 기록') && html.includes('Verified Reads & Warnings'), 'bilingual verified reads & warnings panel');
   assert.ok(html.includes('원문 범위 읽기') && html.includes('기록된 경고 없음'), 'honest Korean quality labels');
   assert.ok(html.includes('통계 초기화') && html.includes('Reset Stats') && html.includes('confirmResetBtn'), 'two-step stats reset confirmation');
@@ -6841,6 +6842,19 @@ test('dashboard factual metrics: excludes estimated search/checkpoint baselines 
     for (const forbidden of ['절감 토큰', '순절감률', '200K 대화창', 'A4 약', '200K chats', 'A4 pages', '자동 도구 호출', 'Auto Tool Calls']) {
       assert.ok(!html.includes(forbidden), `dashboard.html must not contain removed metric label: ${forbidden}`);
     }
+
+    // 6) recentOps must sort by last activity timestamp descending (A compress -> B compress -> A refId puts A first)
+    const orderStatsPath = path.join(tmpDir, 'order-stats.jsonl');
+    const t0 = Date.now() - 10000;
+    const orderRows = [
+      { ts: t0, tool: 'trim_compress_log', profile: 'chatgpt', target: 'log-A.log (pytest)', opId: 'log:A', originalChars: 5000, outputChars: 300, savedPct: 94, estimated: false, fidelity: 'recoverable' },
+      { ts: t0 + 1000, tool: 'trim_compress_log', profile: 'chatgpt', target: 'log-B.log (pytest)', opId: 'log:B', originalChars: 6000, outputChars: 320, savedPct: 95, estimated: false, fidelity: 'recoverable' },
+      { ts: t0 + 2000, tool: 'trim_compress_log', profile: 'chatgpt', target: 'raw:A', opId: 'log:A', coord: 'L10-L20', followUp: true, originalChars: 5000, outputChars: 400, savedPct: 0, cached: true, estimated: false, fidelity: 'raw-recovery' },
+    ];
+    fs.writeFileSync(orderStatsPath, orderRows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+    const orderStats = getTrimStats({ statsPath: orderStatsPath, checkpointPath: cpPath });
+    assert.equal(orderStats.recentOps[0].target, 'log-A.log (pytest)', 'A must appear first after follow-up refId re-read');
+    assert.equal(orderStats.recentOps[1].target, 'log-B.log (pytest)', 'B must appear second');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

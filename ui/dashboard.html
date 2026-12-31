@@ -832,7 +832,7 @@
         <div class="kpi-sub" id="kpiCallsSub">0 ops · 0 file cache hits</div>
       </div>
       <div class="kpi-card accent-blue">
-        <div class="kpi-label" id="lblResponseChars">TRIM Response Chars</div>
+        <div class="kpi-label" id="lblResponseChars">TRIM Response Body Chars</div>
         <div class="kpi-value" id="kpiResponseChars">0</div>
         <div class="kpi-sub" id="kpiResponseSub">0 measured files/logs · 0 other</div>
       </div>
@@ -855,12 +855,12 @@
       </div>
       <div class="compare-bars">
         <div class="compare-row">
-          <div class="compare-label" id="lblBefore">Measured Original (1×/op)</div>
+          <div class="compare-label" id="lblBefore">Original / Extracted Text (1×/op)</div>
           <div class="compare-track"><div class="compare-fill-before"></div></div>
           <div class="compare-val" id="valBefore">0 chars</div>
         </div>
         <div class="compare-row">
-          <div class="compare-label after" id="lblAfter">TRIM Response Total (incl. re-reads)</div>
+          <div class="compare-label after" id="lblAfter">TRIM Response Body Total (incl. re-reads)</div>
           <div class="compare-track"><div class="compare-fill-after" id="barAfter" style="width:0%"></div></div>
           <div class="compare-val after" id="valAfter">0 chars</div>
         </div>
@@ -984,7 +984,7 @@
       waiting: 'Waiting for data...',
       lblCalls: 'Tool Calls',
       kpiCallsSub: (ops, hits) => ops + ' ops · ' + hits + ' file cache hits',
-      lblResponseChars: 'TRIM Response Chars',
+      lblResponseChars: 'TRIM Response Body Chars',
       kpiResponseSub: (m, other) => other > 0 ? (m + ' measured files/logs · ' + other + ' search/other') : (m + ' measured files/logs'),
       lblRawRereads: 'Raw Re-reads',
       lblRawRereadsSub: 'refId raw range re-reads',
@@ -993,13 +993,13 @@
       lblWarningsSubActive: 'Scan/partial/truncation warnings flagged',
       impactEmpty: 'No measured file or log reads yet — original-vs-response comparison appears only for actually read files/logs.',
       impactHeadline: (pct, ratioOver) =>
-        'Measured files & logs · response vs. original: <span class="' + (ratioOver ? '' : 'hl-green') + '"' + (ratioOver ? ' style="color:var(--warn)"' : '') + '>' + pct + '%</span>',
+        'Measured files & logs · response body vs. original: <span class="' + (ratioOver ? '' : 'hl-green') + '"' + (ratioOver ? ' style="color:var(--warn)"' : '') + '>' + pct + '%</span>',
       chipMeasuredOps: (n) => '<strong>' + n + '</strong> measured file/log ops',
       chipExcludedOther: (parts) => parts.join(' · ') + ' (excluded from original comparison)',
       chipSearchCount: (n) => 'Search ' + n + ' calls',
       chipCpCount: (n) => 'Checkpoints ' + n + ' saved',
-      lblBefore: 'Measured Original (1×/op)',
-      lblAfter: 'TRIM Response Total (incl. re-reads)',
+      lblBefore: 'Original / Extracted Text (1×/op)',
+      lblAfter: 'TRIM Response Body Total (incl. re-reads)',
       charsUnit: (n) => n + ' chars',
       qgTitle: 'Verified Reads & Warnings',
       qgSub: 'Direct counts recorded by TRIM (not a guessed score or API billing).',
@@ -1015,7 +1015,7 @@
       qgCountUnit: (n) => fmtNum(n),
       qgWarnBadge: 'warning',
       secTools: 'Activity by Tool',
-      toolsHint: 'Calls & TRIM response chars (measured original only where read)',
+      toolsHint: 'Calls & TRIM response body chars (measured original only where read)',
       secApps: 'Activity by AI App',
       appsHint: 'Shared local log · split by profile',
       appNames: {
@@ -1040,15 +1040,15 @@
       toolRoles: {
         read_excerpt: { title: 'Document & Code Reads', desc: 'PDF pages, PPTX slides, XLSX ranges, symbols & lines' },
         compress_log: { title: 'Log, Diff & JSON Compression', desc: 'Summary + verbatim failure lines, raw re-read via refId' },
-        search_files: { title: 'Folder Search', desc: 'Call count & response chars (no assumed original size)' },
+        search_files: { title: 'Folder Search', desc: 'Call count & response body chars (no assumed original size)' },
         checkpoint: { title: 'Checkpoints', desc: 'Saved handoff count (no assumed original size)' },
       },
       toolMeasuredFlow: (orig, out, pct, followUps) =>
-        'Original ' + orig + ' chars · TRIM response ' + out + ' chars (' + pct + '% of original' + (followUps > 0 ? ', incl. ' + followUps + ' re-reads' : '') + ')',
+        'Original/extracted ' + orig + ' chars · TRIM response body ' + out + ' chars (' + pct + '% of original' + (followUps > 0 ? ', incl. ' + followUps + ' re-reads' : '') + ')',
       toolCountOnlyFlow: (out, isCp, ops) =>
-        isCp ? (ops + ' saved · ' + out + ' response chars (excluded from original comparison)') : (out + ' response chars (excluded from original comparison)'),
-      appMeasuredFlow: (orig, out, pct) => 'Measured files/logs: ' + orig + ' → ' + out + ' chars (' + pct + '% of original)',
-      appNoMeasuredFlow: (out) => 'TRIM response ' + out + ' chars (no measured file/log reads)',
+        isCp ? (ops + ' saved · ' + out + ' body chars (excluded from original comparison)') : (out + ' body chars (excluded from original comparison)'),
+      appMeasuredFlow: (orig, out, pct) => 'Measured files/logs: ' + orig + ' → ' + out + ' body chars (' + pct + '% of original)',
+      appNoMeasuredFlow: (out) => 'TRIM response body ' + out + ' chars (no measured file/log reads)',
       secAudit: 'Instruction Files (Discovered · est. tokens)',
       auditSummary: (count, tok, trunc) => count + ' discovered · ~' + tok + ' est. tok (discovered files only)' + trunc,
       truncNotice: (reasons) => ' · some files not counted' + reasons,
@@ -1073,10 +1073,12 @@
       readCoordsText: (fmt, coords) => (fmt ? fmt + ' ' : '') + coords.join(', ') + ' read',
       logSplitText: (sumOut, fuOut, fuCoords) =>
         'Log summary ' + sumOut + ' chars · raw re-read ' + fuOut + ' chars' + (fuCoords.length ? ' (' + fuCoords.join(', ') + ')' : ''),
-      measuredOpSub: (orig, out, pct, hasFollowUp, isLog, ago) =>
-        (isLog ? 'Log original ' : 'Original ') + orig + ' chars · TRIM response ' + (hasFollowUp ? 'total ' : '') + out + ' chars' +
-        ' (' + (hasFollowUp ? 'incl. raw re-reads · ' : '') + pct + '% of original)' + (ago ? ' · ' + ago : ''),
-      searchOpSub: (calls, out, ago) => calls + ' call' + (calls === 1 ? '' : 's') + ' · response ' + out + ' chars' + (ago ? ' · ' + ago : ''),
+      measuredOpSub: (orig, out, pct, hasFollowUp, kind, ago) => {
+        const origLabel = kind === 'log' ? 'Log original ' : (kind === 'doc' ? 'Full extracted text ' : 'Original ');
+        return origLabel + orig + ' chars · TRIM response body ' + (hasFollowUp ? 'total ' : '') + out + ' chars' +
+          ' (' + (hasFollowUp ? 'incl. raw re-reads · ' : '') + pct + '% of original)' + (ago ? ' · ' + ago : '');
+      },
+      searchOpSub: (calls, out, ago) => calls + ' call' + (calls === 1 ? '' : 's') + ' · response body ' + out + ' chars' + (ago ? ' · ' + ago : ''),
       cpOpSub: (calls, ago) => 'Checkpoint saved (' + calls + ')' + (ago ? ' · ' + ago : ''),
       ratioBadge: (pct) => pct + '% of orig',
       callsBadge: (n) => n + ' calls',
@@ -1112,7 +1114,7 @@
         }
         return { main: 'Ready — no TRIM tool calls recorded yet', hint: 'Local timer (not API telemetry)' };
       },
-      footnote: 'ⓘ Measurement basis: Every number is a direct local count from TRIM tool calls (not provider API billing). TRIM response chars include refId raw re-reads. Original-vs-response comparisons include only actually read files and logs (counting each original once per op) and exclude folder search and checkpoints. Real-API token A/B benchmarks live in README and docs/BENCHMARK.md.',
+      footnote: 'ⓘ Measurement basis: Every number is a direct local count from TRIM tool calls (not provider API billing). TRIM response body chars count body text only (excluding MCP metadata/wrapper framing) and include refId raw re-reads. Original-vs-response comparisons include only actually read files and logs (using full extracted text for PDF/Office, counted once per op) and exclude folder search and checkpoints. Real-API token A/B benchmarks live in README and docs/BENCHMARK.md.',
     },
     ko: {
       toggleBtn: 'EN',
@@ -1130,7 +1132,7 @@
       waiting: '데이터를 불러오는 중...',
       lblCalls: '도구 호출',
       kpiCallsSub: (ops, hits) => ops + '개 작업 · 파일 캐시 적중 ' + hits + '회',
-      lblResponseChars: 'TRIM 응답 문자 수',
+      lblResponseChars: 'TRIM 응답 본문 문자 수',
       kpiResponseSub: (m, other) => other > 0 ? ('실측 파일·로그 ' + m + '자 · 검색/기타 ' + other + '자') : ('실측 파일·로그 ' + m + '자'),
       lblRawRereads: '원문 재조회',
       lblRawRereadsSub: 'refId로 원문 범위 다시 읽은 횟수',
@@ -1139,13 +1141,13 @@
       lblWarningsSubActive: '스캔·누락·잘림 경고 기록됨',
       impactEmpty: '아직 실제로 읽은 파일이나 로그가 없습니다. 원본 대비 응답 분량은 실제 읽은 파일·로그에만 표시됩니다.',
       impactHeadline: (pct, ratioOver) =>
-        '실제 읽은 파일·로그 · 원본 대비 응답 분량 <span class="' + (ratioOver ? '' : 'hl-green') + '"' + (ratioOver ? ' style="color:var(--warn)"' : '') + '>' + pct + '%</span>',
+        '실제 읽은 파일·로그 · 원본 대비 응답 본문 분량 <span class="' + (ratioOver ? '' : 'hl-green') + '"' + (ratioOver ? ' style="color:var(--warn)"' : '') + '>' + pct + '%</span>',
       chipMeasuredOps: (n) => '실제 읽은 파일·로그 <strong>' + n + '건</strong>',
       chipExcludedOther: (parts) => parts.join(' · ') + ' (원본 비교 제외)',
       chipSearchCount: (n) => '폴더 검색 ' + n + '회',
       chipCpCount: (n) => '체크포인트 ' + n + '건',
-      lblBefore: '실제 읽은 원본 (작업당 1회)',
-      lblAfter: 'TRIM 응답 합계 (원문 재조회 포함)',
+      lblBefore: '원본 / 추출 텍스트 전체 (작업당 1회)',
+      lblAfter: 'TRIM 응답 본문 합계 (원문 재조회 포함)',
       charsUnit: (n) => n + '자',
       qgTitle: '확인된 읽기 · 경고 기록',
       qgSub: '추정 점수가 아니라 TRIM이 실제로 기록한 확인 건수와 경고 전달 건수만 표시합니다.',
@@ -1161,7 +1163,7 @@
       qgCountUnit: (n) => fmtNum(n) + '건',
       qgWarnBadge: '경고',
       secTools: '도구별 기록',
-      toolsHint: '호출 수 · TRIM 응답 문자 수 (실제 읽은 파일·로그만 원본 비교)',
+      toolsHint: '호출 수 · TRIM 응답 본문 문자 수 (실제 읽은 파일·로그만 원본 비교)',
       secApps: '앱별 기록',
       appsHint: '공유 로컬 기록 · 프로필별 분리 집계',
       appNames: {
@@ -1186,15 +1188,15 @@
       toolRoles: {
         read_excerpt: { title: '문서·코드 읽기', desc: 'PDF 페이지·슬라이드·Excel 셀·함수·줄 범위' },
         compress_log: { title: '로그·Diff·JSON 압축', desc: '요약·실패 원문 전달 및 refId 원문 재조회' },
-        search_files: { title: '폴더 검색', desc: '호출 수와 응답 문자 수만 기록 (원본 크기 가정 안 함)' },
+        search_files: { title: '폴더 검색', desc: '호출 수와 응답 본문 문자 수만 기록 (원본 크기 가정 안 함)' },
         checkpoint: { title: '체크포인트', desc: '저장 건수만 기록 (원본 크기 가정 안 함)' },
       },
       toolMeasuredFlow: (orig, out, pct, followUps) =>
-        '원본 ' + orig + '자 · TRIM 응답 합계 ' + out + '자 (원본 대비 ' + pct + '%' + (followUps > 0 ? ' · 원문 재조회 ' + followUps + '회 포함' : '') + ')',
+        '원본/추출 텍스트 ' + orig + '자 · TRIM 응답 본문 ' + out + '자 (원본 대비 ' + pct + '%' + (followUps > 0 ? ' · 원문 재조회 ' + followUps + '회 포함' : '') + ')',
       toolCountOnlyFlow: (out, isCp, ops) =>
-        isCp ? ('저장 ' + ops + '건 · 응답 ' + out + '자 (원본 비교 제외)') : ('응답 ' + out + '자 (원본 비교 제외)'),
-      appMeasuredFlow: (orig, out, pct) => '실측 파일·로그: 원본 ' + orig + '자 · 응답 ' + out + '자 (원본 대비 ' + pct + '%)',
-      appNoMeasuredFlow: (out) => 'TRIM 응답 ' + out + '자 (원본 비교 대상 없음)',
+        isCp ? ('저장 ' + ops + '건 · 응답 본문 ' + out + '자 (원본 비교 제외)') : ('응답 본문 ' + out + '자 (원본 비교 제외)'),
+      appMeasuredFlow: (orig, out, pct) => '실측 파일·로그: 원본/추출 ' + orig + '자 · 응답 본문 ' + out + '자 (원본 대비 ' + pct + '%)',
+      appNoMeasuredFlow: (out) => 'TRIM 응답 본문 ' + out + '자 (원본 비교 대상 없음)',
       secAudit: '지침 파일 (발견된 파일 · 추정 토큰)',
       auditSummary: (count, tok, trunc) => count + '개 발견 · 약 ' + tok + ' 추정 토큰 (발견된 파일 기준)' + trunc,
       truncNotice: (reasons) => ' · 일부 파일 미집계' + reasons,
@@ -1219,10 +1221,12 @@
       readCoordsText: (fmt, coords) => (fmt ? fmt + ' ' : '') + coords.join(', ') + ' 읽음',
       logSplitText: (sumOut, fuOut, fuCoords) =>
         '로그 요약 ' + sumOut + '자 · 원문 재조회 ' + fuOut + '자' + (fuCoords.length ? ' (' + fuCoords.join(', ') + ')' : ''),
-      measuredOpSub: (orig, out, pct, hasFollowUp, isLog, ago) =>
-        (isLog ? '로그 원문 ' : '원본 ') + orig + '자 · TRIM 응답 ' + (hasFollowUp ? '합계 ' : '') + out + '자' +
-        ' (' + (hasFollowUp ? '원문 재조회 포함 · ' : '') + '원본 대비 ' + pct + '%)' + (ago ? ' · ' + ago : ''),
-      searchOpSub: (calls, out, ago) => '호출 ' + calls + '회 · 응답 ' + out + '자' + (ago ? ' · ' + ago : ''),
+      measuredOpSub: (orig, out, pct, hasFollowUp, kind, ago) => {
+        const origLabel = kind === 'log' ? '로그 원문 ' : (kind === 'doc' ? '추출 텍스트 전체 ' : '원본 ');
+        return origLabel + orig + '자 · TRIM 응답 본문 ' + (hasFollowUp ? '합계 ' : '') + out + '자' +
+          ' (' + (hasFollowUp ? '원문 재조회 포함 · ' : '') + '원본 대비 ' + pct + '%)' + (ago ? ' · ' + ago : '');
+      },
+      searchOpSub: (calls, out, ago) => '호출 ' + calls + '회 · 응답 본문 ' + out + '자' + (ago ? ' · ' + ago : ''),
       cpOpSub: (calls, ago) => '체크포인트 저장 ' + calls + '건' + (ago ? ' · ' + ago : ''),
       ratioBadge: (pct) => '원본 대비 ' + pct + '%',
       callsBadge: (n) => n + '회 호출',
@@ -1258,7 +1262,7 @@
         }
         return { main: '대기 중 — 아직 기록된 TRIM 호출이 없습니다', hint: '로컬 타이머 기준 (API 실측 아님)' };
       },
-      footnote: 'ⓘ 집계 기준: 모든 수치는 TRIM 도구 호출에서 직접 기록된 로컬 값입니다(API 실제 과금과 별개). TRIM 응답 문자 수에는 refId 원문 재조회 분량이 포함됩니다. 원본 대비 응답 분량은 실제로 읽은 파일·로그만(작업당 원본 1회) 합산하며 폴더 검색과 체크포인트는 제외합니다. 실제 API 토큰 절감률·정확도·응답 시간 비교는 README와 docs/BENCHMARK.md를 참고하세요.',
+      footnote: 'ⓘ 집계 기준: 모든 수치는 TRIM 도구 호출에서 직접 기록된 로컬 값입니다(API 실제 과금과 별개). TRIM 응답 본문 문자 수는 MCP 메타데이터·래퍼를 제외한 본문만 세며 refId 원문 재조회 분량을 포함합니다. 원본 대비 응답 분량은 실제로 읽은 파일·로그(PDF·Office는 추출 텍스트 전체 기준, 작업당 1회)만 합산하며 폴더 검색과 체크포인트는 제외합니다. 실제 API 토큰 절감률·정확도·응답 시간 비교는 README와 docs/BENCHMARK.md를 참고하세요.',
     },
   };
 
@@ -1749,13 +1753,17 @@
           evidenceParts.push(...warnings.map((w) => s.humanWarn(w)));
         }
 
+        const fmtNorm = String(op.fileFormat || '').toLowerCase();
+        const isBinaryDoc = fmtNorm === 'pdf' || fmtNorm === 'xlsx' || fmtNorm === 'pptx' || fmtNorm === 'docx' || fmtNorm === 'hwpx' || fmtNorm === 'hwp';
+        const opKind = isLog ? 'log' : (isBinaryDoc ? 'doc' : 'file');
+
         const subLine = !isEst && Number(op.originalChars || 0) > 0
           ? s.measuredOpSub(
               fmtNum(op.originalChars),
               fmtNum(op.outputChars || 0),
               op.responseRatioPct != null ? op.responseRatioPct : Math.round((Number(op.outputChars || 0) / Number(op.originalChars)) * 100),
               hasFollowUp,
-              isLog,
+              opKind,
               fmtAgo(op.ts)
             )
           : (isCp ? s.cpOpSub(fmtNum(op.calls || 1), fmtAgo(op.ts)) : s.searchOpSub(fmtNum(op.calls || 1), fmtNum(op.outputChars || 0), fmtAgo(op.ts)));

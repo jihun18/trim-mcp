@@ -4582,9 +4582,11 @@ function getTrimStats(options = {}) {
     cached: false,
     firstTs: ts,
     lastTs: ts,
+    lastEventSeq: -1,
   });
 
-  for (const e of events) {
+  for (let eventIdx = 0; eventIdx < events.length; eventIdx++) {
+    const e = events[eventIdx];
     const orig = Math.max(0, Number(e.originalChars) || 0);
     const out = Math.max(0, Number(e.outputChars) || 0);
     const ts = Number(e.ts) || 0;
@@ -4709,6 +4711,7 @@ function getTrimStats(options = {}) {
       }
     }
     if (ts > group.lastTs) group.lastTs = ts;
+    group.lastEventSeq = eventIdx;
   }
 
   let totalOriginalChars = 0;
@@ -4840,7 +4843,10 @@ function getTrimStats(options = {}) {
   }
 
   const checkpoints = manageCheckpoint({ action: 'list', storePath: options.checkpointPath });
-  const recentOps = opGroups.slice(-recentLimit).reverse().map((g) => ({
+  const recentOps = [...opGroups]
+    .sort((a, b) => (b.lastTs - a.lastTs) || (b.lastEventSeq - a.lastEventSeq))
+    .slice(0, recentLimit)
+    .map((g) => ({
     tool: g.tool,
     profile: g.profile,
     target: g.target,
