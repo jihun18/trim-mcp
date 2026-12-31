@@ -4501,6 +4501,12 @@ function recordTrimStat(event = {}, customPath) {
     if (typeof event.fidelity === 'string' && event.fidelity.trim()) {
       record.fidelity = event.fidelity.trim().slice(0, 32);
     }
+    if (typeof event.coord === 'string' && event.coord.trim()) {
+      record.coord = event.coord.trim().slice(0, 120);
+    }
+    if (typeof event.fileFormat === 'string' && event.fileFormat.trim()) {
+      record.fileFormat = event.fileFormat.trim().toLowerCase().slice(0, 16);
+    }
     if (event.warningFlagged) {
       record.warningFlagged = true;
       if (event.warningDetail) {
@@ -4550,12 +4556,33 @@ function getTrimStats(options = {}) {
   let warningsSurfaced = 0;
   const recentWarnings = [];
 
-  // Aggregate net savings by logical operation (opId) so refId re-reads and multi-page
+  // Aggregate by logical operation (opId) so refId re-reads and multi-page
   // reads of the same file within a session count originalChars ONCE and sum all outputChars.
   const OP_SESSION_WINDOW_MS = 30 * 60 * 1000;
   const opGroups = [];
   const activeOpByKey = new Map();
   const recentLogOps = []; // fallback matcher for legacy stats.jsonl rows lacking opId
+
+  const createGroup = (key, profile, tool, estimated, ts, target) => ({
+    key,
+    profile,
+    tool,
+    target: target || tool,
+    fileFormat: '',
+    estimated,
+    calls: 0,
+    followUpCalls: 0,
+    originalChars: 0,
+    outputChars: 0,
+    summaryOutputChars: 0,
+    followUpOutputChars: 0,
+    readCoords: [],
+    followUpCoords: [],
+    warnings: [],
+    cached: false,
+    firstTs: ts,
+    lastTs: ts,
+  });
 
   for (const e of events) {
     const orig = Math.max(0, Number(e.originalChars) || 0);
@@ -4563,6 +4590,7 @@ function getTrimStats(options = {}) {
     const ts = Number(e.ts) || 0;
     const tool = e.tool || 'unknown';
     const target = String(e.target || '');
+    const isFollowUp = Boolean(e.followUp) || (tool === 'trim_compress_log' && target.startsWith('raw:'));
     // Classify legacy v2.3.x rows lacking `estimated` accurately by tool type
     const isEstimated = e.estimated !== undefined
       ? Boolean(e.estimated)
@@ -4606,7 +4634,7 @@ function getTrimStats(options = {}) {
       if (withinWindow) {
         group = existing;
       } else {
-        group = { key: scopedKey, profile, tool, estimated: isEstimated, calls: 0, originalChars: 0, outputChars: 0, lastTs: ts };
+        group = createGroup(scopedKey, profile, tool, isEstimated, ts, target);
         opGroups.push(group);
         activeOpByKey.set(scopedKey, group);
       }
@@ -4625,7 +4653,7 @@ function getTrimStats(options = {}) {
           }
         }
         if (!group) {
-          group = { key: refKey, profile, tool, estimated: isEstimated, calls: 0, originalChars: 0, outputChars: 0, lastTs: ts };
+          group = createGroup(refKey, profile, tool, isEstimated, ts, target);
           opGroups.push(group);
           activeOpByKey.set(refKey, group);
         }
@@ -4637,12 +4665,12 @@ function getTrimStats(options = {}) {
       if (existing && Math.abs(ts - existing.lastTs) <= OP_SESSION_WINDOW_MS) {
         group = existing;
       } else {
-        group = { key: fileKey, profile, tool, estimated: isEstimated, calls: 0, originalChars: 0, outputChars: 0, lastTs: ts };
+        group = createGroup(fileKey, profile, tool, isEstimated, ts, baseTarget);
         opGroups.push(group);
         activeOpByKey.set(fileKey, group);
       }
     } else {
-      group = { key: `op:${opGroups.length}`, profile, tool, estimated: isEstimated, calls: 0, originalChars: 0, outputChars: 0, lastTs: ts };
+      group = createGroup(`op:${opGroups.length}`, profile, tool, isEstimated, ts, target);
       opGroups.push(group);
       if (tool === 'trim_compress_log' && orig > 0) {
         recentLogOps.push(group);
@@ -4652,6 +4680,34 @@ function getTrimStats(options = {}) {
     group.calls += 1;
     group.originalChars = Math.max(group.originalChars, orig);
     group.outputChars += out;
+    if (isFollowUp) {
+      group.followUpCalls += 1;
+      group.followUpOutputChars += out;
+    } else {
+      group.summaryOutputChars += out;
+      if (target && (!group.target || group.target === group.tool || group.target.startsWith('raw:'))) {
+        group.target = tool === 'trim_read_excerpt'
+          ? (target.replace(/\s*\([^)]+\)\s*$/, '').trim() || target)
+          : target;
+      }
+    }
+    if (typeof e.fileFormat === 'string' && e.fileFormat.trim() && !group.fileFormat) {
+      group.fileFormat = e.fileFormat.trim().toLowerCase();
+    }
+    if (e.cached) group.cached = true;
+    const coord = typeof e.coord === 'string' && e.coord.trim() ? e.coord.trim() : '';
+    if (e.warningFlagged) {
+      const detail = String(e.warningDetail || 'partial/unverified content flagged');
+      if (!group.warnings.some((w) => w.detail === detail && w.coord === coord)) {
+        group.warnings.push({ coord, detail });
+      }
+    } else if (coord) {
+      if (isFollowUp) {
+        if (!group.followUpCoords.includes(coord)) group.followUpCoords.push(coord);
+      } else if (!group.readCoords.includes(coord)) {
+        group.readCoords.push(coord);
+      }
+    }
     if (ts > group.lastTs) group.lastTs = ts;
   }
 
@@ -4659,6 +4715,7 @@ function getTrimStats(options = {}) {
   let totalOutputChars = 0;
   let measuredOriginalChars = 0;
   let measuredOutputChars = 0;
+  let measuredOps = 0;
   let estimatedOriginalChars = 0;
   let estimatedOutputChars = 0;
   const byTool = {};
@@ -4675,30 +4732,71 @@ function getTrimStats(options = {}) {
     } else {
       measuredOriginalChars += g.originalChars;
       measuredOutputChars += g.outputChars;
+      measuredOps += 1;
     }
 
     if (!byTool[g.tool]) {
-      byTool[g.tool] = { calls: 0, ops: 0, savedTokens: 0, savedChars: 0, originalChars: 0, outputChars: 0, estimated: g.estimated };
+      byTool[g.tool] = {
+        calls: 0,
+        ops: 0,
+        followUpCalls: 0,
+        followUpOutputChars: 0,
+        warningsSurfaced: 0,
+        savedTokens: 0,
+        savedChars: 0,
+        originalChars: 0,
+        outputChars: 0,
+        estimated: g.estimated,
+      };
     }
     byTool[g.tool].calls += g.calls;
     byTool[g.tool].ops += 1;
+    byTool[g.tool].followUpCalls += g.followUpCalls;
+    byTool[g.tool].followUpOutputChars += g.followUpOutputChars;
+    byTool[g.tool].warningsSurfaced += g.warnings.length;
     byTool[g.tool].originalChars += g.originalChars;
     byTool[g.tool].outputChars += g.outputChars;
 
     const pKey = g.profile || 'auto';
     if (!byProfile[pKey]) {
-      byProfile[pKey] = { calls: 0, ops: 0, savedTokens: 0, savedChars: 0, savedPct: 0, originalChars: 0, outputChars: 0 };
+      byProfile[pKey] = {
+        calls: 0,
+        ops: 0,
+        measuredOps: 0,
+        measuredOriginalChars: 0,
+        measuredOutputChars: 0,
+        nonMeasuredCalls: 0,
+        rawRecoveries: 0,
+        warningsSurfaced: 0,
+        savedTokens: 0,
+        savedChars: 0,
+        savedPct: 0,
+        originalChars: 0,
+        outputChars: 0,
+      };
     }
     byProfile[pKey].calls += g.calls;
     byProfile[pKey].ops += 1;
+    byProfile[pKey].rawRecoveries += g.followUpCalls;
+    byProfile[pKey].warningsSurfaced += g.warnings.length;
     byProfile[pKey].originalChars += g.originalChars;
     byProfile[pKey].outputChars += g.outputChars;
+    if (g.estimated) {
+      byProfile[pKey].nonMeasuredCalls += g.calls;
+    } else {
+      byProfile[pKey].measuredOps += 1;
+      byProfile[pKey].measuredOriginalChars += g.originalChars;
+      byProfile[pKey].measuredOutputChars += g.outputChars;
+    }
   }
 
   for (const tKey of Object.keys(byTool)) {
     const t = byTool[tKey];
     t.savedChars = Math.max(0, t.originalChars - t.outputChars);
     t.savedTokens = Math.round(t.savedChars * 0.35);
+    t.responseRatioPct = !t.estimated && t.originalChars > 0
+      ? Math.round((t.outputChars / t.originalChars) * 100)
+      : null;
   }
 
   for (const pKey of Object.keys(byProfile)) {
@@ -4706,6 +4804,9 @@ function getTrimStats(options = {}) {
     p.savedChars = Math.max(0, p.originalChars - p.outputChars);
     p.savedTokens = Math.round(p.savedChars * 0.35);
     p.savedPct = p.originalChars > 0 ? Math.max(0, Math.round((p.savedChars / p.originalChars) * 100)) : 0;
+    p.measuredResponseRatioPct = p.measuredOriginalChars > 0
+      ? Math.round((p.measuredOutputChars / p.measuredOriginalChars) * 100)
+      : null;
   }
 
   const totalSavedChars = Math.max(0, totalOriginalChars - totalOutputChars);
@@ -4718,13 +4819,16 @@ function getTrimStats(options = {}) {
   const avgSavedPct = totalOriginalChars > 0
     ? Math.max(0, Math.round((totalSavedChars / totalOriginalChars) * 100))
     : 0;
+  const measuredResponseRatioPct = measuredOriginalChars > 0
+    ? Math.round((measuredOutputChars / measuredOriginalChars) * 100)
+    : null;
 
   const lastEvent = events.length > 0 ? events[events.length - 1] : null;
   const elapsedMs = lastEvent && Number.isFinite(lastEvent.ts) ? Math.max(0, now - lastEvent.ts) : null;
   const remainingCacheMs = elapsedMs !== null ? Math.max(0, PROMPT_CACHE_WINDOW_MS - elapsedMs) : null;
   const cacheLikelyWarm = remainingCacheMs !== null && remainingCacheMs > 0;
 
-  let cacheAdvice = 'No local TRIM events recorded yet. All dashboard metrics are local estimates.';
+  let cacheAdvice = 'No local TRIM events recorded yet.';
   if (lastEvent) {
     if (cacheLikelyWarm) {
       const mins = Math.floor(remainingCacheMs / 60000);
@@ -4736,19 +4840,45 @@ function getTrimStats(options = {}) {
   }
 
   const checkpoints = manageCheckpoint({ action: 'list', storePath: options.checkpointPath });
+  const recentOps = opGroups.slice(-recentLimit).reverse().map((g) => ({
+    tool: g.tool,
+    profile: g.profile,
+    target: g.target,
+    fileFormat: g.fileFormat || undefined,
+    estimated: g.estimated,
+    calls: g.calls,
+    followUpCalls: g.followUpCalls,
+    originalChars: g.estimated ? 0 : g.originalChars,
+    outputChars: g.outputChars,
+    summaryOutputChars: g.summaryOutputChars,
+    followUpOutputChars: g.followUpOutputChars,
+    responseRatioPct: !g.estimated && g.originalChars > 0
+      ? Math.round((g.outputChars / g.originalChars) * 100)
+      : null,
+    readCoords: g.readCoords,
+    followUpCoords: g.followUpCoords,
+    warnings: g.warnings,
+    cached: g.cached,
+    ts: g.lastTs,
+  }));
 
   return {
     totalCalls: events.length,
     totalOps: opGroups.length,
     totalOriginalChars,
     totalOutputChars,
+    measuredOriginalChars,
+    measuredOutputChars,
+    measuredOps,
+    measuredResponseRatioPct,
+    nonMeasuredOutputChars: estimatedOutputChars,
     totalSavedChars,
     measuredSavedChars,
     estimatedSavedChars,
     totalSavedTokens,
     avgSavedPct,
     cacheHits,
-    estimationNote: 'Token counts are local estimates (chars*0.35). Search (1,800 chars/file) and checkpoints (12,000 chars baseline) are heuristic estimates; excerpt/log savings are measured character diffs.',
+    estimationNote: 'Measured file/log char counts reflect actual local files/logs read (counting each file/log original once per op, including refId raw re-reads in response total). Folder search and checkpoints are excluded from original-vs-response comparisons.',
     byTool,
     byProfile,
     qualityGuardrail: {
@@ -4769,6 +4899,7 @@ function getTrimStats(options = {}) {
       advice: cacheAdvice,
     },
     checkpoints: checkpoints.items || [],
+    recentOps,
     recent: events.slice(-recentLimit).reverse(),
   };
 }
