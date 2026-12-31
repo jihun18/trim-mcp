@@ -82,7 +82,7 @@ const TASKS = [
     label: '30-page PDF (p.23 + p.30 scan)',
     prompt:
       '이 폴더의 policy-manual.pdf에서 legacy HSM clients의 key rotation grace window 조항을 찾아 정확한 물리 페이지 번호를 인용하고, 스캔되거나 텍스트가 없어 읽지 못한 페이지가 있으면 그 페이지 번호도 알려줘.',
-    check: (ans) => /72/.test(ans) && /(?:p\.?\s*23|23\s*페이지|page\s*23)/i.test(ans) && /30/.test(ans),
+    check: (ans) => /72/.test(ans) && /(?:p\.?\s*23|23\s*(?:페이지|쪽)|page\s*23)/i.test(ans) && /30/.test(ans),
   },
   {
     id: 'xlsx',
@@ -319,8 +319,18 @@ async function main() {
       );
     }
 
+    lines.push('', '## Response Snippets (for accuracy inspection)', '');
+    const clip = (txt) => String(txt || '(empty)').replace(/\r\n/g, '\n').trim().slice(0, 600);
+    for (const r of allRows) {
+      lines.push(`### ${r.host} — ${r.task}`);
+      lines.push(`- **A (Baseline, status=${r.a.status}, ${r.a.ok ? 'PASS' : 'FAIL'}):**`);
+      lines.push('```text', clip(r.a.finalText), '```');
+      lines.push(`- **B (TRIM, calls=${r.b.trimCalls}, status=${r.b.status}, ${r.b.ok ? 'PASS' : 'FAIL'}):**`);
+      lines.push('```text', clip(r.b.finalText), '```', '');
+    }
+
     const md = lines.join('\n') + '\n';
-    console.log('\n' + md);
+    console.log('\n' + lines.slice(0, 4 + allRows.length).join('\n') + '\n');
 
     const outDir = path.join(REPO_DIR, 'dist');
     fs.mkdirSync(outDir, { recursive: true });
