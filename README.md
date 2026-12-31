@@ -8,7 +8,7 @@
     <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22" />
     <img src="https://img.shields.io/badge/dependencies-0-blue" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/MCP%20tools-6-purple" alt="6 MCP Tools" />
-    <img src="https://img.shields.io/badge/tests-71%20passing-brightgreen" alt="71 Tests Passing" />
+    <img src="https://img.shields.io/badge/tests-73%20passing-brightgreen" alt="73 Tests Passing" />
     <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT License" />
   </p>
   <p><strong>Zero-dependency MCP server &amp; interactive dashboard for precision local document, code, and log reading</strong></p>
@@ -165,7 +165,7 @@ Scripted local MCP stdio comparison across 1 representative fixture per task (30
 |---|---:|---:|---:|---:|
 | **Full-Text Reference** *(assumed full PDF/PPTX/XLSX/TS + raw log)* | 5/5 PASS | — | 37,649 tok | 37,649 tok |
 | **TRIM `v2.10.0` multi-step flow** (`search`→`excerpt`→`range`, `outline`→`range`, `compress`→`refId`) | 5/5 PASS | 13 | 6,622 tok *(-82%)* | 10,473 tok *(-72%)* |
-| **TRIM `v2.14.4` direct-jump flow** (`search`→`page`/`slide`/`cellRange`, `symbol`, `filePath`→`refId`) | **5/5 PASS** | **9** | **4,215 tok (-89%)** | **8,066 tok (-79%)** |
+| **TRIM `v2.14.4` direct-jump flow** (`search`→`page`/`slide`/`cellRange`, `symbol`, `filePath`→`refId`) | **5/5 PASS** | **9** | **4,215 tok (-89% vs. ref / -36% vs. multi-step)** | **8,066 tok (-79%)** |
 
 ```bash
 npm run bench
@@ -179,7 +179,7 @@ npm run bench
 
 ## Test & Changelog
 
-71 automated tests covering PDF engines (`auto`/Poppler & `builtin`), native OOXML (`DOCX`/`PPTX`/`XLSX` including direct `slide` & `sheet`/`cellRange` reads, missing-slide preservation, unverified-order guard, bounded continuation, strict `maxChars` cap) & `HWPX`/`HWP` parsers, JS/TS symbol lexer, CLI log compression + `refId` recovery, `filePath` security guards, dashboard per-op & per-app net aggregation, Windows Claude Desktop v19/MSIX installer paths, `.mcpb` bundle build/boot E2E, and cross-platform CI (Linux Node 22/24 & Windows Node 22).
+73 automated tests covering PDF engines (`auto`/Poppler & `builtin`), native OOXML (`DOCX`/`PPTX`/`XLSX` including direct `slide` & `sheet`/`cellRange` reads, missing-slide preservation, unverified-order guard, bounded continuation, strict `maxChars` cap) & `HWPX`/`HWP` parsers, JS/TS symbol lexer, CLI log compression + `refId` recovery, `filePath` security guards, dashboard per-op & per-app net aggregation, Windows Claude Desktop v19/MSIX installer paths, `.mcpb` bundle build/boot E2E, and cross-platform CI (Linux Node 22/24 & Windows Node 22).
 
 ```bash
 node --test trim-mcp.test.js

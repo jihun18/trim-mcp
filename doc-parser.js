@@ -626,8 +626,15 @@ function formatXlsxTemporalValue(serial, kind, is1904) {
     return `${hh}:${mm}:${ss}`;
   }
   // Standard 1900 Excel date system includes Lotus 1-2-3 leap-year bug (serial 60 = 1900-02-29)
-  const epochOffset = is1904 ? 24107 : (intDays + carryDay >= 60 ? 25569 : 25568);
-  const utcMs = (intDays + carryDay - epochOffset) * 86400000;
+  const effectiveDays = intDays + carryDay;
+  if (!is1904 && effectiveDays === 60) {
+    if (kind === 'datetime' || secOfDay > 0) {
+      return `1900-02-29 ${hh}:${mm}:${ss}`;
+    }
+    return '1900-02-29';
+  }
+  const epochOffset = is1904 ? 24107 : (effectiveDays > 60 ? 25569 : 25568);
+  const utcMs = (effectiveDays - epochOffset) * 86400000;
   const d = new Date(utcMs);
   if (Number.isNaN(d.getTime())) return null;
   const yyyy = String(d.getUTCFullYear()).padStart(4, '0');
