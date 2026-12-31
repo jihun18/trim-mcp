@@ -6540,31 +6540,61 @@ test('XLSX 1900 date system distinguishes serial 59 (1900-02-28), serial 60 (190
   assert.ok(parsed.text.includes('A5=61\tB5=1900-03-01'), `Expected serial 61 -> 1900-03-01:\n${parsed.text}`);
 });
 
-test('pytest summary includes failing line preview with exact raw line number while preserving full traceback refId span', () => {
+test('pytest summary includes verbatim ANSI-stripped > and E failure lines (indentation & trailing spaces preserved) with refId fallback', () => {
   const { buildBenchmarkLargePytestLog } = require('./scripts/benchmark');
   const raw = buildBenchmarkLargePytestLog();
   const res = compressLogText(raw);
   assert.equal(res.mode, 'cli-pytest');
   assert.equal(res.partialParse, false);
+  assert.equal(res.verbatimFailureLinesIncluded, 2);
   assert.ok(res.refId, 'expected refId for raw log recovery');
 
-  // 1) Single-frame failure includes exact `>` assertion preview and exact 1-based raw line number
-  const singleM = res.text.match(/test_divide_zero[^\n]*\| failing line preview \(raw L(\d+)\): > assert result == 4 \[traceback raw L(\d+)-L(\d+)\]/);
-  assert.ok(singleM, `Expected failing line preview + raw L# for test_divide_zero:\n${res.text}`);
-  const failLineNo = Number(singleM[1]);
-  const singleRaw = readCachedLogRange(res.refId, failLineNo, failLineNo);
-  assert.ok(singleRaw.text.includes('assert result == 4'), `Expected raw L${failLineNo} to contain assert result == 4:\n${singleRaw.text}`);
+  // 1) Default (<=5 failures): exact `>` and `E` lines with preserved indentation and external raw line numbers
+  assert.ok(
+    res.text.includes('[verbatim raw L1722-L1723, ANSI-stripped, indentation & trailing spaces preserved]:\n>       assert result == 4\nE       assert 5.0 == 4'),
+    `Expected verbatim L1722-L1723 block for test_divide_zero:\n${res.text}`
+  );
+  assert.ok(res.text.includes('use refId only for full multi-frame traceback or surrounding context'), res.text);
 
-  // 2) Multi-frame failure includes deepest failing line preview AND full multi-frame refId span
-  const multiM = res.text.match(/test_expired_jwt[^\n]*\| failing line preview \(raw L(\d+)\): > raise ValueError\('Token expired at 2026-01-01'\) \[traceback raw L(\d+)-L(\d+)\]/);
-  assert.ok(multiM, `Expected failing line preview + full traceback span for test_expired_jwt:\n${res.text}`);
-  const tbStart = Number(multiM[2]);
-  const tbEnd = Number(multiM[3]);
-  const fullTb = readCachedLogRange(res.refId, tbStart, tbEnd);
+  // 2) Multi-frame failure includes deepest verbatim `>`/`E` block AND full multi-frame refId span
+  const multiM = res.text.match(/test_expired_jwt[^\n]*\[traceback raw L(\d+)-L(\d+)\]/);
+  assert.ok(multiM, `Expected full traceback span for test_expired_jwt:\n${res.text}`);
+  assert.ok(
+    res.text.includes("[verbatim raw L1740-L1741, ANSI-stripped, indentation & trailing spaces preserved]:\n>           raise ValueError('Token expired at 2026-01-01')\nE           ValueError: Token expired at 2026-01-01"),
+    res.text
+  );
+  const fullTb = readCachedLogRange(res.refId, Number(multiM[1]), Number(multiM[2]));
   assert.ok(fullTb.text.includes('verify_token(token)') && fullTb.text.includes('decode_claims(token)') && fullTb.text.includes('jwt_validator.py:92'), fullTb.text);
 
-  // 3) Very long `>` source line is safely capped at 160 chars
-  const longExpr = 'assert ' + 'x'.repeat(220) + ' == 1';
+  // 3) Trailing spaces are preserved verbatim on `>` and `E` lines
+  const trailingLog = [
+    '============================= test session starts ==============================',
+    '=================================== FAILURES ===================================',
+    '_______________________________ test_whitespace ________________________________',
+    '',
+    '    def test_whitespace():',
+    '>       assert msg == "ok"   ',
+    'E       AssertionError: trailing   ',
+    '',
+    'tests/test_ws.py:6: AssertionError',
+    '=========================== short test summary info ============================',
+    'FAILED tests/test_ws.py::test_whitespace - AssertionError: trailing',
+    '============================== 1 failed in 0.05s ===============================',
+  ].join('\n');
+  const wsRes = compressLogText(trailingLog);
+  assert.ok(
+    wsRes.text.includes('\n>       assert msg == "ok"   \nE       AssertionError: trailing   \n'),
+    `Expected preserved indentation and trailing spaces:\n${JSON.stringify(wsRes.text)}`
+  );
+
+  // 4) includeFailureLines: false falls back to compact failing line preview
+  const noVerb = compressLogText(raw, 80, { includeFailureLines: false });
+  assert.equal(noVerb.verbatimFailureLinesIncluded, 0);
+  assert.ok(noVerb.text.includes('failing line preview (raw L1722): > assert result == 4'), noVerb.text);
+  assert.ok(!noVerb.text.includes('[verbatim raw'), noVerb.text);
+
+  // 5) Oversized >1200-char failure block safely falls back to capped failing line preview + refId
+  const longExpr = 'assert ' + 'x'.repeat(1300) + ' == 1';
   const longPytest = [
     '============================= test session starts ==============================',
     '=================================== FAILURES ===================================',
@@ -6580,6 +6610,7 @@ test('pytest summary includes failing line preview with exact raw line number wh
     '============================== 1 failed in 0.10s ===============================',
   ].join('\n');
   const longRes = compressLogText(longPytest);
+  assert.equal(longRes.verbatimFailureLinesIncluded, 0);
   const capM = longRes.text.match(/failing line preview \(raw L6\): > ([^\n]+?) \[traceback raw/);
   assert.ok(capM, `Expected capped failing line preview at raw L6:\n${longRes.text}`);
   assert.ok(capM[1].length <= 160 && capM[1].endsWith('...'), `Expected <=160 chars ending in ..., got len=${capM[1].length}`);

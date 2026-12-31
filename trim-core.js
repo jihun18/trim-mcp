@@ -3538,6 +3538,7 @@ function extractPytestReason(blockLines, blockBodyStartLine = 0) {
   let locReason = null;
   let failingLine = null;
   let failingRawLine = 0;
+  let lastGtIdx = -1;
   for (let idx = 0; idx < blockLines.length; idx++) {
     const raw = blockLines[idx];
     const em = raw.match(/^E\s+(.+)$/);
@@ -3547,6 +3548,7 @@ function extractPytestReason(blockLines, blockBodyStartLine = 0) {
     }
     const gm = raw.match(/^>\s+(.+)$/);
     if (gm) {
+      lastGtIdx = idx;
       const code = gm[1].trim();
       if (code) {
         failingLine = code.length > 160 ? `${code.slice(0, 157)}...` : code;
@@ -3558,6 +3560,25 @@ function extractPytestReason(blockLines, blockBodyStartLine = 0) {
     if (lm) {
       location = `${lm[1]}:${lm[2]}`;
       locReason = lm[3].trim();
+    }
+  }
+
+  let verbatimLines = null;
+  let verbatimStartLine = 0;
+  let verbatimEndLine = 0;
+  if (lastGtIdx !== -1) {
+    const collected = [blockLines[lastGtIdx]];
+    for (let j = lastGtIdx + 1; j < blockLines.length; j++) {
+      if (/^E(?:\s|$)/.test(blockLines[j])) {
+        collected.push(blockLines[j]);
+      } else {
+        break;
+      }
+    }
+    verbatimLines = collected;
+    if (blockBodyStartLine > 0) {
+      verbatimStartLine = blockBodyStartLine + lastGtIdx;
+      verbatimEndLine = verbatimStartLine + collected.length - 1;
     }
   }
 
@@ -3576,10 +3597,18 @@ function extractPytestReason(blockLines, blockBodyStartLine = 0) {
     const fallback = blockLines.find((l) => /(?:Error|Exception|AssertionError|FAILED|ImportError|SyntaxError):/i.test(l));
     if (fallback) reason = fallback.trim();
   }
-  return { reason: reason || '(see traceback via refId)', location, failingLine, failingRawLine };
+  return {
+    reason: reason || '(see traceback via refId)',
+    location,
+    failingLine,
+    failingRawLine,
+    verbatimLines,
+    verbatimStartLine,
+    verbatimEndLine,
+  };
 }
 
-function tryCompressPytestOutput(rawInput, maxLines = 80) {
+function tryCompressPytestOutput(rawInput, maxLines = 80, options = {}) {
   const clean = String(rawInput || '').replace(ANSI_RE, '').replace(/\r\n/g, '\n');
   const lines = clean.split('\n');
   const limit = Math.max(20, Math.min(300, Number(maxLines) || 80));
@@ -3681,7 +3710,15 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
       end -= 1;
     }
     const blockBody = lines.slice(currentBlock.rawStartLine, end);
-    const { reason, location, failingLine, failingRawLine } = extractPytestReason(blockBody, currentBlock.rawStartLine + 1);
+    const {
+      reason,
+      location,
+      failingLine,
+      failingRawLine,
+      verbatimLines,
+      verbatimStartLine,
+      verbatimEndLine,
+    } = extractPytestReason(blockBody, currentBlock.rawStartLine + 1);
     const title = currentBlock.title;
     if (currentBlock.section === 'ERRORS') {
       const isCollection = /^ERROR\s+collecting\s+/i.test(title);
@@ -3695,6 +3732,9 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
         reason,
         failingLine,
         failingRawLine,
+        verbatimLines,
+        verbatimStartLine,
+        verbatimEndLine,
         rawStartLine: currentBlock.rawStartLine,
         rawEndLine: Math.max(currentBlock.rawStartLine, end),
       });
@@ -3705,6 +3745,9 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
         reason,
         failingLine,
         failingRawLine,
+        verbatimLines,
+        verbatimStartLine,
+        verbatimEndLine,
         rawStartLine: currentBlock.rawStartLine,
         rawEndLine: Math.max(currentBlock.rawStartLine, end),
       });
@@ -3869,6 +3912,14 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
     outLines.push(`! ${interruptedNote} [raw L${interruptedLine}]`);
   }
 
+  const VERBATIM_CHAR_BUDGET = 1200;
+  const optInclude = options && options.includeFailureLines;
+  const shouldIncludeVerbatim =
+    optInclude === true || (optInclude !== false && (failures.length + errors.length) <= 5);
+  let verbatimBudgetUsed = 0;
+  let verbatimIncludedCount = 0;
+  let verbatimOmittedForBudget = false;
+
   const omittedItems = [];
   const emitGroup = (title, items, formatItem) => {
     if (items.length === 0) return;
@@ -3884,7 +3935,12 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
         omittedItems.push(...items.slice(k));
         break;
       }
-      outLines.push(formatItem(items[k]));
+      const formatted = formatItem(items[k], slotsLeft);
+      if (Array.isArray(formatted)) {
+        outLines.push(...formatted);
+      } else {
+        outLines.push(formatted);
+      }
     }
   };
 
@@ -3894,18 +3950,37 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
     return ` | failing line preview${lineTag}: > ${item.failingLine}`;
   };
 
-  emitGroup('COLLECTION / SETUP ERRORS', errors, (e) => {
+  const formatItemWithVerbatim = (headerBase, item, slotsLeft) => {
+    const span = formatRawSpan(item.rawStartLine, item.rawEndLine);
+    if (shouldIncludeVerbatim && Array.isArray(item.verbatimLines) && item.verbatimLines.length > 0) {
+      const blockChars = item.verbatimLines.reduce((sum, l) => sum + l.length + 1, 0);
+      const neededLines = 2 + item.verbatimLines.length; // header + raw-line label + verbatim lines
+      const reserveForNote = verbatimIncludedCount === 0 ? 1 : 0;
+      if (verbatimBudgetUsed + blockChars <= VERBATIM_CHAR_BUDGET && neededLines + reserveForNote <= slotsLeft) {
+        verbatimBudgetUsed += blockChars;
+        verbatimIncludedCount += 1;
+        const vSpan = formatRawSpan(item.verbatimStartLine, item.verbatimEndLine);
+        return [
+          `${headerBase} [traceback raw ${span}]`,
+          `  [verbatim raw ${vSpan}, ANSI-stripped, indentation & trailing spaces preserved]:`,
+          ...item.verbatimLines,
+        ];
+      }
+      verbatimOmittedForBudget = true;
+    }
+    return `${headerBase}${formatFailingSource(item)} [traceback raw ${span}]`;
+  };
+
+  emitGroup('COLLECTION / SETUP ERRORS', errors, (e, slotsLeft) => {
     const label = e.nodeId || e.name;
     const loc = e.location ? ` (${e.location})` : '';
-    const span = formatRawSpan(e.rawStartLine, e.rawEndLine);
-    return `  [${e.subtype}] ${label}${loc}: ${e.reason}${formatFailingSource(e)} [traceback raw ${span}]`;
+    return formatItemWithVerbatim(`  [${e.subtype}] ${label}${loc}: ${e.reason}`, e, slotsLeft);
   });
 
-  emitGroup('FAILURES', failures, (f) => {
+  emitGroup('FAILURES', failures, (f, slotsLeft) => {
     const label = f.nodeId || f.name;
     const loc = f.location ? ` (${f.location})` : '';
-    const span = formatRawSpan(f.rawStartLine, f.rawEndLine);
-    return `  ${label}${loc}: ${f.reason}${formatFailingSource(f)} [traceback raw ${span}]`;
+    return formatItemWithVerbatim(`  ${label}${loc}: ${f.reason}`, f, slotsLeft);
   });
 
   emitGroup('XPASSED', xpassedItems, (x) => {
@@ -3916,6 +3991,13 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
   if (omittedItems.length > 0) {
     const omRanges = omittedItems.map((it) => [it.rawStartLine || it.rawLine, it.rawEndLine || it.rawLine]);
     outLines.push(`... [${omittedItems.length} more pytest failures/errors omitted, raw ${formatRawSpans(omRanges, lines)}] ...`);
+  }
+
+  if (verbatimIncludedCount > 0 && outLines.length < effectiveLimit) {
+    const budgetSuffix = verbatimOmittedForBudget ? ' (additional blocks exceeded 1200-char budget; use refId)' : '';
+    outLines.push(
+      `Note: exact ANSI-stripped failing > and E lines are already included verbatim above (indentation & trailing spaces preserved); use refId only for full multi-frame traceback or surrounding context.${budgetSuffix}`
+    );
   }
 
   if (extraNonPytestLines.length > 0) {
@@ -3940,6 +4022,7 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
     reportedFailedCount: reportedFailed,
     reportedErrorCount: reportedErrors,
     partialParse: countMismatch,
+    verbatimFailureLinesIncluded: verbatimIncludedCount,
     savedPct,
     mode: 'cli-pytest',
   };
@@ -3974,7 +4057,7 @@ function compressLogText(logText, maxLines = 80, options = {}) {
   const eslintCompact = tryCompressEslintOutput(rawInput, maxLines);
   if (eslintCompact) return attachCache(eslintCompact);
 
-  const pytestCompact = tryCompressPytestOutput(rawInput, maxLines);
+  const pytestCompact = tryCompressPytestOutput(rawInput, maxLines, options);
   if (pytestCompact) return attachCache(pytestCompact);
 
   const raw = rawInput.replace(ANSI_RE, '').replace(/\r\n/g, '\n');

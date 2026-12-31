@@ -258,6 +258,10 @@ function buildToolsForProfile(profile) {
           endLine: { type: 'number', description: '1-based end line of original raw log (with refId).' },
           charOffset: { type: 'number', description: '0-based char offset within startLine to continue reading a truncated long line (with refId).' },
           maxChars: { type: 'number', description: 'Max output chars when reading raw lines via refId (default 12000, max 24000).' },
+          includeFailureLines: {
+            type: 'boolean',
+            description: 'Include verbatim ANSI-stripped pytest > and E failure lines (default true for <=5 failures within 1200 chars).',
+          },
         },
       },
     },
@@ -662,9 +666,13 @@ function handleRequest(req) {
           textResult = formatToolOutput(activeProfile, 'log', meta, res.text);
         } else {
           const maxLines = args.maxLines !== undefined ? args.maxLines : activeProfile.defaultLogLines;
+          const compressOpts = {};
+          if (args.includeFailureLines !== undefined) {
+            compressOpts.includeFailureLines = Boolean(args.includeFailureLines);
+          }
           const res = hasFilePath
-            ? compressLogFile(args.filePath, maxLines, { allowedRoots: cliAllowedRoots })
-            : compressLogText(String(args.text), maxLines);
+            ? compressLogFile(args.filePath, maxLines, { allowedRoots: cliAllowedRoots, ...compressOpts })
+            : compressLogText(String(args.text), maxLines, compressOpts);
           const originalChars = hasFilePath ? res.originalChars : String(args.text).length;
           const modeLabel =
             res.mode === 'lossless-json' ? 'json-array'
