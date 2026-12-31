@@ -834,7 +834,7 @@
       <div class="kpi-card accent-blue">
         <div class="kpi-label" id="lblResponseChars">TRIM Response Body Chars</div>
         <div class="kpi-value" id="kpiResponseChars">0</div>
-        <div class="kpi-sub" id="kpiResponseSub">0 measured files/logs · 0 other</div>
+        <div class="kpi-sub" id="kpiResponseSub">0 chars from file/log reads</div>
       </div>
       <div class="kpi-card accent-green">
         <div class="kpi-label" id="lblRawRereads">Raw Re-reads</div>
@@ -985,7 +985,7 @@
       lblCalls: 'Tool Calls',
       kpiCallsSub: (ops, hits) => ops + ' ops · ' + hits + ' file cache hits',
       lblResponseChars: 'TRIM Response Body Chars',
-      kpiResponseSub: (m, other) => other > 0 ? (m + ' measured files/logs · ' + other + ' search/other') : (m + ' measured files/logs'),
+      kpiResponseSub: (m, other) => other ? (m + ' chars from file/log reads · ' + other + ' chars search/other') : (m + ' chars from file/log reads'),
       lblRawRereads: 'Raw Re-reads',
       lblRawRereadsSub: 'refId raw range re-reads',
       lblWarnings: 'Warnings Surfaced',
@@ -1133,7 +1133,7 @@
       lblCalls: '도구 호출',
       kpiCallsSub: (ops, hits) => ops + '개 작업 · 파일 캐시 적중 ' + hits + '회',
       lblResponseChars: 'TRIM 응답 본문 문자 수',
-      kpiResponseSub: (m, other) => other > 0 ? ('실측 파일·로그 ' + m + '자 · 검색/기타 ' + other + '자') : ('실측 파일·로그 ' + m + '자'),
+      kpiResponseSub: (m, other) => other ? ('실측 파일·로그 ' + m + '자 · 검색/기타 ' + other + '자') : ('실측 파일·로그 ' + m + '자'),
       lblRawRereads: '원문 재조회',
       lblRawRereadsSub: 'refId로 원문 범위 다시 읽은 횟수',
       lblWarnings: '경고 전달',
