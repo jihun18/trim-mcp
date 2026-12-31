@@ -63,3 +63,22 @@ node scripts/benchmark.js --json
    - **Path A (`320 tok`, `-91%`)** executes the real `trim_compress_log({ filePath })` → `trim_compress_log({ refId })` RPC flow, including all JSON-RPC argument and response tokens (server reads & compresses the log file from disk before raw text enters context).
    - **Path B (`4,171 tok`, `+20%` on turn 1)** executes the real `trim_compress_log({ text })` → `trim_compress_log({ refId })` RPC flow, including the JSON-serialized raw `text` argument when the model itself pastes a raw log into context. In that case, turn 1 costs more than raw paste; savings accrue only if the raw log is dropped or avoided on subsequent turns.
 4. **No universal break-even rule**: This benchmark tests one representative fixture per task. Actual break-even depends on line length, how much excerpt/code needs to be read, how many follow-up `range`/`refId` calls occur, and how many tasks share the session's fixed `~1,560–1,732 est. token` instructions + schema cost.
+
+---
+
+## 3. Live Real-API A/B Measurements (`scripts/live-ab-bench.js`, Windows)
+
+Unlike the scripted local estimates above, `node scripts/live-ab-bench.js` runs **real provider-billed API sessions** (`codex exec --json` and `agy --output-format stream-json --dangerously-skip-permissions --print`) on identical plain natural-language prompts (zero tool names mentioned) comparing **A (Baseline, TRIM disabled)** vs. **B (TRIM + `AGENTS.md` enabled)**:
+
+| Host | Task | Baseline Real API Total (in/out) | TRIM Real API Total (in/out) | Real API Delta | Wall Time (A → B) | Accuracy (A / B) |
+|---|---|---:|---:|---:|---:|---:|
+| **Codex CLI** | 30-page PDF (`p.23` + `p.30` scan) | `117,309` (`116,695` / `614`) | `62,831` (`62,493` / `338`) | **-46%** | `32.1s → 19.4s` | **PASS / PASS** |
+| **Codex CLI** | 2-sheet XLSX (`Sales!A142` + `36:00:00`) | `101,665` (`101,082` / `583`) | `83,504` (`83,244` / `260`) | **-18%** | `30.3s → 16.2s` | **PASS / PASS** |
+| **Codex CLI** | 160-line short `pytest` log | `41,018` (`40,654` / `364`) | `83,532` (`83,133` / `399`) | `+104%` | `14.7s → 19.3s` | **PASS / PASS** |
+| **Antigravity CLI** | 30-page PDF (`p.23` + `p.30` scan) | `36,460` (`33,857` / `2,603`) | `26,322` (`24,196` / `2,126`) | **-28%** | `36.3s → 35.3s` | **PASS / PASS** |
+| **Antigravity CLI** | 2-sheet XLSX (`Sales!A142` + `36:00:00`) | `16,002` *(exited `status=3`)* | `26,843` (`24,951` / `1,892`) | *Baseline failed* | `14.0s → 32.9s` | **FAIL / PASS** |
+| **Antigravity CLI** | 160-line short `pytest` log | `22,854` (`20,895` / `1,959`) | `26,499` (`24,651` / `1,848`) | `+16%` | `23.1s → 30.1s` | **PASS / PASS** |
+
+**Key Takeaways from Real-API A/B Testing:**
+1. **Large/Office documents (PDF & XLSX)** show strong real-API savings and speedups (**-18% to -46%** real API tokens, up to **1.9× faster** on Codex, and resolving Antigravity's baseline XLSX failure with exact `Sales!C142`/`Sales!D142` `36:00:00` citations).
+2. **Short logs (`<= 250` lines)** can cost *more* total API tokens when a `compress` + `refId` two-turn round-trip adds an extra host system-prompt turn (`~20K` tokens/turn on Codex). Based on this measurement, TRIM's auto-use rules (`rules/AGENTS.md`, `skills/trim-token-saver/SKILL.md`, `install.js`) now recommend `trim_compress_log` for **large logs (`> 250 lines`)** and direct single-turn reads for short logs.
