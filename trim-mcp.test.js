@@ -5083,10 +5083,14 @@ test('v2.12.1 dashboard UI includes valid Korean/English i18n toggle without alt
   assert.ok(html.includes('id="langBtn"'), 'dashboard must expose language toggle button');
   assert.ok(html.includes('일부 파일 미집계'), 'Korean i18n must include partial-count label');
   assert.ok(html.includes('some files not counted'), 'English i18n must preserve partial-count label');
-  assert.ok(html.includes('절감 토큰 (로컬 추정)'), 'Korean i18n must translate KPI labels');
-  assert.ok(html.includes('어디서 토큰을 아꼈나요?') && html.includes('Where Tokens Were Saved'), 'bilingual savings breakdown heading');
-  assert.ok(html.includes('원본 분량 (작업당 1회)') && html.includes('Original (1×/op)'), 'bilingual per-op before/after comparison bars');
-  assert.ok(html.includes('품질 보호 현황') && html.includes('Quality Guardrail'), 'bilingual quality guardrail panel');
+  assert.ok(html.includes('도구 호출') && html.includes('Tool Calls'), 'bilingual Tool Calls KPI label');
+  assert.ok(html.includes('TRIM 응답 본문 문자 수') && html.includes('TRIM Response Body Chars'), 'bilingual TRIM Response Body Chars KPI label');
+  assert.ok(html.includes('원문 재조회') && html.includes('Raw Re-reads'), 'bilingual Raw Re-reads KPI label');
+  assert.ok(html.includes('경고 전달') && html.includes('Warnings Surfaced'), 'bilingual Warnings Surfaced KPI label');
+  assert.ok(html.includes('도구별 기록') && html.includes('Activity by Tool'), 'bilingual tool breakdown heading');
+  assert.ok(html.includes('원본 / 추출 텍스트 전체 (작업당 1회)') && html.includes('Original / Extracted Text (1×/op)'), 'bilingual measured original/extracted text comparison bars');
+  assert.ok(html.includes('추출 텍스트 전체 ') && html.includes('Full extracted text '), 'bilingual PDF/Office extracted text label');
+  assert.ok(html.includes('확인된 읽기 · 경고 기록') && html.includes('Verified Reads & Warnings'), 'bilingual verified reads & warnings panel');
   assert.ok(html.includes('원문 범위 읽기') && html.includes('기록된 경고 없음'), 'honest Korean quality labels');
   assert.ok(html.includes('통계 초기화') && html.includes('Reset Stats') && html.includes('confirmResetBtn'), 'two-step stats reset confirmation');
   assert.ok(html.includes('trim_dashboard_lang'), 'dashboard must persist user language selection when storage is available');
@@ -5463,7 +5467,7 @@ test('v2.12.7 byProfile per-AI-app net savings isolates operations by host app a
     assert.equal(stats.byProfile.antigravity.savedPct, 80);
 
     const html = fs.readFileSync(path.join(__dirname, 'ui', 'dashboard.html'), 'utf8');
-    assert.ok(html.includes('앱별 절감 현황') && html.includes('Savings by AI App'), 'dashboard must include bilingual per-app section');
+    assert.ok(html.includes('앱별 기록') && html.includes('Activity by AI App'), 'dashboard must include bilingual per-app section');
     assert.ok(html.includes('data.byProfile'), 'dashboard must render byProfile data');
     const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
     assert.ok(scriptMatch);
@@ -6668,4 +6672,190 @@ test('pytest opt-in includeTracebacks returns full verbatim tracebacks within 40
   assert.ok(hugeSpanM, `Expected traceback raw span for oversized test_huge_tb:\n${bigRes.text}`);
   const hugeRecovered = readCachedLogRange(bigRes.refId, Number(hugeSpanM[1]), Number(hugeSpanM[2]));
   assert.ok(hugeRecovered.text.includes('frame_0 =') && hugeRecovered.text.includes('frame_59 ='), hugeRecovered.text);
+});
+
+test('dashboard factual metrics: excludes estimated search/checkpoint baselines from measured totals, includes refId re-reads in response total, and never fabricates legacy coords', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-dash-factual-'));
+  const statsPath = path.join(tmpDir, 'stats.jsonl');
+  const cpPath = path.join(tmpDir, 'checkpoints.json');
+  try {
+    // 1) Legacy row with NO coord, NO fileFormat, NO warningFlagged
+    fs.writeFileSync(
+      statsPath,
+      JSON.stringify({
+        ts: Date.now() - 50000,
+        tool: 'trim_read_excerpt',
+        profile: 'claude',
+        target: 'legacy-notes.txt (excerpt)',
+        originalChars: 4000,
+        outputChars: 500,
+        savedChars: 3500,
+        savedTokens: 1225,
+        savedPct: 88,
+        cached: false,
+        estimated: false,
+      }) + '\n',
+      'utf8'
+    );
+
+    // 2) Measured log compression (339 chars) + refId raw re-read (765 chars) on 7,008-char log
+    recordTrimStat({
+      tool: 'trim_compress_log',
+      profile: 'chatgpt',
+      target: 'pytest-ci.log (pytest)',
+      opId: 'log:ref99',
+      originalChars: 7008,
+      outputChars: 339,
+      savedPct: 95,
+      estimated: false,
+      fidelity: 'recoverable',
+    }, statsPath);
+    recordTrimStat({
+      tool: 'trim_compress_log',
+      profile: 'chatgpt',
+      target: 'raw:ref99',
+      opId: 'log:ref99',
+      coord: 'L138-L145',
+      followUp: true,
+      originalChars: 7008,
+      outputChars: 765,
+      savedPct: 0,
+      cached: true,
+      estimated: false,
+      fidelity: 'raw-recovery',
+    }, statsPath);
+
+    // 3) PDF p.23 read + p.30 scan warning on same file op
+    recordTrimStat({
+      tool: 'trim_read_excerpt',
+      profile: 'claude',
+      target: 'policy.pdf (page)',
+      opId: 'file:pdf1:50000',
+      coord: 'p.23',
+      fileFormat: 'pdf',
+      originalChars: 50000,
+      outputChars: 800,
+      savedPct: 98,
+      estimated: false,
+      fidelity: 'verbatim',
+    }, statsPath);
+    recordTrimStat({
+      tool: 'trim_read_excerpt',
+      profile: 'claude',
+      target: 'policy.pdf (page)',
+      opId: 'file:pdf1:50000',
+      coord: 'p.30',
+      fileFormat: 'pdf',
+      originalChars: 50000,
+      outputChars: 120,
+      savedPct: 0,
+      estimated: false,
+      fidelity: 'partial-warning',
+      warningFlagged: true,
+      warningDetail: 'pdf-no-text-layer-ocr-needed:pages=30',
+    }, statsPath);
+
+    // 4) Excel Sales!A140:D145 read
+    recordTrimStat({
+      tool: 'trim_read_excerpt',
+      profile: 'chatgpt',
+      target: 'q4.xlsx (xlsx-range)',
+      opId: 'file:xlsx1:10000',
+      coord: 'Sales!A140:D145',
+      fileFormat: 'xlsx',
+      originalChars: 10000,
+      outputChars: 288,
+      savedPct: 97,
+      estimated: false,
+      fidelity: 'verbatim',
+    }, statsPath);
+
+    // 5) Estimated search & checkpoint calls (must NEVER enter measuredOriginalChars/measuredOutputChars)
+    recordTrimStat({
+      tool: 'trim_search_files',
+      profile: 'chatgpt',
+      target: 'workspace',
+      originalChars: 18000,
+      outputChars: 420,
+      savedPct: 98,
+      estimated: true,
+    }, statsPath);
+    recordTrimStat({
+      tool: 'trim_checkpoint',
+      profile: 'claude',
+      target: 'save:cp1',
+      originalChars: 12000,
+      outputChars: 250,
+      savedPct: 98,
+      estimated: true,
+    }, statsPath);
+
+    const stats = getTrimStats({ statsPath, checkpointPath: cpPath });
+
+    // Measured totals MUST include only legacy(4000->500) + log(7008->339+765) + pdf(50000->800+120) + xlsx(10000->288)
+    assert.equal(stats.measuredOriginalChars, 4000 + 7008 + 50000 + 10000);
+    assert.equal(stats.measuredOutputChars, 500 + 339 + 765 + 800 + 120 + 288);
+    assert.equal(stats.nonMeasuredOutputChars, 420 + 250);
+    assert.equal(stats.totalOutputChars, stats.measuredOutputChars + stats.nonMeasuredOutputChars);
+    assert.equal(stats.measuredOps, 4);
+    assert.equal(stats.qualityGuardrail.rawRecoveries, 1);
+    assert.equal(stats.qualityGuardrail.warningsSurfaced, 1);
+
+    // Verify recentOps factual details
+    const logOp = stats.recentOps.find((o) => o.tool === 'trim_compress_log');
+    assert.ok(logOp);
+    assert.equal(logOp.originalChars, 7008);
+    assert.equal(logOp.summaryOutputChars, 339);
+    assert.equal(logOp.followUpOutputChars, 765);
+    assert.equal(logOp.outputChars, 1104);
+    assert.equal(logOp.responseRatioPct, 16);
+    assert.deepEqual(logOp.followUpCoords, ['L138-L145']);
+
+    const pdfOp = stats.recentOps.find((o) => o.fileFormat === 'pdf');
+    assert.ok(pdfOp);
+    assert.deepEqual(pdfOp.readCoords, ['p.23']);
+    assert.equal(pdfOp.warnings.length, 1);
+    assert.equal(pdfOp.warnings[0].detail, 'pdf-no-text-layer-ocr-needed:pages=30');
+
+    const xlsxOp = stats.recentOps.find((o) => o.fileFormat === 'xlsx');
+    assert.ok(xlsxOp);
+    assert.deepEqual(xlsxOp.readCoords, ['Sales!A140:D145']);
+
+    // Search & checkpoint ops must expose originalChars=0 and responseRatioPct=null (no fabricated baselines)
+    const searchOp = stats.recentOps.find((o) => o.tool === 'trim_search_files');
+    const cpOp = stats.recentOps.find((o) => o.tool === 'trim_checkpoint');
+    assert.equal(searchOp.originalChars, 0);
+    assert.equal(searchOp.responseRatioPct, null);
+    assert.equal(cpOp.originalChars, 0);
+    assert.equal(cpOp.responseRatioPct, null);
+
+    // Legacy row must NOT have fabricated coords, format, or warnings
+    const legacyOp = stats.recentOps.find((o) => o.target === 'legacy-notes.txt');
+    assert.ok(legacyOp);
+    assert.deepEqual(legacyOp.readCoords, []);
+    assert.deepEqual(legacyOp.followUpCoords, []);
+    assert.deepEqual(legacyOp.warnings, []);
+    assert.equal(legacyOp.fileFormat, undefined);
+
+    // Dashboard HTML must NOT contain removed hero/conversion labels
+    const html = fs.readFileSync(path.join(__dirname, 'ui', 'dashboard.html'), 'utf8');
+    for (const forbidden of ['절감 토큰', '순절감률', '200K 대화창', 'A4 약', '200K chats', 'A4 pages', '자동 도구 호출', 'Auto Tool Calls']) {
+      assert.ok(!html.includes(forbidden), `dashboard.html must not contain removed metric label: ${forbidden}`);
+    }
+
+    // 6) recentOps must sort by last activity timestamp descending (A compress -> B compress -> A refId puts A first)
+    const orderStatsPath = path.join(tmpDir, 'order-stats.jsonl');
+    const t0 = Date.now() - 10000;
+    const orderRows = [
+      { ts: t0, tool: 'trim_compress_log', profile: 'chatgpt', target: 'log-A.log (pytest)', opId: 'log:A', originalChars: 5000, outputChars: 300, savedPct: 94, estimated: false, fidelity: 'recoverable' },
+      { ts: t0 + 1000, tool: 'trim_compress_log', profile: 'chatgpt', target: 'log-B.log (pytest)', opId: 'log:B', originalChars: 6000, outputChars: 320, savedPct: 95, estimated: false, fidelity: 'recoverable' },
+      { ts: t0 + 2000, tool: 'trim_compress_log', profile: 'chatgpt', target: 'raw:A', opId: 'log:A', coord: 'L10-L20', followUp: true, originalChars: 5000, outputChars: 400, savedPct: 0, cached: true, estimated: false, fidelity: 'raw-recovery' },
+    ];
+    fs.writeFileSync(orderStatsPath, orderRows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+    const orderStats = getTrimStats({ statsPath: orderStatsPath, checkpointPath: cpPath });
+    assert.equal(orderStats.recentOps[0].target, 'log-A.log (pytest)', 'A must appear first after follow-up refId re-read');
+    assert.equal(orderStats.recentOps[1].target, 'log-B.log (pytest)', 'B must appear second');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

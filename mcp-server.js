@@ -150,9 +150,14 @@ function buildDashboardPayload(auditDir = null) {
 
 function buildDashboardSummaryText(payload) {
   const pc = payload.promptCache || {};
+  const qg = payload.qualityGuardrail || {};
+  const measuredLine = payload.measuredOriginalChars > 0
+    ? `Measured files/logs: original/extracted ${payload.measuredOriginalChars.toLocaleString()} chars · TRIM response body total ${payload.measuredOutputChars.toLocaleString()} chars (${payload.measuredResponseRatioPct}% of original, incl. raw re-reads)`
+    : 'Measured files/logs: none recorded yet';
   const lines = [
     `[TRIM Dashboard · v${payload.version} · profile=${payload.profile}]`,
-    `Saved: ~${payload.totalSavedTokens.toLocaleString()} tokens (${payload.avgSavedPct}% avg across ${payload.totalCalls} calls, ${payload.cacheHits} file cache hits)`,
+    `Tool calls: ${payload.totalCalls.toLocaleString()} (${payload.totalOps.toLocaleString()} ops, ${payload.cacheHits} file cache hits) · TRIM response body: ${payload.totalOutputChars.toLocaleString()} chars · Raw re-reads: ${qg.rawRecoveries || 0} · Warnings: ${qg.warningsSurfaced || 0}`,
+    measuredLine,
     `Checkpoints: ${payload.checkpoints.length}`,
     `5-min Cache: ${pc.advice || 'idle'}`,
   ];
@@ -536,11 +541,21 @@ function handleRequest(req) {
           ? String(res.path || res.file || '').toLowerCase()
           : String(res.path || res.file || '');
         const pathHash = crypto.createHash('sha256').update(normPathKey).digest('hex').slice(0, 12);
+        const readCoord =
+          res.mode === 'page' && res.page ? `p.${res.page}`
+            : res.mode === 'slide' && res.slide ? `Slide ${res.slide}`
+              : res.mode === 'xlsx-range' ? (res.cellRange === 'all rows' ? String(res.sheet || '') : `${res.sheet}!${res.cellRange}`)
+                : res.mode === 'symbol' && res.symbol ? `${res.symbol} (L${res.startLine}-L${res.endLine})`
+                  : res.mode === 'range' && res.startLine ? `L${res.startLine}-L${res.endLine}`
+                    : res.mode === 'outline' && res.totalLines ? `outline (${res.totalLines}L)`
+                      : undefined;
         recordTrimStat({
           tool: toolName,
           profile: activeProfile.name,
           target: `${res.file} (${res.mode})`,
           opId: res.originalChars > 0 ? `file:${pathHash}:${res.originalChars}` : undefined,
+          coord: readCoord,
+          fileFormat: res.format,
           originalChars: res.originalChars,
           outputChars: res.outputChars,
           savedPct: res.savedPct,
@@ -650,6 +665,7 @@ function handleRequest(req) {
             profile: activeProfile.name,
             target: `raw:${res.refId}`,
             opId: `log:${res.refId}`,
+            coord: `L${res.startLine}-L${res.endLine}`,
             followUp: true,
             originalChars: res.originalChars,
             outputChars: res.outputChars,
