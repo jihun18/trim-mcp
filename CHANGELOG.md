@@ -2,6 +2,11 @@
 
 All notable releases of **trim-mcp** (zero-dependency MCP server, adaptive platform profiles, and interactive MCP App dashboard).
 
+## [v2.14.5] — 2026-12-31
+- **Strict `trim_search_files` `maxChars` enforcement (`trim-core.js`, `mcp-server.js`):** Lowered minimum `maxChars` floor to `120`, budgeted the first result block, remaining blocks, document warnings, and partial-scan notices together inside `maxChars` (both `search` and `tree` modes), separated `outputTruncated` from `scanTruncated` so `TRUNCATED (maxChars)` never emits `next offset=null`, and clarified the `maxChars` tool schema (`Max search body chars (min 120; excludes MCP wrapper)`).
+- **Excel 1900 serial `60` date fidelity (`doc-parser.js`):** Distinguished Excel 1900 Lotus leap-year serial `60` (`1900-02-29` / `1900-02-29 HH:MM:SS`) from serial `59` (`1900-02-28`) and serial `61` (`1900-03-01`).
+- **Benchmark & README updates (`README.md`, `README.ko.md`, `docs/BENCHMARK.md`):** Re-ran the 5-task protocol benchmark after the schema description update (`6,632 -> 4,225` est. tokens, `-89% vs. ref / -36% vs. multi-step`), added live npm badge, and updated version-pinned npm/npx examples to `trim-mcp@2.14.5` (73 passing tests).
+
 ## [v2.14.4] — 2026-12-30
 - **5-task PPTX & XLSX protocol benchmark (`scripts/benchmark.js`, `docs/BENCHMARK.md`):** Expanded the reproducible MCP stdio benchmark to 5 tasks by adding an 18-slide PPTX deck (`Slide 12` table/speaker notes + `Slide 18` image-only warning isolation) and a 2-sheet XLSX workbook (`Sales!A140:D145` + `[h]:mm:ss` `36:00:00`), with separate search vs. direct-read assertions and real `filePath -> refId` vs. inline `text -> refId` RPC accounting (`13 -> 9` calls, `37,649 -> 4,215` est. tokens, `-89%`).
 - **Cross-platform npm tarball CI smoke verification & npm/npx docs (`scripts/verify-tarball.js`, `.github/workflows/ci.yml`):** Added a shared-tarball CI gate testing global install (`trim-mcp` / `trim-mcp.cmd`), direct `npx`, and `trim-mcp-install` generated `.claude.json` & `.codex/config.toml` configs with spaces in paths and strict JSON-RPC `stdout` checks on both `ubuntu-latest` and `windows-latest`; updated `README.md` and `README.ko.md` with version-pinned `trim-mcp@2.14.4` npm/npx instructions.

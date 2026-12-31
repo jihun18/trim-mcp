@@ -1,6 +1,6 @@
 <div align="center">
   <img src="assets/trim-mcp-logo.svg" width="72" height="72" alt="TRIM Token Saver Logo" />
-  <h1>trim-mcp (v2.14.4)</h1>
+  <h1>trim-mcp (v2.14.5)</h1>
   <p>
     <a href="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml"><img src="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="https://www.npmjs.com/package/trim-mcp"><img src="https://img.shields.io/npm/v/trim-mcp?color=cb3837" alt="npm version" /></a>
@@ -80,10 +80,10 @@ Choose one of two paths *(Claude Desktop should continue using the 1-click `.mcp
 1. **Direct MCP server via version-pinned `npx`** — use this when registering the server directly in MCP config (no `trim-mcp-install`):
    ```bash
    # OpenAI Codex CLI
-   codex mcp add trim -- npx -y trim-mcp@2.14.4 --profile chatgpt
+   codex mcp add trim -- npx -y trim-mcp@2.14.5 --profile chatgpt
 
    # Claude Code
-   claude mcp add trim -- npx -y trim-mcp@2.14.4 --profile claude
+   claude mcp add trim -- npx -y trim-mcp@2.14.5 --profile claude
    ```
    Or in JSON MCP configs (`.cursor/mcp.json`, `~/.gemini/settings.json`):
    ```json
@@ -91,16 +91,16 @@ Choose one of two paths *(Claude Desktop should continue using the 1-click `.mcp
      "mcpServers": {
        "trim": {
          "command": "npx",
-         "args": ["-y", "trim-mcp@2.14.4", "--profile", "auto"]
+         "args": ["-y", "trim-mcp@2.14.5", "--profile", "auto"]
        }
      }
    }
    ```
-   *(On Windows JSON hosts that do not resolve `.cmd` shims directly, use `"command": "cmd"`, `"args": ["/c", "npx", "-y", "trim-mcp@2.14.4", "--profile", "auto"]` — or use Global Install below so the config points directly to `node`.)*
+   *(On Windows JSON hosts that do not resolve `.cmd` shims directly, use `"command": "cmd"`, `"args": ["/c", "npx", "-y", "trim-mcp@2.14.5", "--profile", "auto"]` — or use Global Install below so the config points directly to `node`.)*
 
 2. **Global install + `trim-mcp-install` (writes config + auto-use rules)**:
    ```bash
-   npm install -g trim-mcp@2.14.4
+   npm install -g trim-mcp@2.14.5
    trim-mcp-install --target auto
    ```
    *(Important: install globally first before running `trim-mcp-install`. Do **not** run `trim-mcp-install` via transient `npx`, because the installer records its own `mcp-server.js` path and would otherwise save a temporary `_npx` cache path into your host config.)*
@@ -164,8 +164,8 @@ Scripted local MCP stdio comparison across 1 representative fixture per task (30
 | 5-Task Session (`claude` profile, scripted paths) | Accuracy, Citations & Warnings | Calls | `filePath` Log Total `[est.]` | Inline `text` Log Turn-1 Total `[est.]` *(incl. raw log arg)* |
 |---|---:|---:|---:|---:|
 | **Full-Text Reference** *(assumed full PDF/PPTX/XLSX/TS + raw log)* | 5/5 PASS | — | 37,649 tok | 37,649 tok |
-| **TRIM `v2.10.0` multi-step flow** (`search`→`excerpt`→`range`, `outline`→`range`, `compress`→`refId`) | 5/5 PASS | 13 | 6,622 tok *(-82%)* | 10,473 tok *(-72%)* |
-| **TRIM `v2.14.4` direct-jump flow** (`search`→`page`/`slide`/`cellRange`, `symbol`, `filePath`→`refId`) | **5/5 PASS** | **9** | **4,215 tok (-89% vs. ref / -36% vs. multi-step)** | **8,066 tok (-79%)** |
+| **TRIM `v2.10.0` multi-step flow** (`search`→`excerpt`→`range`, `outline`→`range`, `compress`→`refId`) | 5/5 PASS | 13 | 6,632 tok *(-82%)* | 10,483 tok *(-72%)* |
+| **TRIM `v2.14.5` direct-jump flow** (`search`→`page`/`slide`/`cellRange`, `symbol`, `filePath`→`refId`) | **5/5 PASS** | **9** | **4,225 tok (-89% vs. ref / -36% vs. multi-step)** | **8,076 tok (-79%)** |
 
 ```bash
 npm run bench

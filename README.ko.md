@@ -1,6 +1,6 @@
 <div align="center">
   <img src="assets/trim-mcp-logo.svg" width="72" height="72" alt="TRIM Token Saver Logo" />
-  <h1>trim-mcp (v2.14.4) — 한국어 상세 가이드</h1>
+  <h1>trim-mcp (v2.14.5) — 한국어 상세 가이드</h1>
   <p>
     <a href="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml"><img src="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="https://www.npmjs.com/package/trim-mcp"><img src="https://img.shields.io/npm/v/trim-mcp?color=cb3837" alt="npm version" /></a>
@@ -114,10 +114,10 @@
 1. **버전 고정 `npx`로 MCP 서버 직접 실행** — MCP 설정 파일에 바로 등록할 때 사용합니다(`trim-mcp-install` 실행용 아님):
    ```bash
    # OpenAI Codex CLI
-   codex mcp add trim -- npx -y trim-mcp@2.14.4 --profile chatgpt
+   codex mcp add trim -- npx -y trim-mcp@2.14.5 --profile chatgpt
 
    # Claude Code
-   claude mcp add trim -- npx -y trim-mcp@2.14.4 --profile claude
+   claude mcp add trim -- npx -y trim-mcp@2.14.5 --profile claude
    ```
    JSON MCP 설정(`.cursor/mcp.json`, `~/.gemini/settings.json`) 예시:
    ```json
@@ -125,16 +125,16 @@
      "mcpServers": {
        "trim": {
          "command": "npx",
-         "args": ["-y", "trim-mcp@2.14.4", "--profile", "auto"]
+         "args": ["-y", "trim-mcp@2.14.5", "--profile", "auto"]
        }
      }
    }
    ```
-   *(Windows JSON 호스트에서 `.cmd` 심(shim)을 직접 실행하지 못하는 경우 `"command": "cmd"`, `"args": ["/c", "npx", "-y", "trim-mcp@2.14.4", "--profile", "auto"]`를 사용하거나, 아래 전역 설치 방식을 사용하면 설정에 `node` 경로가 직접 기록됩니다.)*
+   *(Windows JSON 호스트에서 `.cmd` 심(shim)을 직접 실행하지 못하는 경우 `"command": "cmd"`, `"args": ["/c", "npx", "-y", "trim-mcp@2.14.5", "--profile", "auto"]`를 사용하거나, 아래 전역 설치 방식을 사용하면 설정에 `node` 경로가 직접 기록됩니다.)*
 
 2. **전역 설치 후 통합 설치기(`trim-mcp-install`) 실행** — MCP 설정과 자동 사용 규칙(`CLAUDE.md`/`AGENTS.md`/`GEMINI.md`)을 함께 등록할 때 사용합니다:
    ```bash
-   npm install -g trim-mcp@2.14.4
+   npm install -g trim-mcp@2.14.5
    trim-mcp-install --target auto
    ```
    *(주의: `trim-mcp-install`은 반드시 **전역 설치 후** 실행하세요. `npx`로 `trim-mcp-install`을 실행하면 임시 `_npx` 캐시 경로가 호스트 설정 파일에 기록될 수 있습니다.)*
@@ -270,15 +270,15 @@ bash "$HOME/.trim-mcp-src/uninstall.sh" --target auto
 
 ## 8. 벤치마크 및 실사용 검증 결과
 
-### 로컬 스크립트 벤치마크 (`v2.14.4`, `npm run bench`)
+### 로컬 스크립트 벤치마크 (`v2.14.5`, `npm run bench`)
 
 30페이지 PDF `p.23` 근거 + `p.30` 스캔 경고, 599줄 TS 모듈 `symbol`, 160줄 `pytest` 실패 로그 + `refId` 복원, **18슬라이드 PPTX `Slide 12` 표·발표자 메모 + `Slide 18` 이미지 경고**, **2시트 XLSX `Sales!A140:D145` + `36:00:00` 경과 시간**을 대상으로 `initialize.instructions`와 6개 도구 스키마 비용까지 **모두 포함**해 측정했습니다. (세부 내용: [docs/BENCHMARK.md](docs/BENCHMARK.md))
 
 | 5종 작업 세션 (`claude` 프로파일, 스크립트 경로) | 정답·인용·경고 정확도 | 호출 수 | `filePath` 로그 경로 `[est.]` | 인라인 `text` 로그 1턴 경로 `[est.]` *(원문 인자 포함)* |
 |---|---:|---:|---:|---:|
 | **전체 텍스트 전달 기준** *(PDF·PPTX·XLSX·TS 전체 + 로그 원문 가정)* | 5/5 통과 | — | 37,649 tok | 37,649 tok |
-| **TRIM `v2.10.0` 다단계 경로** (`search`→`excerpt`→`range`, `outline`→`range`, `compress`→`refId`) | 5/5 통과 | 13회 | 6,622 tok *(-82%)* | 10,473 tok *(-72%)* |
-| **TRIM `v2.14.4` 직접 이동 경로** (`search`→`page`/`slide`/`cellRange`, `symbol`, `filePath`→`refId`) | **5/5 통과** | **9회** | **4,215 tok (원본 대비 -89% · 다단계 대비 -36%)** | **8,066 tok (-79%)** |
+| **TRIM `v2.10.0` 다단계 경로** (`search`→`excerpt`→`range`, `outline`→`range`, `compress`→`refId`) | 5/5 통과 | 13회 | 6,632 tok *(-82%)* | 10,483 tok *(-72%)* |
+| **TRIM `v2.14.5` 직접 이동 경로** (`search`→`page`/`slide`/`cellRange`, `symbol`, `filePath`→`refId`) | **5/5 통과** | **9회** | **4,225 tok (원본 대비 -89% · 다단계 대비 -36%)** | **8,076 tok (-79%)** |
 
 ### 실제 호스트 실사용 검증 (도구 이름 미언급 자연어 질문)
 
