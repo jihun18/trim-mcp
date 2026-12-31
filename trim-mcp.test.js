@@ -6477,6 +6477,18 @@ test('searchFiles strictly enforces maxChars (including first block, warnings, a
     assert.equal(res2.hasDocumentWarnings, true);
     assert.ok(res2.text.includes('PARTIAL'), `Expected compact warning notice inside cap: ${res2.text}`);
 
+    // 2b) When body + full detailed warning ALREADY fit within maxChars=200 (e.g. no-match + image-only PPTX),
+    //     do NOT prematurely compact the warning — preserve the reason and slide number.
+    const res2b = searchFiles(tmpDir, 'nonexistentTermXYZ', { maxChars: 200 });
+    assert.ok(res2b.text.length <= 200, `Expected <= 200 chars, got ${res2b.text.length}: ${res2b.text}`);
+    assert.equal(res2b.truncated, false);
+    assert.equal(res2b.outputTruncated, false);
+    assert.equal(res2b.hasDocumentWarnings, true);
+    assert.ok(
+      res2b.text.includes('pptx-image-only-slides:slides=1'),
+      `Expected full warning reason & slide number preserved when <= 200 chars: ${res2b.text}`
+    );
+
     // 3) Tree mode with many files and tight maxChars=150 must stay <= 150 and mark truncated
     for (let i = 1; i <= 20; i++) {
       fs.writeFileSync(path.join(tmpDir, `extra-file-${String(i).padStart(2, '0')}.txt`), 'hello', 'utf8');

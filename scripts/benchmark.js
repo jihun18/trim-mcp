@@ -923,7 +923,7 @@ async function main() {
         `${t.label.padEnd(44)} | full-text ref: ${String(t.referenceEstTokens).padStart(5)} est.tok` +
         ` | multi-step: ${t.v2100Calls} calls / ${String(t.v2100PayloadTokens).padStart(4)} tok` +
         ` | direct-jump: ${t.v2101Calls} calls / ${String(t.v2101PayloadTokens).padStart(4)} tok (${t.v2101Ms}ms)` +
-        ` | output-only: -${amortSavedPct}% | cold-1-task: -${coldSavedPct}%${extraInModel} | accuracy: ${t.answerOk && t.citationOk ? 'PASS' : 'FAIL'}`
+        ` | Tool I/O Savings: -${amortSavedPct}% | cold-1-task: -${coldSavedPct}%${extraInModel} | accuracy: ${t.answerOk && t.citationOk ? 'PASS' : 'FAIL'}`
       );
     }
   } finally {

@@ -2217,41 +2217,7 @@ function searchFiles(dirPath, query = '', options = {}) {
   fileMatches.sort((a, b) => b.score - a.score || a.rel.localeCompare(b.rel));
   const topFiles = fileMatches.slice(0, maxResults);
 
-  let warningsNotice = '';
-  const compactWarningsNotice = partialFiles.length > 0
-    ? `\n[PARTIAL DOCS (${partialFiles.length}): ${partialFiles.slice(0, 2).map((p) => p.rel).join(', ')}${partialFiles.length > 2 ? ', ...' : ''}]`
-    : '';
-  if (partialFiles.length > 0) {
-    const shown = partialFiles.slice(0, 10).map((p) => `  - ${p.rel}: ${p.warning}`).join('\n');
-    const extra = partialFiles.length > 10 ? `\n  ... (+${partialFiles.length - 10} more)` : '';
-    warningsNotice = `\n\n[PARTIAL/UNREADABLE DOCUMENTS (${partialFiles.length}) — matches inside omitted/unverified pages may be missed:\n${shown}${extra}]`;
-  }
-
-  let outputTruncated = false;
-  let footer = warningsNotice + partialNotice;
-  const maxFooterBudget = Math.floor(maxChars * 0.5);
-  if (footer.length > maxFooterBudget) {
-    let compactFooter = '';
-    if (partialFiles.length > 0) {
-      compactFooter += (warningsNotice.length <= maxFooterBudget ? warningsNotice : compactWarningsNotice);
-    }
-    if (scan.truncated) {
-      compactFooter += (compactFooter.length + partialNotice.length <= maxFooterBudget ? partialNotice : compactPartialNotice);
-    }
-    if (compactFooter.length > maxFooterBudget) {
-      compactFooter = compactFooter.slice(0, Math.max(0, maxFooterBudget - 4)) + '...]';
-    }
-    if (compactFooter.length < footer.length) outputTruncated = true;
-    footer = compactFooter;
-  }
-
-  const contentBudget = Math.max(0, maxChars - footer.length);
-  const truncMarker = '\n... [truncated: maxChars]';
-  const blocks = [];
-  let used = 0;
-
-  for (let idx = 0; idx < topFiles.length; idx++) {
-    const m = topFiles[idx];
+  const formattedBlocks = topFiles.map((m) => {
     const locMeta = m.totalPages
       ? `, ${m.totalPages} pages${m.matchedPages.length > 0 ? `, p.${m.matchedPages.join(',')}` : ''}`
       : (m.totalSlides
@@ -2266,45 +2232,93 @@ function searchFiles(dirPath, query = '', options = {}) {
         return `  L${l.lineNo}: ${l.text}`;
       })
       .join('\n');
-    const block = snippets ? `${header}\n${snippets}` : header;
-    const sepLen = blocks.length > 0 ? 2 : 0;
-    const hasMore = idx < topFiles.length - 1;
-    const reserve = hasMore ? truncMarker.length : 0;
+    return snippets ? `${header}\n${snippets}` : header;
+  });
 
-    if (used + sepLen + block.length + reserve <= contentBudget) {
-      blocks.push(block);
-      used += sepLen + block.length;
-      continue;
-    }
+  const fullBaseText = formattedBlocks.length > 0
+    ? formattedBlocks.join('\n\n')
+    : '(No matching files found in scanned range)';
 
-    // If this block does not fit in full, mark truncated and clip only if it's the first block
-    outputTruncated = true;
-    if (blocks.length === 0) {
-      const avail = contentBudget - truncMarker.length;
-      if (avail >= 16) {
-        blocks.push(block.slice(0, avail).trimEnd() + truncMarker);
-      } else if (contentBudget > 3) {
-        blocks.push(block.slice(0, contentBudget - 3) + '...');
-      } else {
-        blocks.push(block.slice(0, contentBudget));
+  let warningsNotice = '';
+  const compactWarningsNotice = partialFiles.length > 0
+    ? `\n[PARTIAL DOCS (${partialFiles.length}): ${partialFiles.slice(0, 2).map((p) => p.rel).join(', ')}${partialFiles.length > 2 ? ', ...' : ''}]`
+    : '';
+  if (partialFiles.length > 0) {
+    const shown = partialFiles.slice(0, 10).map((p) => `  - ${p.rel}: ${p.warning}`).join('\n');
+    const extra = partialFiles.length > 10 ? `\n  ... (+${partialFiles.length - 10} more)` : '';
+    warningsNotice = `\n\n[PARTIAL/UNREADABLE DOCUMENTS (${partialFiles.length}) — matches inside omitted/unverified pages may be missed:\n${shown}${extra}]`;
+  }
+
+  let outputTruncated = false;
+  let footer = warningsNotice + partialNotice;
+  let blocks = formattedBlocks;
+  let finalText = '';
+
+  if (fullBaseText.length + footer.length <= maxChars) {
+    finalText = fullBaseText + footer;
+  } else {
+    const maxFooterBudget = Math.floor(maxChars * 0.5);
+    if (footer.length > maxFooterBudget) {
+      let compactFooter = '';
+      if (partialFiles.length > 0) {
+        compactFooter += (warningsNotice.length <= maxFooterBudget ? warningsNotice : compactWarningsNotice);
       }
-      used = blocks[0].length;
-    } else if (used + truncMarker.length <= contentBudget) {
-      blocks[blocks.length - 1] += truncMarker;
-      used += truncMarker.length;
+      if (scan.truncated) {
+        compactFooter += (compactFooter.length + partialNotice.length <= maxFooterBudget ? partialNotice : compactPartialNotice);
+      }
+      if (compactFooter.length > maxFooterBudget) {
+        compactFooter = compactFooter.slice(0, Math.max(0, maxFooterBudget - 4)) + '...]';
+      }
+      if (compactFooter.length < footer.length) outputTruncated = true;
+      footer = compactFooter;
     }
-    break;
-  }
 
-  let baseText = blocks.length > 0 ? blocks.join('\n\n') : '(No matching files found in scanned range)';
-  if (baseText.length > contentBudget) {
-    outputTruncated = true;
-    baseText = contentBudget > 3 ? baseText.slice(0, contentBudget - 3) + '...' : baseText.slice(0, contentBudget);
-  }
-  let finalText = baseText + footer;
-  if (finalText.length > maxChars) {
-    outputTruncated = true;
-    finalText = maxChars > 3 ? finalText.slice(0, maxChars - 3) + '...' : finalText.slice(0, maxChars);
+    const contentBudget = Math.max(0, maxChars - footer.length);
+    const truncMarker = '\n... [truncated: maxChars]';
+    blocks = [];
+    let used = 0;
+
+    for (let idx = 0; idx < formattedBlocks.length; idx++) {
+      const block = formattedBlocks[idx];
+      const sepLen = blocks.length > 0 ? 2 : 0;
+      const hasMore = idx < formattedBlocks.length - 1;
+      const reserve = hasMore ? truncMarker.length : 0;
+
+      if (used + sepLen + block.length + reserve <= contentBudget) {
+        blocks.push(block);
+        used += sepLen + block.length;
+        continue;
+      }
+
+      // If this block does not fit in full, mark truncated and clip only if it's the first block
+      outputTruncated = true;
+      if (blocks.length === 0) {
+        const avail = contentBudget - truncMarker.length;
+        if (avail >= 16) {
+          blocks.push(block.slice(0, avail).trimEnd() + truncMarker);
+        } else if (contentBudget > 3) {
+          blocks.push(block.slice(0, contentBudget - 3) + '...');
+        } else {
+          blocks.push(block.slice(0, contentBudget));
+        }
+        used = blocks[0].length;
+      } else if (used + truncMarker.length <= contentBudget) {
+        blocks[blocks.length - 1] += truncMarker;
+        used += truncMarker.length;
+      }
+      break;
+    }
+
+    let baseText = blocks.length > 0 ? blocks.join('\n\n') : '(No matching files found in scanned range)';
+    if (baseText.length > contentBudget) {
+      outputTruncated = true;
+      baseText = contentBudget > 3 ? baseText.slice(0, contentBudget - 3) + '...' : baseText.slice(0, contentBudget);
+    }
+    finalText = baseText + footer;
+    if (finalText.length > maxChars) {
+      outputTruncated = true;
+      finalText = maxChars > 3 ? finalText.slice(0, maxChars - 3) + '...' : finalText.slice(0, maxChars);
+    }
   }
 
   return {

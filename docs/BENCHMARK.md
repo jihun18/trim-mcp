@@ -44,7 +44,7 @@ node scripts/benchmark.js --json
 
 *`Cold 1-Task` charges the entire `1,732 est. tokens` (`181` instructions + `1,551` 6-tool schema) against a single task.*
 
-| Task | Accuracy, Citation & Warnings | Full-Text Reference `[est.]` | Multi-Step (`v2.10.0` flow) | Direct-Jump (`v2.14.5` flow) | Output-Only Savings | Cold 1-Task Total *(incl. 1,732 overhead)* |
+| Task | Accuracy, Citation & Warnings | Full-Text Reference `[est.]` | Multi-Step (`v2.10.0` flow) | Direct-Jump (`v2.14.5` flow) | Tool I/O Savings | Cold 1-Task Total *(incl. 1,732 overhead)* |
 |---|---:|---:|---:|---:|---:|---:|
 | **30-page PDF (`p.23` + `p.30` scan)** | **PASS** | 16,404 tok | 3 calls / 1,208 tok | 2 calls / **806 tok** | **-95%** | **2,538 tok (-85%)** |
 | **599-line TS (`reconcileInvoice`)** | **PASS** | 4,633 tok | 2 calls / 1,385 tok | 1 call / **315 tok** | **-93%** | **2,047 tok (-56%)** |
