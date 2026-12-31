@@ -1,8 +1,8 @@
-# TRIM MCP Scripted Protocol Benchmark (`v2.14.6`)
+# TRIM MCP Scripted Protocol Benchmark (`v2.14.7`)
 
 Reproducible local MCP stdio benchmark measuring two **scripted** comparisons against the same running `mcp-server.js` process across **5 tasks (PDF, TypeScript, `pytest`, PPTX, XLSX)**:
 1. **Scripted Multi-Step Flow (`v2.10.0` guidance) → Scripted Direct-Jump Flow (`v2.14.x` guidance)**: measures whether the `autoInstructions` char/token delta is outweighed when the scripted path skips intermediate `excerpt` and `outline` calls in favor of direct `page`, `symbol`, `slide`, and `sheet`/`cellRange` reads. *(Note: this executes predefined call paths, not live stochastic LLM tool selection.)*
-2. **Full-Text Reference → TRIM `v2.14.6` Scripted Flow**: compares an assumed full-text baseline (full extracted PDF/PPTX/XLSX text, full TS file, and raw `pytest` log sent directly into context—not live host file upload or native host tool calls) against TRIM's full session cost (`initialize.instructions` + 6-tool `tools/list` schema + tool arguments/responses + `refId` raw re-reads).
+2. **Full-Text Reference → TRIM `v2.14.7` Scripted Flow**: compares an assumed full-text baseline (full extracted PDF/PPTX/XLSX text, full TS file, and raw `pytest` log sent directly into context—not live host file upload or native host tool calls) against TRIM's full session cost (`initialize.instructions` + 6-tool `tools/list` schema + tool arguments/responses + `refId` raw re-reads).
 
 Run locally anytime (zero dependencies, Node 22+):
 ```bash
@@ -25,11 +25,11 @@ node scripts/benchmark.js --json
 
 ---
 
-## 1. Scripted Multi-Step (`v2.10.0`) → Scripted Direct-Jump (`main`, post-`v2.14.6`) (5-Task Session)
+## 1. Scripted Multi-Step (`v2.10.0`) → Scripted Direct-Jump (`v2.14.7`) (5-Task Session)
 
 *All token figures are local estimates (`[est.]`, `estimateTokens`: `ko*0.75 + other*0.28`). Exact PDF totals vary slightly by environment and PDF engine (e.g., `builtin` vs. Linux Poppler `pdftotext`). Figures below are from Linux Node 22 (`pdfEngine=builtin`).*
 
-| Profile | `autoInstructions` (`v2.10.0` → current) | Instr. Delta `[est.]` | `tools/list` Schema `[est.]` | Scripted Calls | `filePath` Log Total `[est.]` (`multi` → `direct`) | Inline `text` Log Turn-1 Total `[est.]` *(incl. raw log arg)* | vs. Full-Text Ref (`37,649`) *(`filePath` / inline `text`)* |
+| Profile | `autoInstructions` (`v2.10.0` → `v2.14.7`) | Instr. Delta `[est.]` | `tools/list` Schema `[est.]` | Scripted Calls | `filePath` Log Total `[est.]` (`multi` → `direct`) | Inline `text` Log Turn-1 Total `[est.]` *(incl. raw log arg)* | vs. Full-Text Ref (`37,649`) *(`filePath` / inline `text`)* |
 |---|---|---:|---:|---:|---:|---:|---:|
 | **`claude`** | `582` → `646` chars | **+18 tok** | 1,656 tok | `13` → `9` | `6,875` → **`4,468` tok** (-2,407) | **8,319 tok** | **-88% / -78%** |
 | **`antigravity`** | `381` → `498` chars | **+32 tok** | 1,535 tok | `13` → `9` | `6,994` → **`4,226` tok** (-2,768) | **8,078 tok** | **-89% / -79%** |
@@ -44,7 +44,7 @@ node scripts/benchmark.js --json
 
 *`Cold 1-Task` charges the entire `1,837 est. tokens` (`181` instructions + `1,656` 6-tool schema) against a single task.*
 
-| Task | Accuracy, Citation & Warnings | Full-Text Reference `[est.]` | Multi-Step (`v2.10.0` flow) | Direct-Jump (current flow) | Tool I/O Savings | Cold 1-Task Total *(incl. 1,837 overhead)* |
+| Task | Accuracy, Citation & Warnings | Full-Text Reference `[est.]` | Multi-Step (`v2.10.0` flow) | Direct-Jump (`v2.14.7` flow) | Tool I/O Savings | Cold 1-Task Total *(incl. 1,837 overhead)* |
 |---|---:|---:|---:|---:|---:|---:|
 | **30-page PDF (`p.23` + `p.30` scan)** | **PASS** | 16,404 tok | 3 calls / 1,208 tok | 2 calls / **806 tok** | **-95%** | **2,643 tok (-84%)** |
 | **599-line TS (`reconcileInvoice`)** | **PASS** | 4,633 tok | 2 calls / 1,385 tok | 1 call / **315 tok** | **-93%** | **2,152 tok (-54%)** |
@@ -81,9 +81,9 @@ Unlike the scripted local estimates above, `node scripts/live-ab-bench.js` runs 
 
 ### 3b. CLI `pytest` Verbatim-Quote & Full-Traceback Logs (3-Run Median, `--runs 3`)
 
-Comparing **Shell Baseline** vs. **`v2.14.6`** *(normalized preview only)* vs. **current `main`** *(default verbatim `>` & `E` failure lines for `<= 5` failures within `1,200` chars + opt-in `includeTracebacks: true` within `4,000` chars)*:
+Comparing **Shell Baseline** vs. **`v2.14.6`** *(normalized preview only)* vs. **`v2.14.7`** *(default verbatim `>` & `E` failure lines for `<= 5` failures within `1,200` chars + opt-in `includeTracebacks: true` within `4,000` chars)*:
 
-| Host | Task | Shell Baseline (median) | `v2.14.6` (`refId`) | Current `main` (`refId`) | vs. `v2.14.6` | vs. Shell Baseline | Median Time (Shell → `main`) | Accuracy (A / B) |
+| Host | Task | Shell Baseline (median) | `v2.14.6` (`refId`) | `v2.14.7` (`refId`) | vs. `v2.14.6` | vs. Shell Baseline | Median Time (Shell → `v2.14.7`) | Accuracy (A / B) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | **Codex CLI** | 160-line `pytest` (assertion quote) | `61,796` | `83,654` (`1`) | **`62,534`** (`0`) | **-25%** | **+1%** | `17.7s → 15.7s` | **3/3 / 3/3** |
 | **Codex CLI** | 1,750-line `pytest` (assertion quote) | `60,321` | `83,751` (`1`) | **`62,716`** (`0`) | **-25%** | **+4%** | `20.7s → 15.9s` | **3/3 / 3/3** |

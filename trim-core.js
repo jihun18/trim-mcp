@@ -4884,7 +4884,7 @@ function getTrimStats(options = {}) {
     totalSavedTokens,
     avgSavedPct,
     cacheHits,
-    estimationNote: 'Measured file/log char counts reflect actual local files/logs read (counting each file/log original once per op, including refId raw re-reads in response total). Folder search and checkpoints are excluded from original-vs-response comparisons.',
+    estimationNote: 'Measured file/log char counts reflect measured file and log inputs (including pasted logs; counting each original/extracted text once per op, including refId raw re-reads in response body total). Folder search and checkpoints are excluded from original-vs-response comparisons.',
     byTool,
     byProfile,
     qualityGuardrail: {

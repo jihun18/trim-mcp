@@ -1,6 +1,6 @@
 <div align="center">
   <img src="assets/trim-mcp-logo.svg" width="72" height="72" alt="TRIM Token Saver Logo" />
-  <h1>trim-mcp (v2.14.6)</h1>
+  <h1>trim-mcp (v2.14.7)</h1>
   <p>
     <a href="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml"><img src="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="https://www.npmjs.com/package/trim-mcp"><img src="https://img.shields.io/npm/v/trim-mcp?color=cb3837" alt="npm version" /></a>
@@ -8,7 +8,7 @@
     <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22" />
     <img src="https://img.shields.io/badge/dependencies-0-blue" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/MCP%20tools-6-purple" alt="6 MCP Tools" />
-    <img src="https://img.shields.io/badge/tests-73%20passing-brightgreen" alt="73 Tests Passing" />
+    <img src="https://img.shields.io/badge/tests-76%20passing-brightgreen" alt="76 Tests Passing" />
     <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT License" />
   </p>
   <p><strong>Zero-dependency MCP server &amp; interactive dashboard for precision local document, code, and log reading</strong></p>
@@ -38,7 +38,7 @@ Instead of dumping whole files or relying on lossy secondary LLM summaries, `tri
 
 - **Install once, zero dependencies (`node_modules` = 0)** — runs on Node.js 22+ built-ins only; injects MCP `initialize.instructions` (works automatically even on Claude Desktop!) plus marked global rule blocks (`CLAUDE.md` / `GEMINI.md` / `AGENTS.md`).
 - **Strictly 6 model-visible MCP tools** — keeps schema token overhead tiny across every turn; dashboard refresh/reset actions run as app-only zero-token tools (`visibility: ["app"]`).
-- **Interactive Bilingual MCP App Dashboard (`ui://trim/dashboard.html`)** — responsive centered bento UI with **EN / 한국어 toggle**, operation-level signed net savings (counts original size once per log/file session including `refId` re-reads), **Savings by AI App** breakdown (`Codex / ChatGPT`, `Antigravity`, `Claude`, `Gemini`), **Quality Guardrail** verified counters (exact-span reads, `refId` recoveries, lossless compaction, surfaced scan/partial warnings), project instruction-file token audit (with `depth-limit`/`size-limit`/`unreadable` notices), local 5-minute activity timer, checkpoints, and 2-step reset confirmation.
+- **Interactive Bilingual MCP App Dashboard (`ui://trim/dashboard.html`)** — responsive centered bento UI with **EN / 한국어 toggle** focused on **directly recorded local facts**: **Tool Calls**, **TRIM Response Body Chars** (body text only, incl. `refId` raw re-reads), **Raw Re-reads**, **Warnings Surfaced**, original-vs-response comparison strictly on **measured file & log inputs** (excluding folder search and checkpoints), **Activity by Tool** & **Activity by AI App** (`Codex / ChatGPT`, `Antigravity`, `Claude`, `Gemini`), recent operations sorted by last activity with recorded coordinates (`PDF p.23`, `Excel Sales!A140:D145`) and scan/image warnings, project instruction-file audit, local 5-minute activity timer, checkpoints, and 2-step reset confirmation.
 - **Hardened Security & Fidelity Boundaries** — optional `--root` / `TRIM_ALLOWED_ROOTS` directory sandboxing (with `realpath` symlink checks), structure-aware TOML/JSON config merger (`.orig.bak` backups), decompression byte/entry limits, restricted-permission temp PDF cleanup, and encrypted OLE2 Office detection.
 - **Adaptive Platform Profiles (`--profile auto|claude|antigravity|gemini|chatgpt`)** — auto-detects the host AI both during installation (`install.js`) and MCP `initialize.clientInfo`.
 
@@ -47,9 +47,9 @@ Instead of dumping whole files or relying on lossy secondary LLM summaries, `tri
 ## Interactive Dashboard Preview
 
 <p align="center">
-  <img src="assets/dashboard-preview.png" width="760" alt="TRIM Token Saver interactive MCP App dashboard showing PDF page read, Excel cell range read, and log compression with refId raw recovery" />
+  <img src="assets/dashboard-preview.png" width="760" alt="TRIM Token Saver interactive MCP App dashboard showing Tool Calls, TRIM Response Body Chars, Raw Re-reads, Warnings Surfaced, PDF p.23 + p.30 scan warning, Excel Sales!A140:D145, and log summary + refId raw re-read" />
   <br />
-  <sub><em>Sample data · local estimates (<code>ui://trim/dashboard.html</code>). Shows PDF physical page reads (<code>p.23</code> + <code>p.30</code> OCR warning), Excel cell range reads (<code>Sales!A8:C12</code>), and log compression → verbatim <code>refId</code> re-read.</em></sub>
+  <sub><em>Sample data · directly recorded local counts (<code>ui://trim/dashboard.html</code>). Shows Tool Calls, TRIM Response Body Chars, measured file &amp; log input ratio (excluding search/checkpoints), PDF <code>p.23</code> + <code>p.30</code> scan warning, Excel <code>Sales!A140:D145</code>, and log summary → <code>refId</code> raw re-read.</em></sub>
 </p>
 
 ---
@@ -63,7 +63,7 @@ See [docs/INSTALL_AGENT.md](docs/INSTALL_AGENT.md) for agent safety rules and un
 1. Download [**`trim-mcp.mcpb`**](https://github.com/jihun18/trim-mcp/releases/latest/download/trim-mcp.mcpb) from GitHub Releases *(requires Node.js `>= 22.0.0`)*.
 2. In **Claude Desktop**, open **Settings → Desktop app → Extensions → Manage → Advanced settings → Install Extension…** and select `trim-mcp.mcpb` *(or drag `trim-mcp.mcpb` onto the main Claude Desktop window; note that `Plugins → Upload` is only for `.skill`/`.plugin` archives)*.
 3. *(Recommended)* In the installed **TRIM Token Saver → Settings** panel, switch the read-only tools (`trim_read_excerpt`, `trim_search_files`, `trim_compress_log`, `trim_budget_check`, `trim_dashboard`) to **Always allow** so TRIM runs without repeated approval prompts.
-4. Call the **`trim-dashboard`** prompt (or ask *"Open TRIM dashboard"*) to view the live interactive savings widget inline. *(All local clients — Antigravity, Claude Desktop, and Codex — share `~/.trim-mcp/stats.jsonl` in real time.)*
+4. Call the **`trim-dashboard`** prompt (or ask *"Open TRIM dashboard"*) to view the live interactive activity dashboard inline. *(All local clients — Antigravity, Claude Desktop, and Codex — share `~/.trim-mcp/stats.jsonl` in real time.)*
 
 *(You can also build `dist/trim-mcp.mcpb` locally anytime via `npm run build:mcpb`. Unsigned local `.mcpb` bundles show "Unknown developer" in Claude Desktop by security policy even with `author` metadata included.)*
 
@@ -80,10 +80,10 @@ Choose one of two paths *(Claude Desktop should continue using the 1-click `.mcp
 1. **Direct MCP server via version-pinned `npx`** — use this when registering the server directly in MCP config (no `trim-mcp-install`):
    ```bash
    # OpenAI Codex CLI
-   codex mcp add trim -- npx -y trim-mcp@2.14.6 --profile chatgpt
+   codex mcp add trim -- npx -y trim-mcp@2.14.7 --profile chatgpt
 
    # Claude Code
-   claude mcp add trim -- npx -y trim-mcp@2.14.6 --profile claude
+   claude mcp add trim -- npx -y trim-mcp@2.14.7 --profile claude
    ```
    Or in JSON MCP configs (`.cursor/mcp.json`, `~/.gemini/settings.json`):
    ```json
@@ -91,16 +91,16 @@ Choose one of two paths *(Claude Desktop should continue using the 1-click `.mcp
      "mcpServers": {
        "trim": {
          "command": "npx",
-         "args": ["-y", "trim-mcp@2.14.6", "--profile", "auto"]
+         "args": ["-y", "trim-mcp@2.14.7", "--profile", "auto"]
        }
      }
    }
    ```
-   *(On Windows JSON hosts that do not resolve `.cmd` shims directly, use `"command": "cmd"`, `"args": ["/c", "npx", "-y", "trim-mcp@2.14.6", "--profile", "auto"]` — or use Global Install below so the config points directly to `node`. Note: `npx` registers the MCP server only; on hosts with unrestricted shell/Python access such as Codex CLI, use Global Install + `trim-mcp-install` below if you want automatic TRIM preference via `AGENTS.md` / `CLAUDE.md` / `GEMINI.md`.)*
+   *(On Windows JSON hosts that do not resolve `.cmd` shims directly, use `"command": "cmd"`, `"args": ["/c", "npx", "-y", "trim-mcp@2.14.7", "--profile", "auto"]` — or use Global Install below so the config points directly to `node`. Note: `npx` registers the MCP server only; on hosts with unrestricted shell/Python access such as Codex CLI, use Global Install + `trim-mcp-install` below if you want automatic TRIM preference via `AGENTS.md` / `CLAUDE.md` / `GEMINI.md`.)*
 
 2. **Global install + `trim-mcp-install` (recommended for automatic tool preference — writes config + auto-use rules)**:
    ```bash
-   npm install -g trim-mcp@2.14.6
+   npm install -g trim-mcp@2.14.7
    trim-mcp-install --target auto
    ```
    *(Important: install globally first before running `trim-mcp-install`. Do **not** run `trim-mcp-install` via transient `npx`, because the installer records its own `mcp-server.js` path and would otherwise save a temporary `_npx` cache path into your host config.)*
@@ -123,14 +123,14 @@ bash "$HOME/.trim-mcp-src/install.sh" --target auto
 
 ### Try It Right After Installing (Copy & Paste)
 
-Ask in plain natural language — no tool names needed — then run **`Open TRIM dashboard`** to see how many tokens were saved:
+Ask in plain natural language — no tool names needed — then run **`Open TRIM dashboard`** to inspect what TRIM read, how much response body text it returned, and any surfaced warnings:
 
 1. **Document evidence & exact citations (PDF · PPTX · XLSX · DOCX · HWP):**
    > `Search ./docs for the key-rotation grace period (or Q4 revenue), cite the exact PDF page / slide / Excel cell, and tell me if any scanned or image-only pages could not be read.`
    - *Expected flow:* `trim_search_files` locates `p.N` / `Slide N` / `Sheet!Cell` + scan/image warnings → `trim_read_excerpt` jumps straight to that exact coordinate.
 2. **Failing log & verbatim traceback recovery:**
    > `Analyze ./ci-test.log, explain why the build failed, and quote the exact failing traceback lines.`
-   - *Expected flow:* `trim_compress_log(filePath)` reads & compresses the log on disk first → `trim_compress_log(refId, startLine, endLine)` restores only the exact traceback lines verbatim.
+   - *Expected flow:* `trim_compress_log(filePath)` reads & compresses the log on disk first (including verbatim `>` & `E` failure lines by default for `<= 5` failures, or full tracebacks via `includeTracebacks: true`) → `trim_compress_log(refId, startLine, endLine)` restores any overflowed lines verbatim.
 
 ---
 
@@ -151,7 +151,7 @@ Ask in plain natural language — no tool names needed — then run **`Open TRIM
 **Model-visible Tools (6):**
 1. **`trim_read_excerpt`** — `path`, `query?`, `mode?` (`excerpt` | `outline` | `range`), `startLine?`, `endLine?`, `page?` (1-based physical PDF page), `slide?` (1-based physical PPTX slide), `sheet?` (XLSX sheet name), `cellRange?` (XLSX A1 cell/range, e.g. `"B10"`, `"A8:C12"`, `"10:20"`, `"A:C"`, `"Sales!A8:C12"`, `"'Q1 Sales'!B10"`), `symbol?` (named JS/TS function or class declaration; lists candidates on duplicates), `maxChars?`
 2. **`trim_search_files`** — `dir`, `query?`, `mode?` (`search` | `tree`), `extensions?`, `maxResults?`, `maxFiles?`, `offset?`, `maxChars?` (reports exact citations for PDF physical pages `p.N`, PPTX `Slide N`, and XLSX `Sheet!Cell`, plus unverified/OCR-needed/visual-media/missing-slide notices and partial scan `offset`)
-3. **`trim_compress_log`** — `text?`, `filePath?`, `maxLines?`, `refId?`, `startLine?`, `endLine?`, `charOffset?`, `maxChars?` (provide exactly one of `text`, `filePath`, or `refId`; `filePath` reads & compresses local log files server-side under `--root` and 20 MiB size limits before raw text enters model context; caches raw text in-memory under a bounded session `refId` for exact LF/CRLF/ANSI line-range and long-line continuation re-reads)
+3. **`trim_compress_log`** — `text?`, `filePath?`, `maxLines?`, `includeFailureLines?`, `includeTracebacks?`, `refId?`, `startLine?`, `endLine?`, `charOffset?`, `maxChars?` (provide exactly one of `text`, `filePath`, or `refId`; `filePath` reads & compresses local log files server-side under `--root` and 20 MiB size limits before raw text enters model context, returning verbatim `>` & `E` failure lines by default for `<= 5` failures and opt-in full tracebacks via `includeTracebacks: true`; caches raw text in-memory under a bounded session `refId` for exact LF/CRLF/ANSI line-range and long-line continuation re-reads)
 4. **`trim_budget_check`** — `prompt`, `concise?` (complexity budget + 5-min prompt cache advice)
 5. **`trim_checkpoint`** — `action` (`save` | `load` | `list` | `delete`), `id?`, `goal?`, `decisions?`, `files?`, `next?`, `notes?`
 6. **`trim_dashboard`** — `dir?` (opens live MCP App UI `ui://trim/dashboard.html`; when `dir` is provided, lists discovered project instruction files such as `CLAUDE.md`/`AGENTS.md`/`GEMINI.md` and their per-file & discovered-total estimated tokens)
@@ -175,15 +175,17 @@ Scripted local MCP stdio comparison across 1 representative fixture per task (30
 | 5-Task Session (`claude` profile, scripted paths) | Accuracy, Citations & Warnings | Calls | `filePath` Log Total `[est.]` | Inline `text` Log Turn-1 Total `[est.]` *(incl. raw log arg)* |
 |---|---:|---:|---:|---:|
 | **Full-Text Reference** *(assumed full PDF/PPTX/XLSX/TS + raw log)* | 5/5 PASS | — | 37,649 tok | 37,649 tok |
-| **TRIM `v2.10.0` multi-step flow** (`search`→`excerpt`→`range`, `outline`→`range`, `compress`→`refId`) | 5/5 PASS | 13 | 6,663 tok *(-82%)* | 10,515 tok *(-72%)* |
-| **TRIM `v2.14.6` direct-jump flow** (`search`→`page`/`slide`/`cellRange`, `symbol`, `filePath`→`refId`) | **5/5 PASS** | **9** | **4,256 tok (-89% vs. ref / -36% vs. multi-step)** | **8,108 tok (-78%)** |
+| **TRIM `v2.10.0` multi-step flow** (`search`→`excerpt`→`range`, `outline`→`range`, `compress`→`refId`) | 5/5 PASS | 13 | 6,875 tok *(-82%)* | 10,726 tok *(-72%)* |
+| **TRIM `v2.14.7` direct-jump flow** (`search`→`page`/`slide`/`cellRange`, `symbol`, `filePath`→`refId`) | **5/5 PASS** | **9** | **4,468 tok (-88% vs. ref / -35% vs. multi-step)** | **8,319 tok (-78%)** |
 
 ```bash
 npm run bench
 ```
 
 **Observed Live Host Checks & Real-API A/B (plain natural-language prompts, no tool names mentioned):**
-- **Live Real-API A/B (`scripts/live-ab-bench.js`, Windows — Codex CLI & Antigravity CLI):** On both-PASS PDF & XLSX tasks, TRIM reduced provider-billed API tokens by **18–46%** (Codex PDF `-46%`, Codex XLSX `-18%`, Antigravity PDF `-28%`), and Antigravity XLSX moved from **Baseline FAIL → TRIM PASS**. Conversely, on shell-enabled CLI `pytest` verbatim-quote tasks (160-line and 1,750-line, 3-run median), TRIM used **16–40% more** API tokens due to the extra `refId` turn; see [docs/BENCHMARK.md](docs/BENCHMARK.md#3-live-real-api-ab-measurements-scriptslive-ab-benchjs-windows) for full tables and scope limits.
+- **Live Real-API A/B (`scripts/live-ab-bench.js`, Windows — Codex CLI & Antigravity CLI):**
+  - **PDF & XLSX:** On both-PASS tasks, TRIM reduced provider-billed API tokens by **18–46%** (Codex PDF `-46%`, Codex XLSX `-18%`, Antigravity PDF `-28%`), and Antigravity XLSX moved from **Baseline FAIL → TRIM PASS**.
+  - **CLI `pytest` assertion-quote & full-traceback logs (3-run median):** In `v2.14.7`, including verbatim `>` & `E` failure lines on the first call eliminated `refId` re-reads on **12/12 assertion-quote runs** (`-25%` API tokens on Codex, `-9~11%` on Antigravity vs. `v2.14.6`; median `-1%` to `+5%` vs. shell baseline). For full traceback requests, opt-in `includeTracebacks: true` achieved **`refId=0` on 3/3 Antigravity runs** (**-3%** vs. shell, `38.6s → 27.0s`) and **-23% vs. `v2.14.6`** on Codex (`+8%` vs. shell). See [docs/BENCHMARK.md](docs/BENCHMARK.md#3-live-real-api-ab-measurements-scriptslive-ab-benchjs-windows) for full tables and scope limits.
 - **OpenAI Codex (global install + `AGENTS.md`, Windows):** On a real multi-sheet Korean Excel workbook, Codex auto-selected `trim_read_excerpt` without tool names mentioned, cited exact source cell ranges across multiple sheets, and flagged raw date typos verbatim. *(In an isolated `CODEX_HOME` with `npx`-only registration and no `AGENTS.md`, unrestricted Codex CLI fell back to PowerShell/`openpyxl` — confirming why `trim-mcp-install` + `AGENTS.md` is recommended for automatic preference on shell-enabled hosts.)*
 - **Claude Desktop (Free plan, `.mcpb` `v2.14.2`, Windows):** Across 3 natural-language tasks in one session (mixed PDF/PPTX/XLSX evidence + scan/image warnings, TS `reconcileInvoice` symbol read, and 150-line `pytest` log recovery), Claude auto-selected TRIM on all 3 tasks with exact citations (`p.23` + `p.30` OCR warning, `Slide 2` table/notes + `Slide 3` visual warning, `매출!B10`/`C10` + `운영시간!B2` `36:00:00`, L238–250 symbol, verbatim tracebacks) and reported **`~36.4K → ~6,972` est. tokens (-81%, 5.2×)** in the inline MCP App dashboard *(single-session local estimate; not provider API billing)*.
 
@@ -191,7 +193,7 @@ npm run bench
 
 ## Test & Changelog
 
-74 automated tests covering PDF engines (`auto`/Poppler & `builtin`), native OOXML (`DOCX`/`PPTX`/`XLSX` including direct `slide` & `sheet`/`cellRange` reads, missing-slide preservation, unverified-order guard, bounded continuation, strict `maxChars` cap & detailed warning preservation) & `HWPX`/`HWP` parsers, JS/TS symbol lexer, CLI log compression + failing line preview + `refId` recovery, `filePath` security guards, dashboard per-op & per-app net aggregation, Windows Claude Desktop v19/MSIX installer paths, `.mcpb` bundle build/boot E2E, and cross-platform CI (Linux Node 22/24 & Windows Node 22).
+76 automated tests covering PDF engines (`auto`/Poppler & `builtin`), native OOXML (`DOCX`/`PPTX`/`XLSX` including direct `slide` & `sheet`/`cellRange` reads, missing-slide preservation, unverified-order guard, bounded continuation, strict `maxChars` cap & detailed warning preservation) & `HWPX`/`HWP` parsers, JS/TS symbol lexer, CLI log compression + verbatim failure lines + opt-in `includeTracebacks` + `refId` recovery, `filePath` security guards, factual dashboard per-op & per-app aggregation and `lastTs` sorting, Windows Claude Desktop v19/MSIX installer paths, `.mcpb` bundle build/boot E2E, and cross-platform CI (Linux Node 22/24 & Windows Node 22).
 
 ```bash
 node --test trim-mcp.test.js

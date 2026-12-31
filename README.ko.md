@@ -1,6 +1,6 @@
 <div align="center">
   <img src="assets/trim-mcp-logo.svg" width="72" height="72" alt="TRIM Token Saver Logo" />
-  <h1>trim-mcp (v2.14.6) — 한국어 상세 가이드</h1>
+  <h1>trim-mcp (v2.14.7) — 한국어 상세 가이드</h1>
   <p>
     <a href="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml"><img src="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="https://www.npmjs.com/package/trim-mcp"><img src="https://img.shields.io/npm/v/trim-mcp?color=cb3837" alt="npm version" /></a>
@@ -8,7 +8,7 @@
     <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22" />
     <img src="https://img.shields.io/badge/dependencies-0-blue" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/MCP%20tools-6-purple" alt="6 MCP Tools" />
-    <img src="https://img.shields.io/badge/tests-73%20passing-brightgreen" alt="73 Tests Passing" />
+    <img src="https://img.shields.io/badge/tests-76%20passing-brightgreen" alt="76 Tests Passing" />
     <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT License" />
   </p>
   <p><strong>외부 의존성 0개 · 로컬 문서(PDF·PPTX·XLSX·DOCX·HWP/HWPX), 코드, 로그의 정밀 근거 추적 &amp; 토큰 절감 MCP 서버 + 인터랙티브 대시보드</strong></p>
@@ -83,9 +83,9 @@
 ## 대시보드 미리보기
 
 <p align="center">
-  <img src="assets/dashboard-preview.png" width="760" alt="TRIM Token Saver 인터랙티브 MCP App 대시보드 미리보기 (PDF 페이지 읽기, Excel 셀 범위 읽기, 로그 압축 및 refId 원문 재조회)" />
+  <img src="assets/dashboard-preview.png" width="760" alt="TRIM Token Saver 인터랙티브 MCP App 대시보드 미리보기 (도구 호출, TRIM 응답 본문 문자 수, 원문 재조회, 경고 전달, PDF p.23 + p.30 스캔 경고, Excel Sales!A140:D145, 로그 요약 + refId 원문 재조회)" />
   <br />
-  <sub><em>샘플 데이터 · 로컬 추정치 (<code>ui://trim/dashboard.html</code>) — PDF 페이지 읽기(<code>p.23</code> + <code>p.30</code> OCR 경고), Excel 셀 범위 읽기(<code>Sales!A8:C12</code>), 로그 압축 → <code>refId</code> 원문 재조회 이력 예시</em></sub>
+  <sub><em>샘플 데이터 · 직접 기록된 로컬 집계 (<code>ui://trim/dashboard.html</code>) — 도구 호출·TRIM 응답 본문 문자 수·측정된 파일·로그 입력 대비 비율(폴더 검색/체크포인트 제외), PDF <code>p.23</code> + <code>p.30</code> 스캔 경고, Excel <code>Sales!A140:D145</code>, 로그 요약 → <code>refId</code> 원문 재조회 이력 예시</em></sub>
 </p>
 
 ---
@@ -97,7 +97,7 @@
 1. GitHub Releases에서 [**`trim-mcp.mcpb`**](https://github.com/jihun18/trim-mcp/releases/latest/download/trim-mcp.mcpb) 파일을 다운로드합니다 *(Node.js `>= 22.0.0` 필요)*.
 2. **Claude Desktop**에서 **`설정 → 데스크톱 앱 → 확장 프로그램 → 관리 → 고급 설정 → 확장 프로그램 설치…`**를 눌러 `trim-mcp.mcpb`를 선택합니다 *(또는 Claude Desktop 메인 창에 파일을 드래그하세요. 참고: `플러그인 업로드` 메뉴는 `.skill`/`.plugin` 전용입니다)*.
 3. *(권장)* 설치된 **TRIM Token Saver → 설정**에서 로컬 읽기 전용 도구(`trim_read_excerpt`, `trim_search_files`, `trim_compress_log`, `trim_budget_check`, `trim_dashboard`)를 **`항상 허용`**으로 두면 승인 팝업 없이 자동 동작합니다.
-4. 새 채팅에서 **`trim-dashboard`** 프롬프트나 *"트림 대시보드 열어줘"*를 입력하면 채팅창 안에 인터랙티브 위젯이 열립니다. *(Antigravity · Claude Desktop · Codex는 모두 `~/.trim-mcp/stats.jsonl`을 실시간 공유합니다.)*
+4. 새 채팅에서 **`trim-dashboard`** 프롬프트나 *"트림 대시보드 열어줘"*를 입력하면 채팅창 안에 인터랙티브 대시보드가 열립니다. *(Antigravity · Claude Desktop · Codex는 모두 `~/.trim-mcp/stats.jsonl`을 실시간 공유합니다.)*
 
 *(참고: 로컬에서 직접 번들을 만들려면 `npm run build:mcpb`를 실행하면 됩니다. 공식 스토어 서명이 없는 로컬 `.mcpb`에는 Claude Desktop 보안 정책상 `알 수 없는 개발자`가 표시됩니다.)*
 
@@ -114,10 +114,10 @@
 1. **버전 고정 `npx`로 MCP 서버 직접 실행** — MCP 설정 파일에 바로 등록할 때 사용합니다(`trim-mcp-install` 실행용 아님):
    ```bash
    # OpenAI Codex CLI
-   codex mcp add trim -- npx -y trim-mcp@2.14.6 --profile chatgpt
+   codex mcp add trim -- npx -y trim-mcp@2.14.7 --profile chatgpt
 
    # Claude Code
-   claude mcp add trim -- npx -y trim-mcp@2.14.6 --profile claude
+   claude mcp add trim -- npx -y trim-mcp@2.14.7 --profile claude
    ```
    JSON MCP 설정(`.cursor/mcp.json`, `~/.gemini/settings.json`) 예시:
    ```json
@@ -125,16 +125,16 @@
      "mcpServers": {
        "trim": {
          "command": "npx",
-         "args": ["-y", "trim-mcp@2.14.6", "--profile", "auto"]
+         "args": ["-y", "trim-mcp@2.14.7", "--profile", "auto"]
        }
      }
    }
    ```
-   *(Windows JSON 호스트에서 `.cmd` 심(shim)을 직접 실행하지 못하는 경우 `"command": "cmd"`, `"args": ["/c", "npx", "-y", "trim-mcp@2.14.6", "--profile", "auto"]`를 사용하거나, 아래 전역 설치 방식을 사용하면 설정에 `node` 경로가 직접 기록됩니다. 참고: `npx` 방식은 MCP 서버만 등록하므로 Codex CLI처럼 셸/Python 접근이 열려 있는 환경에서 도구 이름 없이 TRIM을 자동 우선 선택하게 하려면 아래 전역 설치 + `trim-mcp-install`로 규칙 파일까지 함께 등록하는 것을 권장합니다.)*
+   *(Windows JSON 호스트에서 `.cmd` 심(shim)을 직접 실행하지 못하는 경우 `"command": "cmd"`, `"args": ["/c", "npx", "-y", "trim-mcp@2.14.7", "--profile", "auto"]`를 사용하거나, 아래 전역 설치 방식을 사용하면 설정에 `node` 경로가 직접 기록됩니다. 참고: `npx` 방식은 MCP 서버만 등록하므로 Codex CLI처럼 셸/Python 접근이 열려 있는 환경에서 도구 이름 없이 TRIM을 자동 우선 선택하게 하려면 아래 전역 설치 + `trim-mcp-install`로 규칙 파일까지 함께 등록하는 것을 권장합니다.)*
 
 2. **전역 설치 후 통합 설치기(`trim-mcp-install`) 실행 (자동 우선 선택 권장)** — MCP 설정과 자동 사용 규칙(`CLAUDE.md`/`AGENTS.md`/`GEMINI.md`)을 함께 등록할 때 사용합니다:
    ```bash
-   npm install -g trim-mcp@2.14.6
+   npm install -g trim-mcp@2.14.7
    trim-mcp-install --target auto
    ```
    *(주의: `trim-mcp-install`은 반드시 **전역 설치 후** 실행하세요. `npx`로 `trim-mcp-install`을 실행하면 임시 `_npx` 캐시 경로가 호스트 설정 파일에 기록될 수 있습니다.)*
@@ -233,14 +233,14 @@ bash "$HOME/.trim-mcp-src/uninstall.sh" --target auto
 
 ### 5.4 인터랙티브 MCP App 대시보드
 
-`trim_dashboard` 호출(또는 Antigravity의 `TRIM Saver` 패널)로 열리는 실시간 UI(`ui://trim/dashboard.html`)입니다. 내부 새로고침·초기화 버튼은 **모델 토큰 0 소모**로 동작합니다.
+`trim_dashboard` 호출(또는 Antigravity의 `TRIM Saver` 패널)로 열리는 실시간 UI(`ui://trim/dashboard.html`)입니다. 내부 새로고침·초기화 버튼은 **모델 토큰 0 소모**로 동작하며, 추정 토큰 환산 대신 **TRIM이 직접 기록한 로컬 사실 지표**를 중심으로 표시합니다.
 
 - **한국어 / English 실시간 전환 (`EN / 한국어`)** 및 중앙 정렬 2열 반응형 벤토 레이아웃
-- **작업 단위 순절감 집계**: `refId` 재조회·동일 파일 다중 읽기의 원본 크기를 1회만 집계하고 출력 증가 작업도 부호 포함 합산
-- **앱별 절감 현황 (`Savings by AI App`)**: 공유 `~/.trim-mcp/stats.jsonl`에서 Codex/ChatGPT·Antigravity·Claude·Gemini별 절감량을 분리 표시
-- **품질 보호 현황 (`Quality Guardrail`)**: 원문 범위 읽기, 로그 원문 복원(`refId`), 무손실 구조 압축, 감지된 누락·스캔 경고 및 최근 경고 항목 목록 표시
-- **프로젝트 지침 파일 토큰 진단**: `trim_dashboard(dir)`로 `CLAUDE.md`/`AGENTS.md`/`GEMINI.md` 등 파일별 추정 토큰과 미집계 사유(`depth-limit`, `size-limit`, `entry-limit`, `unreadable`) 표시
-- **2단계 통계 초기화 확인** 및 **로컬 5분 활동 타이머**
+- **대표 지표 4종**: **도구 호출**, **TRIM 응답 본문 문자 수**(`refId` 원문 재조회 포함, MCP 래퍼 제외), **원문 재조회**, **경고 전달**
+- **측정된 파일·로그 입력 대비 응답 분량**: 파일·로그 입력(직접 붙여넣은 로그 포함, PDF·Office는 추출 텍스트 전체 기준 작업당 1회)만 원본 대비 비율로 비교하고, 원본 크기를 가정할 수 없는 폴더 검색과 체크포인트는 호출·저장 건수만 분리 집계
+- **도구별·앱별 기록 (`Activity by Tool` / `Activity by AI App`)**: 공유 `~/.trim-mcp/stats.jsonl`에서 Codex/ChatGPT·Antigravity·Claude·Gemini별 호출·응답 분량을 분리 표시
+- **확인된 읽기·경고 및 최근 작업 기록**: 마지막 활동 시각(`lastTs`) 기준으로 정렬해 `PDF p.23 읽음 · p.30 스캔으로 본문 미확인`, `Excel Sales!A140:D145 읽음`, `로그 요약 339자 · 원문 재조회 765자` 같은 실제 좌표·경고만 표시
+- **프로젝트 지침 파일 토큰 진단**(`trim_dashboard(dir)`), **2단계 통계 초기화 확인**, **로컬 5분 활동 타이머**
 
 ---
 
@@ -256,7 +256,7 @@ bash "$HOME/.trim-mcp-src/uninstall.sh" --target auto
 |---|---|---|
 | **`trim_read_excerpt`** | `path`, `query?`, `mode?` (`excerpt`\|`outline`\|`range`), `startLine?`, `endLine?`, `page?`, `slide?`, `sheet?`, `cellRange?`, `symbol?`, `maxChars?` | 문서·코드 정밀 읽기. PDF `page`, PPTX `slide`, XLSX `sheet`/`cellRange`, JS/TS `symbol` 직행 지원. |
 | **`trim_search_files`** | `dir`, `query?`, `mode?` (`search`\|`tree`), `extensions?`, `maxResults?`, `maxFiles?`, `offset?`, `maxChars?` | 폴더 구조(`tree`) 및 코드·문서 통합 검색(`search`). PDF `p.N`, PPTX `Slide N`, XLSX `시트!셀` 인용 및 누락·스캔·시각 경고 반환. |
-| **`trim_compress_log`** | `text?`, `filePath?`, `maxLines?`, `refId?`, `startLine?`, `endLine?`, `charOffset?`, `maxChars?` | `text`·`filePath`·`refId` 중 하나만 지정. 로컬 로그는 `filePath`로 서버 측 압축 후 필요한 줄만 `refId`로 원문 복원. |
+| **`trim_compress_log`** | `text?`, `filePath?`, `maxLines?`, `includeFailureLines?`, `includeTracebacks?`, `refId?`, `startLine?`, `endLine?`, `charOffset?`, `maxChars?` | `text`·`filePath`·`refId` 중 하나만 지정. 로컬 로그는 `filePath`로 서버 측 압축(소수 실패 시 `>`·`E` 원문 기본 포함, 전체 traceback 요청 시 `includeTracebacks: true` 선택) 후 필요 시 `refId`로 원문 복원. |
 | **`trim_budget_check`** | `prompt`, `concise?` | 작업 난이도별 출력 분량(TALE) 예산 및 5분 프롬프트 캐시 조언 반환. |
 | **`trim_checkpoint`** | `action` (`save`\|`load`\|`list`\|`delete`), `id?`, `goal?`, `decisions?`, `files?`, `next?`, `notes?` | 새 채팅 인계용 ~100토큰 체크포인트 저장·복원·목록·삭제. |
 | **`trim_dashboard`** | `dir?` | 실시간 MCP App 대시보드(`ui://trim/dashboard.html`) 열기 및 선택적 프로젝트 지침 파일 토큰 진단. |
@@ -275,25 +275,27 @@ bash "$HOME/.trim-mcp-src/uninstall.sh" --target auto
 | 환경변수 | `TRIM_PROFILE` | 플랫폼 프로파일 지정 |
 | 환경변수 | `TRIM_ALLOWED_ROOTS` | 경로 구분자(`;` Windows / `:` POSIX)로 구분된 허용 루트 목록 |
 | 환경변수 | `TRIM_PDF_ENGINE` | `auto` (Poppler 우선 + 내장 폴백) / `pdftotext` / `builtin` |
-| 환경변수 | `TRIM_STATS_FILE` | 절감 통계 JSONL 저장 경로 (기본 `~/.trim-mcp/stats.jsonl`) |
+| 환경변수 | `TRIM_STATS_FILE` | 활동 기록 JSONL 저장 경로 (기본 `~/.trim-mcp/stats.jsonl`) |
 
 ---
 
 ## 8. 벤치마크 및 실사용 검증 결과
 
-### 로컬 스크립트 벤치마크 (`v2.14.6`, `npm run bench`)
+### 로컬 스크립트 벤치마크 (`v2.14.7`, `npm run bench`)
 
 30페이지 PDF `p.23` 근거 + `p.30` 스캔 경고, 599줄 TS 모듈 `symbol`, 160줄 `pytest` 실패 로그 + `refId` 복원, **18슬라이드 PPTX `Slide 12` 표·발표자 메모 + `Slide 18` 이미지 경고**, **2시트 XLSX `Sales!A140:D145` + `36:00:00` 경과 시간**을 대상으로 `initialize.instructions`와 6개 도구 스키마 비용까지 **모두 포함**해 측정했습니다. (세부 내용: [docs/BENCHMARK.md](docs/BENCHMARK.md))
 
 | 5종 작업 세션 (`claude` 프로파일, 스크립트 경로) | 정답·인용·경고 정확도 | 호출 수 | `filePath` 로그 경로 `[est.]` | 인라인 `text` 로그 1턴 경로 `[est.]` *(원문 인자 포함)* |
 |---|---:|---:|---:|---:|
 | **전체 텍스트 전달 기준** *(PDF·PPTX·XLSX·TS 전체 + 로그 원문 가정)* | 5/5 통과 | — | 37,649 tok | 37,649 tok |
-| **TRIM `v2.10.0` 다단계 경로** (`search`→`excerpt`→`range`, `outline`→`range`, `compress`→`refId`) | 5/5 통과 | 13회 | 6,663 tok *(-82%)* | 10,515 tok *(-72%)* |
-| **TRIM `v2.14.6` 직접 이동 경로** (`search`→`page`/`slide`/`cellRange`, `symbol`, `filePath`→`refId`) | **5/5 통과** | **9회** | **4,256 tok (원본 대비 -89% · 다단계 대비 -36%)** | **8,108 tok (-78%)** |
+| **TRIM `v2.10.0` 다단계 경로** (`search`→`excerpt`→`range`, `outline`→`range`, `compress`→`refId`) | 5/5 통과 | 13회 | 6,875 tok *(-82%)* | 10,726 tok *(-72%)* |
+| **TRIM `v2.14.7` 직접 이동 경로** (`search`→`page`/`slide`/`cellRange`, `symbol`, `filePath`→`refId`) | **5/5 통과** | **9회** | **4,468 tok (원본 대비 -88% · 다단계 대비 -35%)** | **8,319 tok (-78%)** |
 
 ### 실제 호스트 실사용 검증 및 실측 API A/B (도구 이름 미언급 자연어 질문)
 
-- **실측 API A/B (`scripts/live-ab-bench.js`, Windows — Codex CLI & Antigravity CLI)**: 양쪽 모두 성공한 PDF·XLSX 작업에서 실제 제공자 과금 API 토큰이 **18~46% 감소**(Codex PDF `-46%`, Codex XLSX `-18%`, Antigravity PDF `-28%`)했고, Antigravity XLSX는 **Baseline 실패 → TRIM 성공**으로 개선됐습니다. 반면 셸이 열린 CLI에서 `pytest` 원문 인용을 요구한 로그(160줄·1,750줄, 3회 중앙값)에서는 `refId` 재조회 턴이 더해져 API 토큰이 **16~40% 증가**했습니다. 세부 표와 측정 범위는 [docs/BENCHMARK.md](docs/BENCHMARK.md#3-live-real-api-ab-measurements-scriptslive-ab-benchjs-windows)를 참고하세요.
+- **실측 API A/B (`scripts/live-ab-bench.js`, Windows — Codex CLI & Antigravity CLI)**:
+  - **PDF·XLSX**: 양쪽 모두 성공한 작업에서 실제 제공자 과금 API 토큰이 **18~46% 감소**(Codex PDF `-46%`, Codex XLSX `-18%`, Antigravity PDF `-28%`)했고, Antigravity XLSX는 **Baseline 실패 → TRIM 성공**으로 개선됐습니다.
+  - **CLI `pytest` 실패 줄 인용 & 전체 traceback (3회 중앙값)**: `v2.14.7`에서 소수 실패의 원문 `>`·`E` 줄을 첫 호출에 기본 포함해 실패 줄 인용 **12/12회에서 `refId` 재조회를 제거**(`v2.14.6` 대비 Codex `-25%`, Antigravity `-9~11%`, 셸 기본 경로 대비 중앙값 `-1%`~`+5%`)했고, 전체 traceback은 선택 옵션 `includeTracebacks: true`로 Antigravity에서 **3/3회 재조회 없이 셸 대비 `-3%` (`38.6s → 27.0s`)**, Codex에서 `v2.14.6` 대비 **`-23%`** (셸 대비 `+8%`)를 기록했습니다. 세부 표는 [docs/BENCHMARK.md](docs/BENCHMARK.md#3-live-real-api-ab-measurements-scriptslive-ab-benchjs-windows)를 참고하세요.
 - **OpenAI Codex (전역 설치 + `AGENTS.md`, Windows)**: 실제 한국어 Excel 업무 파일에서 도구 이름 없이 질문했을 때 `trim_read_excerpt`를 자동 선택해 여러 시트의 근거 셀 범위를 인용하고 원문 날짜 오타를 그대로 식별했습니다. *(별도 `AGENTS.md` 없이 `npx`로만 등록한 격리 `CODEX_HOME`에서는 셸/Python 접근이 열려 있을 때 PowerShell·`openpyxl`로 폴백해, 셸 호스트에서는 `trim-mcp-install` + `AGENTS.md` 경로를 권장합니다.)*
 - **Claude Desktop (무료 플랜, `.mcpb` `v2.14.2`, Windows)**: 한 세션에서 3종 자연어 작업(혼합 PDF·PPTX·XLSX 근거 + 스캔/이미지 경고, TS `reconcileInvoice` 심볼 읽기, 150줄 `pytest` 로그 원문 복원)을 모두 TRIM 자동 호출로 완료하고 정확히 인용(`p.23` + `p.30` 스캔 경고, `Slide 2` 표·발표자 메모 + `Slide 3` 이미지 경고, `매출!B10`/`C10`·`운영시간!B2` `36:00:00`, 238~250행 심볼, traceback 원문), 인라인 대시보드 기준 **원본 약 `36.4K` → 총 전송 약 `6,972` 추정 토큰 (`-81%`, 5.2배 압축)** 기록 *(단일 세션 로컬 추정치이며 API 실제 과금과 별개)*
 
@@ -301,14 +303,14 @@ bash "$HOME/.trim-mcp-src/uninstall.sh" --target auto
 
 ## 9. 자주 묻는 질문 (FAQ)
 
-**Q. 코딩이나 작업을 했는데 TRIM 대시보드 절감량이 안 올라갈 때는 왜 그런가요?**  
-A. AI가 `trim_*` MCP 도구 대신 호스트의 기본 내장 도구(`read_file`, `run_command` 등)를 직접 호출하면 TRIM 서버를 거치지 않으므로 대시보드에 집계되지 않습니다. 특히 Antigravity처럼 MCP 도구가 지연 로드(Lazy)되는 환경에서 소규모 구간 읽기를 내장 도구로 수행할 때 자주 발생합니다. 반면 **PDF·PPTX·XLSX·DOCX·HWP/HWPX 문서 탐색, 큰 코드베이스 검색·`symbol` 읽기, 긴 로그 파일(`filePath`) 압축, 체크포인트 저장**에서 `trim_*` 도구가 호출되면 절감 효과가 크게 나타나며 대시보드에 바로 기록됩니다.
+**Q. 코딩이나 작업을 했는데 TRIM 대시보드 기록이 안 올라갈 때는 왜 그런가요?**
+A. AI가 `trim_*` MCP 도구 대신 호스트의 기본 내장 도구(`read_file`, `run_command` 등)를 직접 호출하면 TRIM 서버를 거치지 않으므로 대시보드에 집계되지 않습니다. 특히 Antigravity처럼 MCP 도구가 지연 로드(Lazy)되는 환경에서 소규모 구간 읽기를 내장 도구로 수행할 때 자주 발생합니다. 반면 **PDF·PPTX·XLSX·DOCX·HWP/HWPX 문서 탐색, 큰 코드베이스 검색·`symbol` 읽기, 긴 로그 파일(`filePath`) 압축, 체크포인트 저장**에서 `trim_*` 도구가 호출되면 대시보드에 바로 기록됩니다.
 
 **Q. 일반 채팅만 할 때도 토큰이 줄어드나요?**  
 A. 파일·로그 없이 오가는 1회성 일반 대화 자체를 줄이지는 않습니다. 다만 대화가 길어졌을 때 `trim_checkpoint`로 ~100토큰 요약만 넘겨 새 채팅을 시작하면 이전 대화 전체 재전송 비용을 크게 아낄 수 있습니다.
 
 **Q. Antigravity와 Codex에서 둘 다 쓰면 대시보드 통계가 합쳐지나요?**  
-A. 네. 모든 클라이언트가 `~/.trim-mcp/stats.jsonl`을 공유하므로 어느 앱에서 대시보드를 열든 전체 누적 절감량과 **앱별 절감 현황**을 함께 확인할 수 있습니다.
+A. 네. 모든 클라이언트가 `~/.trim-mcp/stats.jsonl`을 공유하므로 어느 앱에서 대시보드를 열든 전체 호출·응답 분량과 **앱별 기록**을 함께 확인할 수 있습니다.
 
 **Q. 스캔 PDF나 손상 PPTX는 내용이 조용히 누락되지 않나요?**  
 A. 누락을 숨기지 않습니다. 스캔 페이지(`ocr-needed`), 이미지/혼합 슬라이드, 누락 슬라이드(`pptx-failed-slides`), 순서 미확인 PPTX(`pptx-slide-order-unverified`), Excel 행 상한(`xlsx-row-limit`)을 경고로 명시해 잘못된 근거 인용을 방지합니다.

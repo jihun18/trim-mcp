@@ -801,9 +801,9 @@
         <div class="title-text">
           <div class="title-row">
             <h1>TRIM Token Saver</h1>
-            <span class="ver-chip" id="verChip">v2.14.6</span>
+            <span class="ver-chip" id="verChip">v2.14.7</span>
           </div>
-          <div class="subtitle" id="subtitle">Zero-loss automatic token reduction</div>
+          <div class="subtitle" id="subtitle">Recorded local reads, response sizes &amp; surfaced warnings</div>
         </div>
       </div>
       <div class="controls">
@@ -834,7 +834,7 @@
       <div class="kpi-card accent-blue">
         <div class="kpi-label" id="lblResponseChars">TRIM Response Body Chars</div>
         <div class="kpi-value" id="kpiResponseChars">0</div>
-        <div class="kpi-sub" id="kpiResponseSub">0 chars from file/log reads</div>
+        <div class="kpi-sub" id="kpiResponseSub">0 chars from file/log inputs</div>
       </div>
       <div class="kpi-card accent-green">
         <div class="kpi-label" id="lblRawRereads">Raw Re-reads</div>
@@ -850,7 +850,7 @@
 
     <div class="impact-card" id="impactCard">
       <div class="impact-top">
-        <div class="impact-headline" id="impactHeadline">Measured Files &amp; Logs</div>
+        <div class="impact-headline" id="impactHeadline">Measured File &amp; Log Inputs</div>
         <div class="impact-chips" id="impactChips"></div>
       </div>
       <div class="compare-bars">
@@ -985,16 +985,16 @@
       lblCalls: 'Tool Calls',
       kpiCallsSub: (ops, hits) => ops + ' ops · ' + hits + ' file cache hits',
       lblResponseChars: 'TRIM Response Body Chars',
-      kpiResponseSub: (m, other) => other ? (m + ' chars from file/log reads · ' + other + ' chars search/other') : (m + ' chars from file/log reads'),
+      kpiResponseSub: (m, other) => other ? (m + ' chars from file/log inputs · ' + other + ' chars search/other') : (m + ' chars from file/log inputs'),
       lblRawRereads: 'Raw Re-reads',
       lblRawRereadsSub: 'refId raw range re-reads',
       lblWarnings: 'Warnings Surfaced',
       lblWarningsSubIdle: 'No warnings recorded',
       lblWarningsSubActive: 'Scan/partial/truncation warnings flagged',
-      impactEmpty: 'No measured file or log reads yet — original-vs-response comparison appears only for actually read files/logs.',
+      impactEmpty: 'No measured file or log inputs yet — original-vs-response comparison appears only for measured file/log inputs.',
       impactHeadline: (pct, ratioOver) =>
-        'Measured files & logs · response body vs. original: <span class="' + (ratioOver ? '' : 'hl-green') + '"' + (ratioOver ? ' style="color:var(--warn)"' : '') + '>' + pct + '%</span>',
-      chipMeasuredOps: (n) => '<strong>' + n + '</strong> measured file/log ops',
+        'Measured file & log inputs · response body vs. original: <span class="' + (ratioOver ? '' : 'hl-green') + '"' + (ratioOver ? ' style="color:var(--warn)"' : '') + '>' + pct + '%</span>',
+      chipMeasuredOps: (n) => '<strong>' + n + '</strong> measured file/log inputs',
       chipExcludedOther: (parts) => parts.join(' · ') + ' (excluded from original comparison)',
       chipSearchCount: (n) => 'Search ' + n + ' calls',
       chipCpCount: (n) => 'Checkpoints ' + n + ' saved',
@@ -1015,7 +1015,7 @@
       qgCountUnit: (n) => fmtNum(n),
       qgWarnBadge: 'warning',
       secTools: 'Activity by Tool',
-      toolsHint: 'Calls & TRIM response body chars (measured original only where read)',
+      toolsHint: 'Calls & TRIM response body chars (measured file/log inputs only)',
       secApps: 'Activity by AI App',
       appsHint: 'Shared local log · split by profile',
       appNames: {
@@ -1034,7 +1034,7 @@
       },
       appCallsOps: (c, o) => c + ' calls · ' + o + ' ops',
       noTools: 'No tool calls recorded yet.',
-      measuredTag: 'measured',
+      measuredTag: 'measured input',
       nonMeasuredTag: 'count only',
       callsUnit: (n) => n + ' calls',
       toolRoles: {
@@ -1047,8 +1047,8 @@
         'Original/extracted ' + orig + ' chars · TRIM response body ' + out + ' chars (' + pct + '% of original' + (followUps > 0 ? ', incl. ' + followUps + ' re-reads' : '') + ')',
       toolCountOnlyFlow: (out, isCp, ops) =>
         isCp ? (ops + ' saved · ' + out + ' body chars (excluded from original comparison)') : (out + ' body chars (excluded from original comparison)'),
-      appMeasuredFlow: (orig, out, pct) => 'Measured files/logs: ' + orig + ' → ' + out + ' body chars (' + pct + '% of original)',
-      appNoMeasuredFlow: (out) => 'TRIM response body ' + out + ' chars (no measured file/log reads)',
+      appMeasuredFlow: (orig, out, pct) => 'Measured file/log inputs: ' + orig + ' → ' + out + ' body chars (' + pct + '% of original)',
+      appNoMeasuredFlow: (out) => 'TRIM response body ' + out + ' chars (no measured file/log inputs)',
       secAudit: 'Instruction Files (Discovered · est. tokens)',
       auditSummary: (count, tok, trunc) => count + ' discovered · ~' + tok + ' est. tok (discovered files only)' + trunc,
       truncNotice: (reasons) => ' · some files not counted' + reasons,
@@ -1114,7 +1114,7 @@
         }
         return { main: 'Ready — no TRIM tool calls recorded yet', hint: 'Local timer (not API telemetry)' };
       },
-      footnote: 'ⓘ Measurement basis: Every number is a direct local count from TRIM tool calls (not provider API billing). TRIM response body chars count body text only (excluding MCP metadata/wrapper framing) and include refId raw re-reads. Original-vs-response comparisons include only actually read files and logs (using full extracted text for PDF/Office, counted once per op) and exclude folder search and checkpoints. Real-API token A/B benchmarks live in README and docs/BENCHMARK.md.',
+      footnote: 'ⓘ Measurement basis: Every number is a direct local count from TRIM tool calls (not provider API billing). TRIM response body chars count body text only (excluding MCP metadata/wrapper framing) and include refId raw re-reads. Original-vs-response comparisons include only measured file/log inputs (including pasted logs; using full extracted text for PDF/Office, counted once per op) and exclude folder search and checkpoints. Real-API token A/B benchmarks live in README and docs/BENCHMARK.md.',
     },
     ko: {
       toggleBtn: 'EN',
@@ -1133,16 +1133,16 @@
       lblCalls: '도구 호출',
       kpiCallsSub: (ops, hits) => ops + '개 작업 · 파일 캐시 적중 ' + hits + '회',
       lblResponseChars: 'TRIM 응답 본문 문자 수',
-      kpiResponseSub: (m, other) => other ? ('실측 파일·로그 ' + m + '자 · 검색/기타 ' + other + '자') : ('실측 파일·로그 ' + m + '자'),
+      kpiResponseSub: (m, other) => other ? ('파일·로그 입력 ' + m + '자 · 검색/기타 ' + other + '자') : ('파일·로그 입력 ' + m + '자'),
       lblRawRereads: '원문 재조회',
       lblRawRereadsSub: 'refId로 원문 범위 다시 읽은 횟수',
       lblWarnings: '경고 전달',
       lblWarningsSubIdle: '기록된 경고 없음',
       lblWarningsSubActive: '스캔·누락·잘림 경고 기록됨',
-      impactEmpty: '아직 실제로 읽은 파일이나 로그가 없습니다. 원본 대비 응답 분량은 실제 읽은 파일·로그에만 표시됩니다.',
+      impactEmpty: '아직 측정된 파일·로그 입력이 없습니다. 원본 대비 응답 분량은 측정된 파일·로그 입력에만 표시됩니다.',
       impactHeadline: (pct, ratioOver) =>
-        '실제 읽은 파일·로그 · 원본 대비 응답 본문 분량 <span class="' + (ratioOver ? '' : 'hl-green') + '"' + (ratioOver ? ' style="color:var(--warn)"' : '') + '>' + pct + '%</span>',
-      chipMeasuredOps: (n) => '실제 읽은 파일·로그 <strong>' + n + '건</strong>',
+        '측정된 파일·로그 입력 · 원본 대비 응답 본문 분량 <span class="' + (ratioOver ? '' : 'hl-green') + '"' + (ratioOver ? ' style="color:var(--warn)"' : '') + '>' + pct + '%</span>',
+      chipMeasuredOps: (n) => '측정된 파일·로그 입력 <strong>' + n + '건</strong>',
       chipExcludedOther: (parts) => parts.join(' · ') + ' (원본 비교 제외)',
       chipSearchCount: (n) => '폴더 검색 ' + n + '회',
       chipCpCount: (n) => '체크포인트 ' + n + '건',
@@ -1163,7 +1163,7 @@
       qgCountUnit: (n) => fmtNum(n) + '건',
       qgWarnBadge: '경고',
       secTools: '도구별 기록',
-      toolsHint: '호출 수 · TRIM 응답 본문 문자 수 (실제 읽은 파일·로그만 원본 비교)',
+      toolsHint: '호출 수 · TRIM 응답 본문 문자 수 (측정된 파일·로그 입력만 원본 비교)',
       secApps: '앱별 기록',
       appsHint: '공유 로컬 기록 · 프로필별 분리 집계',
       appNames: {
@@ -1182,7 +1182,7 @@
       },
       appCallsOps: (c, o) => c + '회 · ' + o + '작업',
       noTools: '아직 기록된 도구 호출이 없습니다.',
-      measuredTag: '실측 파일·로그',
+      measuredTag: '측정된 입력',
       nonMeasuredTag: '건수만 집계',
       callsUnit: (n) => n + '회',
       toolRoles: {
@@ -1195,7 +1195,7 @@
         '원본/추출 텍스트 ' + orig + '자 · TRIM 응답 본문 ' + out + '자 (원본 대비 ' + pct + '%' + (followUps > 0 ? ' · 원문 재조회 ' + followUps + '회 포함' : '') + ')',
       toolCountOnlyFlow: (out, isCp, ops) =>
         isCp ? ('저장 ' + ops + '건 · 응답 본문 ' + out + '자 (원본 비교 제외)') : ('응답 본문 ' + out + '자 (원본 비교 제외)'),
-      appMeasuredFlow: (orig, out, pct) => '실측 파일·로그: 원본/추출 ' + orig + '자 · 응답 본문 ' + out + '자 (원본 대비 ' + pct + '%)',
+      appMeasuredFlow: (orig, out, pct) => '측정된 파일·로그 입력: 원본/추출 ' + orig + '자 · 응답 본문 ' + out + '자 (원본 대비 ' + pct + '%)',
       appNoMeasuredFlow: (out) => 'TRIM 응답 본문 ' + out + '자 (원본 비교 대상 없음)',
       secAudit: '지침 파일 (발견된 파일 · 추정 토큰)',
       auditSummary: (count, tok, trunc) => count + '개 발견 · 약 ' + tok + ' 추정 토큰 (발견된 파일 기준)' + trunc,
@@ -1262,7 +1262,7 @@
         }
         return { main: '대기 중 — 아직 기록된 TRIM 호출이 없습니다', hint: '로컬 타이머 기준 (API 실측 아님)' };
       },
-      footnote: 'ⓘ 집계 기준: 모든 수치는 TRIM 도구 호출에서 직접 기록된 로컬 값입니다(API 실제 과금과 별개). TRIM 응답 본문 문자 수는 MCP 메타데이터·래퍼를 제외한 본문만 세며 refId 원문 재조회 분량을 포함합니다. 원본 대비 응답 분량은 실제로 읽은 파일·로그(PDF·Office는 추출 텍스트 전체 기준, 작업당 1회)만 합산하며 폴더 검색과 체크포인트는 제외합니다. 실제 API 토큰 절감률·정확도·응답 시간 비교는 README와 docs/BENCHMARK.md를 참고하세요.',
+      footnote: 'ⓘ 집계 기준: 모든 수치는 TRIM 도구 호출에서 직접 기록된 로컬 값입니다(API 실제 과금과 별개). TRIM 응답 본문 문자 수는 MCP 메타데이터·래퍼를 제외한 본문만 세며 refId 원문 재조회 분량을 포함합니다. 원본 대비 응답 분량은 측정된 파일·로그 입력(직접 붙여넣은 로그 포함 · PDF·Office는 추출 텍스트 전체 기준, 작업당 1회)만 합산하며 폴더 검색과 체크포인트는 제외합니다. 실제 API 토큰 절감률·정확도·응답 시간 비교는 README와 docs/BENCHMARK.md를 참고하세요.',
     },
   };
 
@@ -1432,7 +1432,7 @@
     lastData = data;
     const s = t();
     applyStaticLabels();
-    document.getElementById('verChip').textContent = 'v' + (data.version || '2.14.6');
+    document.getElementById('verChip').textContent = 'v' + (data.version || '2.14.7');
     document.getElementById('subtitle').textContent = s.activeOn(data.profileLabel || data.profile || 'auto');
     document.getElementById('profilePill').textContent = s.profilePill(data.profile || 'auto');
 
@@ -1861,7 +1861,7 @@
   (async function init() {
     try {
       const initRes = await requestHost('ui/initialize', {
-        appInfo: { name: 'trim-dashboard', version: '2.14.6' },
+        appInfo: { name: 'trim-dashboard', version: '2.14.7' },
         appCapabilities: {},
         protocolVersion: '2026-01-26',
       });

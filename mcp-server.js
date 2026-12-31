@@ -63,7 +63,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.14.6',
+  version: '2.14.7',
 };
 
 let lastDashboardAuditDir = null;
@@ -152,8 +152,8 @@ function buildDashboardSummaryText(payload) {
   const pc = payload.promptCache || {};
   const qg = payload.qualityGuardrail || {};
   const measuredLine = payload.measuredOriginalChars > 0
-    ? `Measured files/logs: original/extracted ${payload.measuredOriginalChars.toLocaleString()} chars · TRIM response body total ${payload.measuredOutputChars.toLocaleString()} chars (${payload.measuredResponseRatioPct}% of original, incl. raw re-reads)`
-    : 'Measured files/logs: none recorded yet';
+    ? `Measured file/log inputs: original/extracted ${payload.measuredOriginalChars.toLocaleString()} chars · TRIM response body total ${payload.measuredOutputChars.toLocaleString()} chars (${payload.measuredResponseRatioPct}% of original, incl. raw re-reads)`
+    : 'Measured file/log inputs: none recorded yet';
   const lines = [
     `[TRIM Dashboard · v${payload.version} · profile=${payload.profile}]`,
     `Tool calls: ${payload.totalCalls.toLocaleString()} (${payload.totalOps.toLocaleString()} ops, ${payload.cacheHits} file cache hits) · TRIM response body: ${payload.totalOutputChars.toLocaleString()} chars · Raw re-reads: ${qg.rawRecoveries || 0} · Warnings: ${qg.warningsSurfaced || 0}`,
