@@ -6527,4 +6527,3 @@ test('XLSX 1900 date system distinguishes serial 59 (1900-02-28), serial 60 (190
   assert.ok(parsed.text.includes('A4=60.5\tB4=1900-02-29 12:00:00'), `Expected serial 60.5 -> 1900-02-29 12:00:00:\n${parsed.text}`);
   assert.ok(parsed.text.includes('A5=61\tB5=1900-03-01'), `Expected serial 61 -> 1900-03-01:\n${parsed.text}`);
 });
-

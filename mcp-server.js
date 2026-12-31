@@ -232,7 +232,7 @@ function buildToolsForProfile(profile) {
           offset: { type: 'number', description: 'Zero-based file scan offset for paginating large directories.' },
           maxChars: {
             type: 'number',
-            description: `Max output chars (default ${profile.defaultSearchChars}).`,
+            description: `Max search body chars (min 120; excludes MCP wrapper; default ${profile.defaultSearchChars}).`,
           },
         },
         required: ['dir'],
