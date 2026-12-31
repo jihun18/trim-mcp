@@ -170,6 +170,17 @@ bash "$HOME/.trim-mcp-src/install.sh" --target auto
 bash "$HOME/.trim-mcp-src/uninstall.sh" --target auto
 ```
 
+### 설치 직후 바로 체험해 보기 (복붙 예제 2가지)
+
+도구 이름을 언급하지 말고 자연어로 바로 질문한 뒤, **`트림 대시보드 열어줘`**로 절감 효과를 확인해 보세요:
+
+1. **문서 근거 찾기 & 정확한 좌표 인용 (PDF · PPTX · XLSX · DOCX · HWP):**
+   > `./docs 폴더에서 관련 조항(또는 매출 수치)을 찾아 정확한 PDF 페이지·슬라이드·엑셀 셀을 인용해 줘. 스캔 페이지나 이미지 때문에 못 읽은 부분이 있으면 같이 알려줘.`
+   - *동작:* `trim_search_files`로 `p.N`·`Slide N`·`Sheet!Cell`과 스캔/이미지 경고를 찾은 뒤 `trim_read_excerpt`로 해당 위치만 바로 읽습니다.
+2. **긴 로그 실패 원인 분석 & traceback 원문 재조회:**
+   > `./ci-test.log 에서 실패 원인을 정리하고, 실패한 테스트의 정확한 traceback 원문 줄만 보여줘.`
+   - *동작:* `trim_compress_log(filePath)`로 디스크에서 로그를 먼저 압축한 뒤, 필요한 traceback 구간만 `refId`로 원문 그대로 복원합니다.
+
 ---
 
 ## 5. 핵심 기능 상세 설명

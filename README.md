@@ -121,6 +121,17 @@ bash "$HOME/.trim-mcp-src/install.sh" --target auto
 
 *(Windows installer automatically detects Claude Desktop v19+ `%LOCALAPPDATA%\Claude-Data\claude_*`, legacy MSIX `Packages\Claude_*\LocalCache\Roaming\Claude`, and classic `%APPDATA%\Claude`. Uninstall anytime via `./uninstall.ps1` or `./uninstall.sh` — removes only the `trim` MCP entry and the marked `<!-- trim-mcp:start -->` rule block.)*
 
+### Try It Right After Installing (Copy & Paste)
+
+Ask in plain natural language — no tool names needed — then run **`Open TRIM dashboard`** to see how many tokens were saved:
+
+1. **Document evidence & exact citations (PDF · PPTX · XLSX · DOCX · HWP):**
+   > `Search ./docs for the key-rotation grace period (or Q4 revenue), cite the exact PDF page / slide / Excel cell, and tell me if any scanned or image-only pages could not be read.`
+   - *Expected flow:* `trim_search_files` locates `p.N` / `Slide N` / `Sheet!Cell` + scan/image warnings → `trim_read_excerpt` jumps straight to that exact coordinate.
+2. **Failing log & verbatim traceback recovery:**
+   > `Analyze ./ci-test.log, explain why the build failed, and quote the exact failing traceback lines.`
+   - *Expected flow:* `trim_compress_log(filePath)` reads & compresses the log on disk first → `trim_compress_log(refId, startLine, endLine)` restores only the exact traceback lines verbatim.
+
 ---
 
 ## Platform Optimization Profiles (`--profile`)
