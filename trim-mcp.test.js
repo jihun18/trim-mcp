@@ -6664,4 +6664,8 @@ test('pytest opt-in includeTracebacks returns full verbatim tracebacks within 40
   assert.equal(bigRes.verbatimTracebacksIncluded, 1, 'Huge traceback should be skipped while small sibling fits');
   assert.ok(bigRes.text.includes('test_huge_tb') && bigRes.text.includes('test_small_sibling'), bigRes.text);
   assert.ok(bigRes.text.includes('exceeded 4000-char/line budget; use refId'), bigRes.text);
+  const hugeSpanM = bigRes.text.match(/test_huge_tb[^\n]*\[traceback raw L(\d+)-L(\d+)\]/);
+  assert.ok(hugeSpanM, `Expected traceback raw span for oversized test_huge_tb:\n${bigRes.text}`);
+  const hugeRecovered = readCachedLogRange(bigRes.refId, Number(hugeSpanM[1]), Number(hugeSpanM[2]));
+  assert.ok(hugeRecovered.text.includes('frame_0 =') && hugeRecovered.text.includes('frame_59 ='), hugeRecovered.text);
 });
