@@ -96,9 +96,9 @@ Choose one of two paths *(Claude Desktop should continue using the 1-click `.mcp
      }
    }
    ```
-   *(On Windows JSON hosts that do not resolve `.cmd` shims directly, use `"command": "cmd"`, `"args": ["/c", "npx", "-y", "trim-mcp@2.14.5", "--profile", "auto"]` — or use Global Install below so the config points directly to `node`.)*
+   *(On Windows JSON hosts that do not resolve `.cmd` shims directly, use `"command": "cmd"`, `"args": ["/c", "npx", "-y", "trim-mcp@2.14.5", "--profile", "auto"]` — or use Global Install below so the config points directly to `node`. Note: `npx` registers the MCP server only; on hosts with unrestricted shell/Python access such as Codex CLI, use Global Install + `trim-mcp-install` below if you want automatic TRIM preference via `AGENTS.md` / `CLAUDE.md` / `GEMINI.md`.)*
 
-2. **Global install + `trim-mcp-install` (writes config + auto-use rules)**:
+2. **Global install + `trim-mcp-install` (recommended for automatic tool preference — writes config + auto-use rules)**:
    ```bash
    npm install -g trim-mcp@2.14.5
    trim-mcp-install --target auto
@@ -184,6 +184,7 @@ npm run bench
 
 **Observed Live Host Checks (plain natural-language prompts, no tool names mentioned):**
 - **OpenAI Codex (`v2.12.0`, Windows):** On a 150-line failing `pytest` log (`7,008 chars`), Codex performed **0 shell raw reads → 1 `trim_compress_log(filePath)` (`339 chars`) → 1 `refId` traceback re-read (`765 chars`)**, totaling **`1,104 chars` (-84% vs. raw log)** in `16s` (down from `22s` before `filePath`) with exact failure/error counts and verbatim traceback lines.
+- **OpenAI Codex (global install + `AGENTS.md`, Windows):** On a real multi-sheet Korean Excel workbook, Codex auto-selected `trim_read_excerpt` without tool names mentioned, cited exact source cell ranges across multiple sheets, and flagged raw date typos verbatim. *(In an isolated `CODEX_HOME` with `npx`-only registration and no `AGENTS.md`, unrestricted Codex CLI fell back to PowerShell/`openpyxl` — confirming why `trim-mcp-install` + `AGENTS.md` is recommended for automatic preference on shell-enabled hosts.)*
 - **Claude Desktop (Free plan, `.mcpb` `v2.14.2`, Windows):** Across 3 natural-language tasks in one session (mixed PDF/PPTX/XLSX evidence + scan/image warnings, TS `reconcileInvoice` symbol read, and 150-line `pytest` log recovery), Claude auto-selected TRIM on all 3 tasks with exact citations (`p.23` + `p.30` OCR warning, `Slide 2` table/notes + `Slide 3` visual warning, `매출!B10`/`C10` + `운영시간!B2` `36:00:00`, L238–250 symbol, verbatim tracebacks) and reported **`~36.4K → ~6,972` est. tokens (-81%, 5.2×)** in the inline MCP App dashboard *(single-session local estimate; not provider API billing)*.
 
 ---

@@ -130,9 +130,9 @@
      }
    }
    ```
-   *(Windows JSON 호스트에서 `.cmd` 심(shim)을 직접 실행하지 못하는 경우 `"command": "cmd"`, `"args": ["/c", "npx", "-y", "trim-mcp@2.14.5", "--profile", "auto"]`를 사용하거나, 아래 전역 설치 방식을 사용하면 설정에 `node` 경로가 직접 기록됩니다.)*
+   *(Windows JSON 호스트에서 `.cmd` 심(shim)을 직접 실행하지 못하는 경우 `"command": "cmd"`, `"args": ["/c", "npx", "-y", "trim-mcp@2.14.5", "--profile", "auto"]`를 사용하거나, 아래 전역 설치 방식을 사용하면 설정에 `node` 경로가 직접 기록됩니다. 참고: `npx` 방식은 MCP 서버만 등록하므로 Codex CLI처럼 셸/Python 접근이 열려 있는 환경에서 도구 이름 없이 TRIM을 자동 우선 선택하게 하려면 아래 전역 설치 + `trim-mcp-install`로 규칙 파일까지 함께 등록하는 것을 권장합니다.)*
 
-2. **전역 설치 후 통합 설치기(`trim-mcp-install`) 실행** — MCP 설정과 자동 사용 규칙(`CLAUDE.md`/`AGENTS.md`/`GEMINI.md`)을 함께 등록할 때 사용합니다:
+2. **전역 설치 후 통합 설치기(`trim-mcp-install`) 실행 (자동 우선 선택 권장)** — MCP 설정과 자동 사용 규칙(`CLAUDE.md`/`AGENTS.md`/`GEMINI.md`)을 함께 등록할 때 사용합니다:
    ```bash
    npm install -g trim-mcp@2.14.5
    trim-mcp-install --target auto
@@ -294,6 +294,7 @@ bash "$HOME/.trim-mcp-src/uninstall.sh" --target auto
 ### 실제 호스트 실사용 검증 (도구 이름 미언급 자연어 질문)
 
 - **OpenAI Codex (`v2.12.0`, Windows)**: 150줄 `pytest` 실패 로그(`7,008자`)에서 **셸 원문 읽기 0회 → `trim_compress_log(filePath)` 1회(`339자`) → `refId` 원문 복원 1회(`765자`)**, 총 전달 문자 **`7,008자 → 1,104자 (-84%)`**, 응답 시간 **`22초 → 16초`**, 실패·오류 건수 및 traceback 줄 번호 100% 일치
+- **OpenAI Codex (전역 설치 + `AGENTS.md`, Windows)**: 실제 한국어 Excel 업무 파일에서 도구 이름 없이 질문했을 때 `trim_read_excerpt`를 자동 선택해 여러 시트의 근거 셀 범위를 인용하고 원문 날짜 오타를 그대로 식별했습니다. *(별도 `AGENTS.md` 없이 `npx`로만 등록한 격리 `CODEX_HOME`에서는 셸/Python 접근이 열려 있을 때 PowerShell·`openpyxl`로 폴백해, 셸 호스트에서는 `trim-mcp-install` + `AGENTS.md` 경로를 권장합니다.)*
 - **Claude Desktop (무료 플랜, `.mcpb` `v2.14.2`, Windows)**: 한 세션에서 3종 자연어 작업(혼합 PDF·PPTX·XLSX 근거 + 스캔/이미지 경고, TS `reconcileInvoice` 심볼 읽기, 150줄 `pytest` 로그 원문 복원)을 모두 TRIM 자동 호출로 완료하고 정확히 인용(`p.23` + `p.30` 스캔 경고, `Slide 2` 표·발표자 메모 + `Slide 3` 이미지 경고, `매출!B10`/`C10`·`운영시간!B2` `36:00:00`, 238~250행 심볼, traceback 원문), 인라인 대시보드 기준 **원본 약 `36.4K` → 총 전송 약 `6,972` 추정 토큰 (`-81%`, 5.2배 압축)** 기록 *(단일 세션 로컬 추정치이며 API 실제 과금과 별개)*
 
 ---
