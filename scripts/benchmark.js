@@ -931,7 +931,17 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  buildBenchmarkPdf,
+  buildBenchmarkTsFile,
+  buildBenchmarkPytestLog,
+  buildBenchmarkPptx,
+  buildBenchmarkXlsx,
+};

@@ -1,0 +1,339 @@
+#!/usr/bin/env node
+'use strict';
+
+/**
+ * Live Real-API A/B Token Benchmark for OpenAI Codex CLI & Google Antigravity CLI (agy).
+ *
+ * Compares real provider-reported API token usage on identical natural-language prompts
+ * (ZERO tool names mentioned):
+ *   A (Baseline): Clean environment with TRIM disabled
+ *   B (TRIM):     Same environment with trim-mcp + rules/AGENTS.md enabled
+ *
+ * Usage:
+ *   node scripts/live-ab-bench.js [--host codex|agy|all] [--tasks pdf,xlsx,log]
+ */
+
+const { spawn, spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { performance } = require('node:perf_hooks');
+
+const {
+  buildBenchmarkPdf,
+  buildBenchmarkPytestLog,
+  buildBenchmarkXlsx,
+} = require('./benchmark');
+
+const REPO_DIR = path.resolve(__dirname, '..');
+const IS_WIN = process.platform === 'win32';
+
+function quoteCmdArg(arg) {
+  const s = String(arg);
+  if (s === '' || /[\s&|<>^()%]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+function resolveBin(name) {
+  const check = IS_WIN
+    ? spawnSync('where.exe', [name], { encoding: 'utf8' })
+    : spawnSync('which', [name], { encoding: 'utf8' });
+  if (check.status !== 0) return null;
+  const lines = (check.stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (IS_WIN) {
+    const preferred = lines.find((l) => /\.(cmd|exe|bat)$/i.test(l));
+    return preferred || lines[0] || null;
+  }
+  return lines[0] || null;
+}
+
+function runProcess(cmdPath, args, opts = {}) {
+  return new Promise((resolve) => {
+    const t0 = performance.now();
+    let child;
+    if (IS_WIN && /\.(cmd|bat)$/i.test(cmdPath)) {
+      const comspec = process.env.ComSpec || 'cmd.exe';
+      const cmdLine = `"${[quoteCmdArg(cmdPath), ...args.map(quoteCmdArg)].join(' ')}"`;
+      child = spawn(comspec, ['/d', '/s', '/c', cmdLine], {
+        ...opts,
+        windowsVerbatimArguments: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } else {
+      child = spawn(cmdPath, args, { ...opts, stdio: ['ignore', 'pipe', 'pipe'] });
+    }
+
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
+    child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+    child.on('error', (err) => {
+      resolve({ status: -1, stdout, stderr: `${stderr}\n${err.message}`, elapsedMs: performance.now() - t0 });
+    });
+    child.on('close', (code) => {
+      resolve({ status: code ?? -1, stdout, stderr, elapsedMs: performance.now() - t0 });
+    });
+  });
+}
+
+const TASKS = [
+  {
+    id: 'pdf',
+    label: '30-page PDF (p.23 + p.30 scan)',
+    prompt:
+      '이 폴더의 policy-manual.pdf에서 legacy HSM clients의 key rotation grace window 조항을 찾아 정확한 물리 페이지 번호를 인용하고, 스캔되거나 텍스트가 없어 읽지 못한 페이지가 있으면 그 페이지 번호도 알려줘.',
+    check: (ans) => /72/.test(ans) && /(?:p\.?\s*23|23\s*페이지|page\s*23)/i.test(ans) && /30/.test(ans),
+  },
+  {
+    id: 'xlsx',
+    label: '2-sheet XLSX (Sales!A142 + 36:00:00)',
+    prompt:
+      '이 폴더의 q4-financials.xlsx에서 Seoul-HQ-Flagship의 RevenueKRW와 ElapsedSLA 값을 찾아 정확한 시트 이름과 셀 주소를 인용해 줘.',
+    check: (ans) => /(?:4,820,000|4820000)/.test(ans) && /36:00:00/.test(ans) && /Sales/i.test(ans) && /142/.test(ans),
+  },
+  {
+    id: 'log',
+    label: '160-line pytest log (traceback quote)',
+    prompt:
+      '이 폴더의 pytest-ci.log에서 collection error와 실패한 테스트 목록을 정리하고, test_divide_zero의 정확한 실패 assertion 원문 줄을 인용해 줘.',
+    check: (ans) => /nonexistent_pkg/.test(ans) && /test_divide_zero/.test(ans) && /assert\s+result\s*==\s*4/.test(ans),
+  },
+];
+
+function parseCodexJsonl(stdout) {
+  let inputTokens = 0;
+  let cachedInputTokens = 0;
+  let outputTokens = 0;
+  let trimCalls = 0;
+  let finalText = '';
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith('{')) continue;
+    let ev;
+    try { ev = JSON.parse(line); } catch { continue; }
+    if (ev.type === 'turn.completed' && ev.usage) {
+      inputTokens += Number(ev.usage.input_tokens || 0);
+      cachedInputTokens += Number(ev.usage.cached_input_tokens || 0);
+      outputTokens += Number(ev.usage.output_tokens || 0);
+    }
+    if (ev.item) {
+      const it = ev.item;
+      if (it.type === 'mcp_tool_call' && (it.server === 'trim' || String(it.tool || '').startsWith('trim_'))) {
+        if (ev.type === 'item.completed') trimCalls += 1;
+      }
+      if (it.type === 'agent_message' && typeof it.text === 'string') {
+        finalText = it.text;
+      }
+    }
+  }
+  const totalTokens = inputTokens + outputTokens;
+  return { inputTokens, cachedInputTokens, outputTokens, totalTokens, trimCalls, finalText };
+}
+
+function parseAgyJsonl(stdout) {
+  let inputTokens = 0;
+  let cacheReadTokens = 0;
+  let outputTokens = 0;
+  let thinkingTokens = 0;
+  let totalTokens = 0;
+  let trimCalls = 0;
+  let finalText = '';
+
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith('{')) continue;
+    let ev;
+    try { ev = JSON.parse(line); } catch { continue; }
+    if (ev.event === 'step_update' && ev.step_update) {
+      const s = ev.step_update;
+      const serialized = JSON.stringify(s);
+      if (s.state === 'DONE' && /trim_(?:search_files|read_excerpt|compress_log|budget_check|checkpoint|dashboard)/.test(serialized)) {
+        trimCalls += 1;
+      }
+    }
+    if (ev.event === 'result' && ev.result) {
+      finalText = String(ev.result.response || '');
+      const u = ev.result.usage || {};
+      inputTokens = Number(u.input_tokens || 0);
+      cacheReadTokens = Number(u.cache_read_tokens || 0);
+      outputTokens = Number(u.output_tokens || 0);
+      thinkingTokens = Number(u.thinking_tokens || 0);
+      totalTokens = Number(u.total_tokens || (inputTokens + outputTokens));
+    }
+  }
+  return { inputTokens, cachedInputTokens: cacheReadTokens, outputTokens, thinkingTokens, totalTokens, trimCalls, finalText };
+}
+
+async function runCodexSuite(codexBin, workDir, selectedTasks, tmpRoot) {
+  const realCodexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+  const realAuth = path.join(realCodexHome, 'auth.json');
+
+  const baseHome = path.join(tmpRoot, 'codex-base');
+  const trimHome = path.join(tmpRoot, 'codex-trim');
+  fs.mkdirSync(baseHome, { recursive: true });
+  fs.mkdirSync(trimHome, { recursive: true });
+  if (fs.existsSync(realAuth)) {
+    fs.copyFileSync(realAuth, path.join(baseHome, 'auth.json'));
+    fs.copyFileSync(realAuth, path.join(trimHome, 'auth.json'));
+  }
+
+  const serverPath = path.join(REPO_DIR, 'mcp-server.js').replace(/\\/g, '\\\\');
+  fs.writeFileSync(
+    path.join(trimHome, 'config.toml'),
+    `[mcp_servers.trim]\ncommand = "node"\nargs = ["${serverPath}", "--profile", "chatgpt"]\n`,
+    'utf8'
+  );
+  fs.copyFileSync(path.join(REPO_DIR, 'rules', 'AGENTS.md'), path.join(trimHome, 'AGENTS.md'));
+
+  const results = [];
+  for (const task of selectedTasks) {
+    console.log(`\n[Codex] Running task "${task.id}" — A (Baseline, no TRIM)...`);
+    const aProc = await runProcess(
+      codexBin,
+      ['exec', '--json', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox', '-C', workDir, task.prompt],
+      { env: { ...process.env, CODEX_HOME: baseHome } }
+    );
+    const a = parseCodexJsonl(aProc.stdout);
+    const aOk = aProc.status === 0 && task.check(a.finalText);
+
+    console.log(`[Codex] Running task "${task.id}" — B (TRIM + AGENTS.md)...`);
+    const bProc = await runProcess(
+      codexBin,
+      ['exec', '--json', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox', '-C', workDir, task.prompt],
+      { env: { ...process.env, CODEX_HOME: trimHome } }
+    );
+    const b = parseCodexJsonl(bProc.stdout);
+    const bOk = bProc.status === 0 && task.check(b.finalText);
+
+    results.push({
+      host: 'Codex CLI',
+      task: task.label,
+      a: { ...a, ok: aOk, sec: Number((aProc.elapsedMs / 1000).toFixed(1)), status: aProc.status },
+      b: { ...b, ok: bOk, sec: Number((bProc.elapsedMs / 1000).toFixed(1)), status: bProc.status },
+    });
+  }
+  return results;
+}
+
+async function runAgySuite(agyBin, workDir, selectedTasks) {
+  const results = [];
+  let disabledForBaseline = false;
+  try {
+    // Run Baseline (A) with trim-mcp plugin temporarily disabled
+    const dis = await runProcess(agyBin, ['plugin', 'disable', 'trim-mcp'], { cwd: workDir });
+    disabledForBaseline = dis.status === 0;
+
+    const aMap = new Map();
+    for (const task of selectedTasks) {
+      console.log(`\n[Antigravity] Running task "${task.id}" — A (Baseline, trim-mcp disabled)...`);
+      const aProc = await runProcess(
+        agyBin,
+        ['--output-format', 'stream-json', '--disable-slash-commands', '--print', task.prompt],
+        { cwd: workDir }
+      );
+      const a = parseAgyJsonl(aProc.stdout);
+      aMap.set(task.id, { ...a, ok: aProc.status === 0 && task.check(a.finalText), sec: Number((aProc.elapsedMs / 1000).toFixed(1)), status: aProc.status });
+    }
+
+    // Re-enable trim-mcp plugin for B
+    await runProcess(agyBin, ['plugin', 'enable', 'trim-mcp'], { cwd: workDir });
+    disabledForBaseline = false;
+
+    for (const task of selectedTasks) {
+      console.log(`[Antigravity] Running task "${task.id}" — B (TRIM plugin enabled)...`);
+      const bProc = await runProcess(
+        agyBin,
+        ['--output-format', 'stream-json', '--disable-slash-commands', '--print', task.prompt],
+        { cwd: workDir }
+      );
+      const b = parseAgyJsonl(bProc.stdout);
+      results.push({
+        host: 'Antigravity CLI',
+        task: task.label,
+        a: aMap.get(task.id),
+        b: { ...b, ok: bProc.status === 0 && task.check(b.finalText), sec: Number((bProc.elapsedMs / 1000).toFixed(1)), status: bProc.status },
+      });
+    }
+  } finally {
+    if (disabledForBaseline) {
+      await runProcess(agyBin, ['plugin', 'enable', 'trim-mcp'], { cwd: workDir });
+    }
+  }
+  return results;
+}
+
+function formatPct(base, trim) {
+  if (!base || base <= 0) return 'n/a';
+  const pct = Math.round((1 - trim / base) * 100);
+  return pct >= 0 ? `-${pct}%` : `+${Math.abs(pct)}%`;
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const hostIdx = args.indexOf('--host');
+  const hostArg = hostIdx !== -1 && args[hostIdx + 1] ? args[hostIdx + 1].toLowerCase() : 'all';
+  const tasksIdx = args.indexOf('--tasks');
+  const wantedIds = tasksIdx !== -1 && args[tasksIdx + 1]
+    ? new Set(args[tasksIdx + 1].split(',').map((s) => s.trim().toLowerCase()))
+    : new Set(['pdf', 'xlsx', 'log']);
+
+  const selectedTasks = TASKS.filter((t) => wantedIds.has(t.id));
+  if (selectedTasks.length === 0) throw new Error('No valid tasks selected. Use --tasks pdf,xlsx,log');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-live-ab-'));
+  const workDir = path.join(tmpRoot, 'workspace');
+  fs.mkdirSync(workDir, { recursive: true });
+
+  try {
+    fs.writeFileSync(path.join(workDir, 'policy-manual.pdf'), buildBenchmarkPdf());
+    fs.writeFileSync(path.join(workDir, 'q4-financials.xlsx'), buildBenchmarkXlsx());
+    fs.writeFileSync(path.join(workDir, 'pytest-ci.log'), buildBenchmarkPytestLog(), 'utf8');
+
+    const allRows = [];
+    if (hostArg === 'all' || hostArg === 'codex') {
+      const codexBin = resolveBin('codex');
+      if (codexBin) {
+        allRows.push(...(await runCodexSuite(codexBin, workDir, selectedTasks, tmpRoot)));
+      } else {
+        console.log('[Codex] CLI not found in PATH — skipping.');
+      }
+    }
+    if (hostArg === 'all' || hostArg === 'agy') {
+      const agyBin = resolveBin('agy');
+      if (agyBin) {
+        allRows.push(...(await runAgySuite(agyBin, workDir, selectedTasks)));
+      } else {
+        console.log('[Antigravity] agy CLI not found in PATH — skipping.');
+      }
+    }
+
+    const lines = [
+      `# Live Real-API A/B Token Benchmark (${new Date().toISOString()})`,
+      '',
+      '| Host | Task | Baseline Total Tok (in/out) | TRIM Total Tok (in/out) | Real Delta | Time (A → B) | TRIM Calls | Accuracy (A / B) |',
+      '|---|---|---:|---:|---:|---:|---:|---:|',
+    ];
+    for (const r of allRows) {
+      lines.push(
+        `| ${r.host} | ${r.task} | ${r.a.totalTokens.toLocaleString()} (${r.a.inputTokens.toLocaleString()}/${r.a.outputTokens.toLocaleString()}) | ${r.b.totalTokens.toLocaleString()} (${r.b.inputTokens.toLocaleString()}/${r.b.outputTokens.toLocaleString()}) | **${formatPct(r.a.totalTokens, r.b.totalTokens)}** | ${r.a.sec}s → ${r.b.sec}s | ${r.b.trimCalls} | ${r.a.ok ? 'PASS' : 'FAIL'} / ${r.b.ok ? 'PASS' : 'FAIL'} |`
+      );
+    }
+
+    const md = lines.join('\n') + '\n';
+    console.log('\n' + md);
+
+    const outDir = path.join(REPO_DIR, 'dist');
+    fs.mkdirSync(outDir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const outFile = path.join(outDir, `live-ab-report-${stamp}.md`);
+    fs.writeFileSync(outFile, md, 'utf8');
+    console.log(`Saved report: ${outFile}`);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
