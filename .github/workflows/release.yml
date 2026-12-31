@@ -1,4 +1,4 @@
-name: Release MCPB
+name: Release MCPB & npm
 
 on:
   push:
@@ -8,10 +8,11 @@ on:
 
 permissions:
   contents: write
+  id-token: write
 
 jobs:
-  release-mcpb:
-    name: Build & Publish trim-mcp.mcpb
+  prepare-artifacts:
+    name: Test & Build (.tgz + .mcpb)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,19 +26,109 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends poppler-utils ghostscript unzip
 
+      - name: Verify tag matches package.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          PKG_VER=$(node -p "require('./package.json').version")
+          echo "Tag version: $TAG_VER | package.json version: $PKG_VER"
+          test "$TAG_VER" = "$PKG_VER"
+
       - name: Run test suite before release
         run: npm test
 
-      - name: Build & validate trim-mcp.mcpb
+      - name: Pack npm tarball & build .mcpb bundle
         run: |
+          mkdir -p pack-out
+          npm pack --pack-destination pack-out
           npm run build:mcpb
           unzip -t dist/trim-mcp.mcpb
-          ls -lh dist/trim-mcp.mcpb
+          ls -lh pack-out dist/trim-mcp.mcpb
+
+      - name: Upload npm tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-npm-tarball
+          path: pack-out/trim-mcp-*.tgz
+          retention-days: 1
+
+      - name: Upload .mcpb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-mcpb-bundle
+          path: dist/trim-mcp.mcpb
+          retention-days: 1
+
+  verify-tarball:
+    name: Verify Tarball (${{ matrix.os }})
+    needs: prepare-artifacts
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download shared npm tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: release-npm-tarball
+          path: pack-in
+
+      - name: Verify global install, npx, and installer-generated MCP configs
+        shell: bash
+        run: |
+          TGZ=$(ls pack-in/trim-mcp-*.tgz | head -n 1)
+          echo "Verifying release tarball: $TGZ"
+          node scripts/verify-tarball.js "$TGZ"
+
+  publish:
+    name: Publish to npm & GitHub Releases
+    needs: [prepare-artifacts, verify-tarball]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Download verified release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+
+      - name: Ensure npm CLI supports Trusted Publishing (OIDC)
+        run: |
+          npm -v
+          node -e 'const [maj, min] = process.argv[1].split(".").map(Number); if (maj < 11 || (maj === 11 && min < 5)) process.exit(1);' "$(npm -v)" || npm install -g npm@latest
+          npm -v
+
+      - name: Publish verified .tgz to npm via Trusted Publishing (OIDC)
+        run: |
+          TGZ=$(ls release-artifacts/release-npm-tarball/trim-mcp-*.tgz | head -n 1)
+          PKG_VER=$(node -p "require('./package.json').version")
+          if npm view "trim-mcp@${PKG_VER}" version >/dev/null 2>&1; then
+            echo "trim-mcp@${PKG_VER} is already published on npm; skipping publish."
+          else
+            echo "Publishing verified tarball: $TGZ"
+            npm publish "$TGZ" --provenance --access public
+          fi
 
       - name: Create or update GitHub Release with trim-mcp.mcpb
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: "${{ github.ref_name }} — TRIM Token Saver"
           generate_release_notes: true
           files: |
-            dist/trim-mcp.mcpb
+            release-artifacts/release-mcpb-bundle/trim-mcp.mcpb
