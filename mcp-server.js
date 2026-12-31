@@ -232,7 +232,7 @@ function buildToolsForProfile(profile) {
           offset: { type: 'number', description: 'Zero-based file scan offset for paginating large directories.' },
           maxChars: {
             type: 'number',
-            description: `Max output chars (default ${profile.defaultSearchChars}).`,
+            description: `Max search body chars (min 120; excludes MCP wrapper; default ${profile.defaultSearchChars}).`,
           },
         },
         required: ['dir'],
@@ -605,14 +605,17 @@ function handleRequest(req) {
             ? res.partialFiles.slice(0, 2).map((p) => `${p.rel}: ${p.warning}`).join('; ')
             : undefined,
         });
-        const partialTag = res.truncated ? ` · PARTIAL (next offset=${res.nextOffset})` : '';
+        const partialTag = (res.scanTruncated || (res.truncated && res.nextOffset != null))
+          ? ` · PARTIAL (next offset=${res.nextOffset})`
+          : '';
+        const outTruncTag = res.outputTruncated ? ' · TRUNCATED (maxChars)' : '';
         const docWarnTag = res.partialFiles && res.partialFiles.length > 0
           ? ` · ${res.partialFiles.length} PARTIAL DOC(S)`
           : '';
         const meta =
           res.mode === 'tree'
-            ? `TRIM Tree: ${res.root} · ${res.scannedFiles} files${partialTag}`
-            : `TRIM Search: ${res.root} · ${res.matchedFiles}/${res.scannedFiles} files matched${partialTag}${docWarnTag}`;
+            ? `TRIM Tree: ${res.root} · ${res.scannedFiles} files${partialTag}${outTruncTag}`
+            : `TRIM Search: ${res.root} · ${res.matchedFiles}/${res.scannedFiles} files matched${partialTag}${outTruncTag}${docWarnTag}`;
         textResult = formatToolOutput(activeProfile, 'search', meta, res.text);
       } else if (toolName === 'trim_compress_log') {
         const hasRefId = args.refId !== undefined && args.refId !== null && String(args.refId).trim() !== '';

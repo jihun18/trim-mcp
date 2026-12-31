@@ -6444,3 +6444,86 @@ test('scripts/build-mcpb.js builds a valid MCPB v0.3 ZIP bundle with CRC32 and r
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('searchFiles strictly enforces maxChars (including first block, warnings, and tree mode) and flags truncated', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-search-cap-'));
+  try {
+    const longLines = [];
+    for (let i = 1; i <= 15; i++) {
+      longLines.push(`Line ${i}: alphaKeyword ${'detail-segment-'.repeat(12)} end-${i}`);
+    }
+    fs.writeFileSync(path.join(tmpDir, 'notes.txt'), longLines.join('\n'), 'utf8');
+
+    // 1) Single plain text file with tight maxChars=200 must stay <= 200 and mark truncated
+    const res1 = searchFiles(tmpDir, 'alphaKeyword', { maxChars: 200 });
+    assert.ok(res1.text.length <= 200, `Expected <= 200 chars, got ${res1.text.length}: ${res1.text}`);
+    assert.equal(res1.truncated, true);
+    assert.equal(res1.outputTruncated, true);
+    assert.equal(res1.scanTruncated, false);
+    assert.ok(res1.text.includes('notes.txt'));
+
+    // 2) Add an image-only PPTX that triggers partial-document warnings + verify budget still <= 200
+    const { buildStandardZip } = require('./scripts/build-mcpb');
+    const imgOnlyPptx = buildStandardZip([
+      { name: 'ppt/presentation.xml', data: Buffer.from('<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>', 'utf8') },
+      { name: 'ppt/_rels/presentation.xml.rels', data: Buffer.from('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>', 'utf8') },
+      { name: 'ppt/slides/slide1.xml', data: Buffer.from('<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:pic/></p:spTree></p:cSld></p:sld>', 'utf8') },
+    ]);
+    fs.writeFileSync(path.join(tmpDir, 'diagram.pptx'), imgOnlyPptx);
+    const res2 = searchFiles(tmpDir, 'alphaKeyword', { maxChars: 200 });
+    assert.ok(res2.text.length <= 200, `Expected <= 200 chars with doc warning, got ${res2.text.length}: ${res2.text}`);
+    assert.equal(res2.truncated, true);
+    assert.equal(res2.outputTruncated, true);
+    assert.equal(res2.hasDocumentWarnings, true);
+    assert.ok(res2.text.includes('PARTIAL'), `Expected compact warning notice inside cap: ${res2.text}`);
+
+    // 3) Tree mode with many files and tight maxChars=150 must stay <= 150 and mark truncated
+    for (let i = 1; i <= 20; i++) {
+      fs.writeFileSync(path.join(tmpDir, `extra-file-${String(i).padStart(2, '0')}.txt`), 'hello', 'utf8');
+    }
+    const res3 = searchFiles(tmpDir, '', { mode: 'tree', maxChars: 150 });
+    assert.ok(res3.text.length <= 150, `Expected tree <= 150 chars, got ${res3.text.length}: ${res3.text}`);
+    assert.equal(res3.truncated, true);
+    assert.equal(res3.outputTruncated, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('XLSX 1900 date system distinguishes serial 59 (1900-02-28), serial 60 (1900-02-29), and serial 61 (1900-03-01)', () => {
+  const { buildStandardZip } = require('./scripts/build-mcpb');
+  const { extractDocumentText } = require('./doc-parser');
+
+  const sheetXml =
+    '<worksheet><sheetData>' +
+    '<row r="1"><c r="A1" t="inlineStr"><is><t>Serial</t></is></c><c r="B1" t="inlineStr"><is><t>Date</t></is></c></row>' +
+    '<row r="2"><c r="A2"><v>59</v></c><c r="B2" s="1"><v>59</v></c></row>' +
+    '<row r="3"><c r="A3"><v>60</v></c><c r="B3" s="1"><v>60</v></c></row>' +
+    '<row r="4"><c r="A4"><v>60.5</v></c><c r="B4" s="2"><v>60.5</v></c></row>' +
+    '<row r="5"><c r="A5"><v>61</v></c><c r="B5" s="1"><v>61</v></c></row>' +
+    '</sheetData></worksheet>';
+
+  const stylesXml =
+    '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+    '<cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="14" applyNumberFormat="1"/><xf numFmtId="22" applyNumberFormat="1"/></cellXfs>' +
+    '</styleSheet>';
+
+  const xlsxBuf = buildStandardZip([
+    {
+      name: 'xl/workbook.xml',
+      data: Buffer.from('<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Dates" sheetId="1" r:id="rId1"/></sheets></workbook>', 'utf8'),
+    },
+    {
+      name: 'xl/_rels/workbook.xml.rels',
+      data: Buffer.from('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>', 'utf8'),
+    },
+    { name: 'xl/styles.xml', data: Buffer.from(stylesXml, 'utf8') },
+    { name: 'xl/worksheets/sheet1.xml', data: Buffer.from(sheetXml, 'utf8') },
+  ]);
+
+  const parsed = extractDocumentText(xlsxBuf, 'dates-1900.xlsx', { maxChars: 0 });
+  assert.ok(parsed.text.includes('A2=59\tB2=1900-02-28'), `Expected serial 59 -> 1900-02-28:\n${parsed.text}`);
+  assert.ok(parsed.text.includes('A3=60\tB3=1900-02-29'), `Expected serial 60 -> 1900-02-29:\n${parsed.text}`);
+  assert.ok(parsed.text.includes('A4=60.5\tB4=1900-02-29 12:00:00'), `Expected serial 60.5 -> 1900-02-29 12:00:00:\n${parsed.text}`);
+  assert.ok(parsed.text.includes('A5=61\tB5=1900-03-01'), `Expected serial 61 -> 1900-03-01:\n${parsed.text}`);
+});
