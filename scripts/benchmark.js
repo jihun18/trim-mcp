@@ -290,6 +290,80 @@ function buildBenchmarkPytestLog() {
 }
 
 /**
+ * Build a realistic ~1,750-line CI pytest failure log with 1,700 PASSED lines,
+ * 1 collection error, 1 single-frame assertion failure, and 1 multi-frame traceback failure.
+ */
+function buildBenchmarkLargePytestLog() {
+  const suites = [
+    'tests/test_billing_suite.py::TestLedger::test_settlement_case',
+    'tests/test_fx_rates.py::TestFxQuote::test_cross_rate_case',
+    'tests/test_payout_batch.py::TestDisbursement::test_batch_case',
+    'tests/test_reconciliation.py::TestRecon::test_window_case',
+  ];
+  const passedCount = 1700;
+  const totalCollected = passedCount + 2;
+  const lines = [
+    '============================= test session starts ==============================',
+    'platform linux -- Python 3.12.3, pytest-8.4.2, pluggy-1.5.0',
+    'rootdir: /workspace/payments-service',
+    `collected ${totalCollected} items / 1 error`,
+    '',
+  ];
+  for (let i = 1; i <= passedCount; i++) {
+    const pct = String(Math.round((i / totalCollected) * 100)).padStart(3);
+    const suite = suites[(i - 1) % suites.length];
+    lines.push(`${suite}_${String(i).padStart(4, '0')} \x1b[32mPASSED\x1b[0m [${pct}%]`);
+  }
+  lines.push(
+    '',
+    '==================================== ERRORS ====================================',
+    '____________________ ERROR collecting tests/test_broken.py _____________________',
+    "ImportError while importing test module '/workspace/payments-service/tests/test_broken.py'.",
+    'Hint: make sure your test modules/packages have valid Python test names.',
+    'Traceback:',
+    '/usr/lib/python3.12/importlib/__init__.py:90: in import_module',
+    '    return _bootstrap._gcd_import(name[level:], package, level)',
+    'tests/test_broken.py:2: in <module>',
+    '    import nonexistent_pkg',
+    "\x1b[31mE   ModuleNotFoundError: No module named 'nonexistent_pkg'\x1b[0m",
+    '=================================== FAILURES ===================================',
+    '_______________________________ test_divide_zero _______________________________',
+    '',
+    '    def test_divide_zero():',
+    '        result = divide(10, 2)',
+    '>       assert result == 4',
+    '\x1b[31mE       assert 5.0 == 4\x1b[0m',
+    '',
+    'tests/test_math.py:18: AssertionError',
+    '__________________________ TestAuth.test_expired_jwt ___________________________',
+    '',
+    '    def test_expired_jwt(self):',
+    '        token = issue_token(ttl=-60)',
+    '>       verify_token(token)',
+    '',
+    'tests/test_auth.py:44:',
+    '_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _',
+    '',
+    "token = 'eyJhbGciOiJIUzI1NiJ9.expired'",
+    '',
+    '    def verify_token(token: str) -> dict:',
+    '        claims = decode_claims(token)',
+    "        if claims['exp'] < now_ts():",
+    ">           raise ValueError('Token expired at 2026-01-01')",
+    '\x1b[31mE           ValueError: Token expired at 2026-01-01\x1b[0m',
+    '',
+    'src/auth/jwt_validator.py:92: ValueError',
+    '=========================== short test summary info ============================',
+    'ERROR tests/test_broken.py',
+    'FAILED tests/test_math.py::test_divide_zero - assert 5.0 == 4',
+    'FAILED tests/test_auth.py::TestAuth::test_expired_jwt - ValueError: Token expired at 2026-01-01',
+    `=================== 2 failed, ${passedCount} passed, 1 error in 18.74s ====================`
+  );
+  return lines.join('\n');
+}
+
+
+/**
  * Build a realistic 18-slide PPTX deck (17 dense text/table slides + 1 image-only visual slide #18)
  * with buried ground-truth table + speaker note evidence on physical Slide 12.
  */
@@ -942,6 +1016,7 @@ module.exports = {
   buildBenchmarkPdf,
   buildBenchmarkTsFile,
   buildBenchmarkPytestLog,
+  buildBenchmarkLargePytestLog,
   buildBenchmarkPptx,
   buildBenchmarkXlsx,
 };

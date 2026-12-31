@@ -10,7 +10,7 @@
  *   B (TRIM):     Same environment with trim-mcp + rules/AGENTS.md enabled
  *
  * Usage:
- *   node scripts/live-ab-bench.js [--host codex|agy|all] [--tasks pdf,xlsx,log]
+ *   node scripts/live-ab-bench.js [--host codex|agy|all] [--tasks pdf,xlsx,log,log-large-quote,log-large-tb] [--runs 1]
  */
 
 const { spawn, spawnSync } = require('node:child_process');
@@ -22,6 +22,7 @@ const { performance } = require('node:perf_hooks');
 const {
   buildBenchmarkPdf,
   buildBenchmarkPytestLog,
+  buildBenchmarkLargePytestLog,
   buildBenchmarkXlsx,
 } = require('./benchmark');
 
@@ -93,10 +94,28 @@ const TASKS = [
   },
   {
     id: 'log',
-    label: '160-line pytest log (traceback quote)',
+    label: '160-line pytest log (assertion quote)',
     prompt:
       '이 폴더의 pytest-ci.log에서 collection error와 실패한 테스트 목록을 정리하고, test_divide_zero의 정확한 실패 assertion 원문 줄을 인용해 줘.',
     check: (ans) => /nonexistent_pkg/.test(ans) && /test_divide_zero/.test(ans) && /assert\s+result\s*==\s*4/.test(ans),
+  },
+  {
+    id: 'log-large-quote',
+    label: '1,750-line pytest log (assertion quote)',
+    prompt:
+      '이 폴더의 pytest-ci-large.log에서 collection error와 실패한 테스트 목록을 정리하고, test_divide_zero의 정확한 실패 assertion 원문 줄을 인용해 줘.',
+    check: (ans) => /nonexistent_pkg/.test(ans) && /test_divide_zero/.test(ans) && /assert\s+result\s*==\s*4/.test(ans),
+  },
+  {
+    id: 'log-large-tb',
+    label: '1,750-line pytest log (full traceback)',
+    prompt:
+      '이 폴더의 pytest-ci-large.log에서 TestAuth.test_expired_jwt의 실패 원인과 전체 traceback(호출 스택 프레임 전부: tests/test_auth.py와 src/auth/jwt_validator.py 포함)을 원문 그대로 인용해 줘.',
+    check: (ans) =>
+      /test_expired_jwt/.test(ans) &&
+      /verify_token\(token\)/.test(ans) &&
+      /decode_claims\(token\)/.test(ans) &&
+      /jwt_validator\.py:92/.test(ans),
   },
 ];
 
@@ -105,6 +124,8 @@ function parseCodexJsonl(stdout) {
   let cachedInputTokens = 0;
   let outputTokens = 0;
   let trimCalls = 0;
+  let refIdCalls = 0;
+  const trimToolSeq = [];
   let finalText = '';
   for (const rawLine of stdout.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -119,7 +140,13 @@ function parseCodexJsonl(stdout) {
     if (ev.item) {
       const it = ev.item;
       if (it.type === 'mcp_tool_call' && (it.server === 'trim' || String(it.tool || '').startsWith('trim_'))) {
-        if (ev.type === 'item.completed') trimCalls += 1;
+        if (ev.type === 'item.completed') {
+          trimCalls += 1;
+          const argStr = JSON.stringify(it.arguments || {});
+          const isRef = /"refId"\s*:/.test(argStr);
+          if (isRef) refIdCalls += 1;
+          trimToolSeq.push(isRef ? `${it.tool}(refId)` : String(it.tool || 'trim'));
+        }
       }
       if (it.type === 'agent_message' && typeof it.text === 'string') {
         finalText = it.text;
@@ -127,7 +154,7 @@ function parseCodexJsonl(stdout) {
     }
   }
   const totalTokens = inputTokens + outputTokens;
-  return { inputTokens, cachedInputTokens, outputTokens, totalTokens, trimCalls, finalText };
+  return { inputTokens, cachedInputTokens, outputTokens, totalTokens, trimCalls, refIdCalls, trimToolSeq, finalText };
 }
 
 function parseAgyJsonl(stdout) {
@@ -137,6 +164,8 @@ function parseAgyJsonl(stdout) {
   let thinkingTokens = 0;
   let totalTokens = 0;
   let trimCalls = 0;
+  let refIdCalls = 0;
+  const trimToolSeq = [];
   let finalText = '';
 
   let deltaText = '';
@@ -151,8 +180,12 @@ function parseAgyJsonl(stdout) {
         deltaText += s.text_delta;
       }
       const serialized = JSON.stringify(s);
-      if (s.state === 'DONE' && /trim_(?:search_files|read_excerpt|compress_log|budget_check|checkpoint|dashboard)/.test(serialized)) {
+      const m = s.state === 'DONE' && serialized.match(/trim_(?:search_files|read_excerpt|compress_log|budget_check|checkpoint|dashboard)/);
+      if (m) {
         trimCalls += 1;
+        const isRef = /"refId"\s*:|\\?"refId\\?"\s*:/.test(serialized);
+        if (isRef) refIdCalls += 1;
+        trimToolSeq.push(isRef ? `${m[0]}(refId)` : m[0]);
       }
     }
     if (ev.event === 'result' && ev.result) {
@@ -166,7 +199,7 @@ function parseAgyJsonl(stdout) {
     }
   }
   if (!finalText && deltaText) finalText = deltaText;
-  return { inputTokens, cachedInputTokens: cacheReadTokens, outputTokens, thinkingTokens, totalTokens, trimCalls, finalText };
+  return { inputTokens, cachedInputTokens: cacheReadTokens, outputTokens, thinkingTokens, totalTokens, trimCalls, refIdCalls, trimToolSeq, finalText };
 }
 
 async function runCodexSuite(codexBin, workDir, selectedTasks, tmpRoot) {
@@ -273,6 +306,65 @@ function formatPct(base, trim) {
   return pct >= 0 ? `-${pct}%` : `+${Math.abs(pct)}%`;
 }
 
+function median(nums) {
+  if (!nums.length) return 0;
+  const sorted = [...nums].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+}
+
+function medianFloat(nums) {
+  if (!nums.length) return 0;
+  const sorted = [...nums].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const val = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  return Number(val.toFixed(1));
+}
+
+function aggregateRuns(runRows) {
+  const byKey = new Map();
+  for (const r of runRows) {
+    const key = `${r.host}|||${r.task}`;
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push(r);
+  }
+  const summary = [];
+  for (const group of byKey.values()) {
+    const first = group[0];
+    const last = group[group.length - 1];
+    summary.push({
+      host: first.host,
+      task: first.task,
+      runs: group.length,
+      perRun: group,
+      a: {
+        totalTokens: median(group.map((g) => g.a.totalTokens)),
+        inputTokens: median(group.map((g) => g.a.inputTokens)),
+        outputTokens: median(group.map((g) => g.a.outputTokens)),
+        sec: medianFloat(group.map((g) => g.a.sec)),
+        passCount: group.filter((g) => g.a.ok).length,
+        ok: group.every((g) => g.a.ok),
+        status: last.a.status,
+        finalText: last.a.finalText,
+      },
+      b: {
+        totalTokens: median(group.map((g) => g.b.totalTokens)),
+        inputTokens: median(group.map((g) => g.b.inputTokens)),
+        outputTokens: median(group.map((g) => g.b.outputTokens)),
+        sec: medianFloat(group.map((g) => g.b.sec)),
+        trimCalls: median(group.map((g) => g.b.trimCalls)),
+        refIdCalls: median(group.map((g) => g.b.refIdCalls || 0)),
+        trimToolSeq: last.b.trimToolSeq || [],
+        passCount: group.filter((g) => g.b.ok).length,
+        ok: group.every((g) => g.b.ok),
+        status: last.b.status,
+        finalText: last.b.finalText,
+      },
+    });
+  }
+  return summary;
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const hostIdx = args.indexOf('--host');
@@ -281,9 +373,13 @@ async function main() {
   const wantedIds = tasksIdx !== -1 && args[tasksIdx + 1]
     ? new Set(args[tasksIdx + 1].split(',').map((s) => s.trim().toLowerCase()))
     : new Set(['pdf', 'xlsx', 'log']);
+  const runsIdx = args.indexOf('--runs');
+  const numRuns = runsIdx !== -1 && args[runsIdx + 1] ? Math.max(1, parseInt(args[runsIdx + 1], 10) || 1) : 1;
 
   const selectedTasks = TASKS.filter((t) => wantedIds.has(t.id));
-  if (selectedTasks.length === 0) throw new Error('No valid tasks selected. Use --tasks pdf,xlsx,log');
+  if (selectedTasks.length === 0) {
+    throw new Error('No valid tasks selected. Use --tasks pdf,xlsx,log,log-large-quote,log-large-tb');
+  }
 
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'trim-live-ab-'));
   const workDir = path.join(tmpRoot, 'workspace');
@@ -293,44 +389,64 @@ async function main() {
     fs.writeFileSync(path.join(workDir, 'policy-manual.pdf'), buildBenchmarkPdf());
     fs.writeFileSync(path.join(workDir, 'q4-financials.xlsx'), buildBenchmarkXlsx());
     fs.writeFileSync(path.join(workDir, 'pytest-ci.log'), buildBenchmarkPytestLog(), 'utf8');
+    fs.writeFileSync(path.join(workDir, 'pytest-ci-large.log'), buildBenchmarkLargePytestLog(), 'utf8');
 
-    const allRows = [];
-    if (hostArg === 'all' || hostArg === 'codex') {
-      const codexBin = resolveBin('codex');
-      if (codexBin) {
-        allRows.push(...(await runCodexSuite(codexBin, workDir, selectedTasks, tmpRoot)));
-      } else {
-        console.log('[Codex] CLI not found in PATH — skipping.');
+    const rawRows = [];
+    for (let run = 1; run <= numRuns; run++) {
+      if (numRuns > 1) console.log(`\n========== RUN ${run} / ${numRuns} ==========`);
+      if (hostArg === 'all' || hostArg === 'codex') {
+        const codexBin = resolveBin('codex');
+        if (codexBin) {
+          rawRows.push(...(await runCodexSuite(codexBin, workDir, selectedTasks, tmpRoot)));
+        } else {
+          console.log('[Codex] CLI not found in PATH — skipping.');
+        }
+      }
+      if (hostArg === 'all' || hostArg === 'agy') {
+        const agyBin = resolveBin('agy');
+        if (agyBin) {
+          rawRows.push(...(await runAgySuite(agyBin, workDir, selectedTasks)));
+        } else {
+          console.log('[Antigravity] agy CLI not found in PATH — skipping.');
+        }
       }
     }
-    if (hostArg === 'all' || hostArg === 'agy') {
-      const agyBin = resolveBin('agy');
-      if (agyBin) {
-        allRows.push(...(await runAgySuite(agyBin, workDir, selectedTasks)));
-      } else {
-        console.log('[Antigravity] agy CLI not found in PATH — skipping.');
-      }
-    }
 
+    const allRows = aggregateRuns(rawRows);
+    const runNote = numRuns > 1 ? ` (median of ${numRuns} runs)` : '';
     const lines = [
-      `# Live Real-API A/B Token Benchmark (${new Date().toISOString()})`,
+      `# Live Real-API A/B Token Benchmark${runNote} (${new Date().toISOString()})`,
       '',
-      '| Host | Task | Baseline Total Tok (in/out) | TRIM Total Tok (in/out) | Real Delta | Time (A → B) | TRIM Calls | Accuracy (A / B) |',
+      '| Host | Task | Baseline Total Tok (in/out) | TRIM Total Tok (in/out) | Real Delta | Time (A → B) | TRIM Calls (refId) | Accuracy (A / B) |',
       '|---|---|---:|---:|---:|---:|---:|---:|',
     ];
     for (const r of allRows) {
+      const accA = numRuns > 1 ? `${r.a.passCount}/${r.runs}` : (r.a.ok ? 'PASS' : 'FAIL');
+      const accB = numRuns > 1 ? `${r.b.passCount}/${r.runs}` : (r.b.ok ? 'PASS' : 'FAIL');
       lines.push(
-        `| ${r.host} | ${r.task} | ${r.a.totalTokens.toLocaleString()} (${r.a.inputTokens.toLocaleString()}/${r.a.outputTokens.toLocaleString()}) | ${r.b.totalTokens.toLocaleString()} (${r.b.inputTokens.toLocaleString()}/${r.b.outputTokens.toLocaleString()}) | **${formatPct(r.a.totalTokens, r.b.totalTokens)}** | ${r.a.sec}s → ${r.b.sec}s | ${r.b.trimCalls} | ${r.a.ok ? 'PASS' : 'FAIL'} / ${r.b.ok ? 'PASS' : 'FAIL'} |`
+        `| ${r.host} | ${r.task} | ${r.a.totalTokens.toLocaleString()} (${r.a.inputTokens.toLocaleString()}/${r.a.outputTokens.toLocaleString()}) | ${r.b.totalTokens.toLocaleString()} (${r.b.inputTokens.toLocaleString()}/${r.b.outputTokens.toLocaleString()}) | **${formatPct(r.a.totalTokens, r.b.totalTokens)}** | ${r.a.sec}s → ${r.b.sec}s | ${r.b.trimCalls} (${r.b.refIdCalls}) | ${accA} / ${accB} |`
       );
     }
 
-    lines.push('', '## Response Snippets (for accuracy inspection)', '');
+    lines.push('', '## Tool Call Sequences & Per-Run Breakdown', '');
+    for (const r of allRows) {
+      lines.push(`### ${r.host} — ${r.task}`);
+      r.perRun.forEach((g, idx) => {
+        const seq = (g.b.trimToolSeq && g.b.trimToolSeq.length) ? g.b.trimToolSeq.join(' -> ') : '(none)';
+        lines.push(
+          `- Run ${idx + 1}: A=${g.a.totalTokens.toLocaleString()} tok (${g.a.sec}s, ${g.a.ok ? 'PASS' : 'FAIL'}) | B=${g.b.totalTokens.toLocaleString()} tok (${g.b.sec}s, ${g.b.ok ? 'PASS' : 'FAIL'}, calls=${g.b.trimCalls}, refId=${g.b.refIdCalls || 0}, seq=\`${seq}\`)`
+        );
+      });
+      lines.push('');
+    }
+
+    lines.push('## Response Snippets (last run, for accuracy inspection)', '');
     const clip = (txt) => String(txt || '(empty)').replace(/\r\n/g, '\n').trim().slice(0, 600);
     for (const r of allRows) {
       lines.push(`### ${r.host} — ${r.task}`);
       lines.push(`- **A (Baseline, status=${r.a.status}, ${r.a.ok ? 'PASS' : 'FAIL'}):**`);
       lines.push('```text', clip(r.a.finalText), '```');
-      lines.push(`- **B (TRIM, calls=${r.b.trimCalls}, status=${r.b.status}, ${r.b.ok ? 'PASS' : 'FAIL'}):**`);
+      lines.push(`- **B (TRIM, calls=${r.b.trimCalls}, refId=${r.b.refIdCalls}, status=${r.b.status}, ${r.b.ok ? 'PASS' : 'FAIL'}):**`);
       lines.push('```text', clip(r.b.finalText), '```', '');
     }
 
