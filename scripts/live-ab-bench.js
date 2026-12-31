@@ -139,6 +139,7 @@ function parseAgyJsonl(stdout) {
   let trimCalls = 0;
   let finalText = '';
 
+  let deltaText = '';
   for (const rawLine of stdout.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line.startsWith('{')) continue;
@@ -146,13 +147,16 @@ function parseAgyJsonl(stdout) {
     try { ev = JSON.parse(line); } catch { continue; }
     if (ev.event === 'step_update' && ev.step_update) {
       const s = ev.step_update;
+      if (s.step_type === 'agent_response' && typeof s.text_delta === 'string') {
+        deltaText += s.text_delta;
+      }
       const serialized = JSON.stringify(s);
       if (s.state === 'DONE' && /trim_(?:search_files|read_excerpt|compress_log|budget_check|checkpoint|dashboard)/.test(serialized)) {
         trimCalls += 1;
       }
     }
     if (ev.event === 'result' && ev.result) {
-      finalText = String(ev.result.response || '');
+      finalText = String(ev.result.response || '') || deltaText;
       const u = ev.result.usage || {};
       inputTokens = Number(u.input_tokens || 0);
       cacheReadTokens = Number(u.cache_read_tokens || 0);
@@ -161,6 +165,7 @@ function parseAgyJsonl(stdout) {
       totalTokens = Number(u.total_tokens || (inputTokens + outputTokens));
     }
   }
+  if (!finalText && deltaText) finalText = deltaText;
   return { inputTokens, cachedInputTokens: cacheReadTokens, outputTokens, thinkingTokens, totalTokens, trimCalls, finalText };
 }
 
@@ -228,7 +233,7 @@ async function runAgySuite(agyBin, workDir, selectedTasks) {
       console.log(`\n[Antigravity] Running task "${task.id}" — A (Baseline, trim-mcp disabled)...`);
       const aProc = await runProcess(
         agyBin,
-        ['--output-format', 'stream-json', '--disable-slash-commands', '--print', task.prompt],
+        ['--output-format', 'stream-json', '--disable-slash-commands', '--dangerously-skip-permissions', '--print', task.prompt],
         { cwd: workDir }
       );
       const a = parseAgyJsonl(aProc.stdout);
@@ -243,7 +248,7 @@ async function runAgySuite(agyBin, workDir, selectedTasks) {
       console.log(`[Antigravity] Running task "${task.id}" — B (TRIM plugin enabled)...`);
       const bProc = await runProcess(
         agyBin,
-        ['--output-format', 'stream-json', '--disable-slash-commands', '--print', task.prompt],
+        ['--output-format', 'stream-json', '--disable-slash-commands', '--dangerously-skip-permissions', '--print', task.prompt],
         { cwd: workDir }
       );
       const b = parseAgyJsonl(bProc.stdout);
