@@ -3532,14 +3532,26 @@ function tryCompressEslintOutput(rawInput, maxLines = 80) {
  * and failure reasons, collapses verbose PASSED lines and full tracebacks behind exact `raw Lstart-Lend`
  * spans for verbatim `refId` recovery, and cross-checks counts against pytest's final summary line.
  */
-function extractPytestReason(blockLines) {
+function extractPytestReason(blockLines, blockBodyStartLine = 0) {
   const eLines = [];
   let location = null;
   let locReason = null;
-  for (const raw of blockLines) {
+  let failingLine = null;
+  let failingRawLine = 0;
+  for (let idx = 0; idx < blockLines.length; idx++) {
+    const raw = blockLines[idx];
     const em = raw.match(/^E\s+(.+)$/);
     if (em) {
       eLines.push(em[1].trim());
+      continue;
+    }
+    const gm = raw.match(/^>\s+(.+)$/);
+    if (gm) {
+      const code = gm[1].trim();
+      if (code) {
+        failingLine = code.length > 160 ? `${code.slice(0, 157)}...` : code;
+        failingRawLine = blockBodyStartLine > 0 ? blockBodyStartLine + idx : 0;
+      }
       continue;
     }
     const lm = raw.match(/^([^\s:]+\.py):(\d+):\s*(\S.*)$/);
@@ -3564,7 +3576,7 @@ function extractPytestReason(blockLines) {
     const fallback = blockLines.find((l) => /(?:Error|Exception|AssertionError|FAILED|ImportError|SyntaxError):/i.test(l));
     if (fallback) reason = fallback.trim();
   }
-  return { reason: reason || '(see traceback via refId)', location };
+  return { reason: reason || '(see traceback via refId)', location, failingLine, failingRawLine };
 }
 
 function tryCompressPytestOutput(rawInput, maxLines = 80) {
@@ -3669,7 +3681,7 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
       end -= 1;
     }
     const blockBody = lines.slice(currentBlock.rawStartLine, end);
-    const { reason, location } = extractPytestReason(blockBody);
+    const { reason, location, failingLine, failingRawLine } = extractPytestReason(blockBody, currentBlock.rawStartLine + 1);
     const title = currentBlock.title;
     if (currentBlock.section === 'ERRORS') {
       const isCollection = /^ERROR\s+collecting\s+/i.test(title);
@@ -3681,6 +3693,8 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
         rawTitle: title,
         location,
         reason,
+        failingLine,
+        failingRawLine,
         rawStartLine: currentBlock.rawStartLine,
         rawEndLine: Math.max(currentBlock.rawStartLine, end),
       });
@@ -3689,6 +3703,8 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
         name: title,
         location,
         reason,
+        failingLine,
+        failingRawLine,
         rawStartLine: currentBlock.rawStartLine,
         rawEndLine: Math.max(currentBlock.rawStartLine, end),
       });
@@ -3872,18 +3888,24 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
     }
   };
 
+  const formatFailingSource = (item) => {
+    if (!item.failingLine) return '';
+    const lineTag = item.failingRawLine > 0 ? ` (raw L${item.failingRawLine})` : '';
+    return ` | failing line${lineTag}: > ${item.failingLine}`;
+  };
+
   emitGroup('COLLECTION / SETUP ERRORS', errors, (e) => {
     const label = e.nodeId || e.name;
     const loc = e.location ? ` (${e.location})` : '';
     const span = formatRawSpan(e.rawStartLine, e.rawEndLine);
-    return `  [${e.subtype}] ${label}${loc}: ${e.reason} [traceback raw ${span}]`;
+    return `  [${e.subtype}] ${label}${loc}: ${e.reason}${formatFailingSource(e)} [traceback raw ${span}]`;
   });
 
   emitGroup('FAILURES', failures, (f) => {
     const label = f.nodeId || f.name;
     const loc = f.location ? ` (${f.location})` : '';
     const span = formatRawSpan(f.rawStartLine, f.rawEndLine);
-    return `  ${label}${loc}: ${f.reason} [traceback raw ${span}]`;
+    return `  ${label}${loc}: ${f.reason}${formatFailingSource(f)} [traceback raw ${span}]`;
   });
 
   emitGroup('XPASSED', xpassedItems, (x) => {
