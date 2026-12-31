@@ -3891,7 +3891,7 @@ function tryCompressPytestOutput(rawInput, maxLines = 80) {
   const formatFailingSource = (item) => {
     if (!item.failingLine) return '';
     const lineTag = item.failingRawLine > 0 ? ` (raw L${item.failingRawLine})` : '';
-    return ` | failing line${lineTag}: > ${item.failingLine}`;
+    return ` | failing line preview${lineTag}: > ${item.failingLine}`;
   };
 
   emitGroup('COLLECTION / SETUP ERRORS', errors, (e) => {

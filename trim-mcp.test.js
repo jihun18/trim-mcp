@@ -465,7 +465,7 @@ test('MCP stdio server handles all tools, auto-instructions, MCP App UI resource
     });
     const initRes = await waitForId(1);
     assert.equal(initRes.result.serverInfo.name, 'trim-mcp');
-    assert.equal(initRes.result.serverInfo.version, '2.14.5');
+    assert.equal(initRes.result.serverInfo.version, '2.14.6');
     assert.ok(initRes.result.instructions.includes('AUTOMATIC TOKEN SAVING'), 'initialize must return automatic instructions');
     assert.ok(initRes.result.capabilities.resources, 'must advertise resources capability for MCP App');
     assert.ok(initRes.result.capabilities.prompts, 'must advertise prompts capability');
@@ -6540,7 +6540,7 @@ test('XLSX 1900 date system distinguishes serial 59 (1900-02-28), serial 60 (190
   assert.ok(parsed.text.includes('A5=61\tB5=1900-03-01'), `Expected serial 61 -> 1900-03-01:\n${parsed.text}`);
 });
 
-test('pytest summary includes verbatim failing source line with exact raw line number while preserving full traceback refId span', () => {
+test('pytest summary includes failing line preview with exact raw line number while preserving full traceback refId span', () => {
   const { buildBenchmarkLargePytestLog } = require('./scripts/benchmark');
   const raw = buildBenchmarkLargePytestLog();
   const res = compressLogText(raw);
@@ -6548,16 +6548,16 @@ test('pytest summary includes verbatim failing source line with exact raw line n
   assert.equal(res.partialParse, false);
   assert.ok(res.refId, 'expected refId for raw log recovery');
 
-  // 1) Single-frame failure includes exact `>` assertion line and exact 1-based raw line number
-  const singleM = res.text.match(/test_divide_zero[^\n]*\| failing line \(raw L(\d+)\): > assert result == 4 \[traceback raw L(\d+)-L(\d+)\]/);
-  assert.ok(singleM, `Expected failing line + raw L# for test_divide_zero:\n${res.text}`);
+  // 1) Single-frame failure includes exact `>` assertion preview and exact 1-based raw line number
+  const singleM = res.text.match(/test_divide_zero[^\n]*\| failing line preview \(raw L(\d+)\): > assert result == 4 \[traceback raw L(\d+)-L(\d+)\]/);
+  assert.ok(singleM, `Expected failing line preview + raw L# for test_divide_zero:\n${res.text}`);
   const failLineNo = Number(singleM[1]);
   const singleRaw = readCachedLogRange(res.refId, failLineNo, failLineNo);
   assert.ok(singleRaw.text.includes('assert result == 4'), `Expected raw L${failLineNo} to contain assert result == 4:\n${singleRaw.text}`);
 
-  // 2) Multi-frame failure includes deepest failing source line AND full multi-frame refId span
-  const multiM = res.text.match(/test_expired_jwt[^\n]*\| failing line \(raw L(\d+)\): > raise ValueError\('Token expired at 2026-01-01'\) \[traceback raw L(\d+)-L(\d+)\]/);
-  assert.ok(multiM, `Expected failing line + full traceback span for test_expired_jwt:\n${res.text}`);
+  // 2) Multi-frame failure includes deepest failing line preview AND full multi-frame refId span
+  const multiM = res.text.match(/test_expired_jwt[^\n]*\| failing line preview \(raw L(\d+)\): > raise ValueError\('Token expired at 2026-01-01'\) \[traceback raw L(\d+)-L(\d+)\]/);
+  assert.ok(multiM, `Expected failing line preview + full traceback span for test_expired_jwt:\n${res.text}`);
   const tbStart = Number(multiM[2]);
   const tbEnd = Number(multiM[3]);
   const fullTb = readCachedLogRange(res.refId, tbStart, tbEnd);
@@ -6580,7 +6580,7 @@ test('pytest summary includes verbatim failing source line with exact raw line n
     '============================== 1 failed in 0.10s ===============================',
   ].join('\n');
   const longRes = compressLogText(longPytest);
-  const capM = longRes.text.match(/failing line \(raw L6\): > ([^\n]+?) \[traceback raw/);
-  assert.ok(capM, `Expected capped failing line at raw L6:\n${longRes.text}`);
+  const capM = longRes.text.match(/failing line preview \(raw L6\): > ([^\n]+?) \[traceback raw/);
+  assert.ok(capM, `Expected capped failing line preview at raw L6:\n${longRes.text}`);
   assert.ok(capM[1].length <= 160 && capM[1].endsWith('...'), `Expected <=160 chars ending in ..., got len=${capM[1].length}`);
 });

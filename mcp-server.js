@@ -63,7 +63,7 @@ const FALLBACK_PROTOCOL_VERSION = '2025-03-26';
 
 const SERVER_INFO = {
   name: 'trim-mcp',
-  version: '2.14.5',
+  version: '2.14.6',
 };
 
 let lastDashboardAuditDir = null;

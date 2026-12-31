@@ -1,6 +1,6 @@
 <div align="center">
   <img src="assets/trim-mcp-logo.svg" width="72" height="72" alt="TRIM Token Saver Logo" />
-  <h1>trim-mcp (v2.14.5) — 한국어 상세 가이드</h1>
+  <h1>trim-mcp (v2.14.6) — 한국어 상세 가이드</h1>
   <p>
     <a href="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml"><img src="https://github.com/jihun18/trim-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="https://www.npmjs.com/package/trim-mcp"><img src="https://img.shields.io/npm/v/trim-mcp?color=cb3837" alt="npm version" /></a>
@@ -114,10 +114,10 @@
 1. **버전 고정 `npx`로 MCP 서버 직접 실행** — MCP 설정 파일에 바로 등록할 때 사용합니다(`trim-mcp-install` 실행용 아님):
    ```bash
    # OpenAI Codex CLI
-   codex mcp add trim -- npx -y trim-mcp@2.14.5 --profile chatgpt
+   codex mcp add trim -- npx -y trim-mcp@2.14.6 --profile chatgpt
 
    # Claude Code
-   claude mcp add trim -- npx -y trim-mcp@2.14.5 --profile claude
+   claude mcp add trim -- npx -y trim-mcp@2.14.6 --profile claude
    ```
    JSON MCP 설정(`.cursor/mcp.json`, `~/.gemini/settings.json`) 예시:
    ```json
@@ -125,16 +125,16 @@
      "mcpServers": {
        "trim": {
          "command": "npx",
-         "args": ["-y", "trim-mcp@2.14.5", "--profile", "auto"]
+         "args": ["-y", "trim-mcp@2.14.6", "--profile", "auto"]
        }
      }
    }
    ```
-   *(Windows JSON 호스트에서 `.cmd` 심(shim)을 직접 실행하지 못하는 경우 `"command": "cmd"`, `"args": ["/c", "npx", "-y", "trim-mcp@2.14.5", "--profile", "auto"]`를 사용하거나, 아래 전역 설치 방식을 사용하면 설정에 `node` 경로가 직접 기록됩니다. 참고: `npx` 방식은 MCP 서버만 등록하므로 Codex CLI처럼 셸/Python 접근이 열려 있는 환경에서 도구 이름 없이 TRIM을 자동 우선 선택하게 하려면 아래 전역 설치 + `trim-mcp-install`로 규칙 파일까지 함께 등록하는 것을 권장합니다.)*
+   *(Windows JSON 호스트에서 `.cmd` 심(shim)을 직접 실행하지 못하는 경우 `"command": "cmd"`, `"args": ["/c", "npx", "-y", "trim-mcp@2.14.6", "--profile", "auto"]`를 사용하거나, 아래 전역 설치 방식을 사용하면 설정에 `node` 경로가 직접 기록됩니다. 참고: `npx` 방식은 MCP 서버만 등록하므로 Codex CLI처럼 셸/Python 접근이 열려 있는 환경에서 도구 이름 없이 TRIM을 자동 우선 선택하게 하려면 아래 전역 설치 + `trim-mcp-install`로 규칙 파일까지 함께 등록하는 것을 권장합니다.)*
 
 2. **전역 설치 후 통합 설치기(`trim-mcp-install`) 실행 (자동 우선 선택 권장)** — MCP 설정과 자동 사용 규칙(`CLAUDE.md`/`AGENTS.md`/`GEMINI.md`)을 함께 등록할 때 사용합니다:
    ```bash
-   npm install -g trim-mcp@2.14.5
+   npm install -g trim-mcp@2.14.6
    trim-mcp-install --target auto
    ```
    *(주의: `trim-mcp-install`은 반드시 **전역 설치 후** 실행하세요. `npx`로 `trim-mcp-install`을 실행하면 임시 `_npx` 캐시 경로가 호스트 설정 파일에 기록될 수 있습니다.)*
@@ -281,19 +281,19 @@ bash "$HOME/.trim-mcp-src/uninstall.sh" --target auto
 
 ## 8. 벤치마크 및 실사용 검증 결과
 
-### 로컬 스크립트 벤치마크 (`v2.14.5`, `npm run bench`)
+### 로컬 스크립트 벤치마크 (`v2.14.6`, `npm run bench`)
 
 30페이지 PDF `p.23` 근거 + `p.30` 스캔 경고, 599줄 TS 모듈 `symbol`, 160줄 `pytest` 실패 로그 + `refId` 복원, **18슬라이드 PPTX `Slide 12` 표·발표자 메모 + `Slide 18` 이미지 경고**, **2시트 XLSX `Sales!A140:D145` + `36:00:00` 경과 시간**을 대상으로 `initialize.instructions`와 6개 도구 스키마 비용까지 **모두 포함**해 측정했습니다. (세부 내용: [docs/BENCHMARK.md](docs/BENCHMARK.md))
 
 | 5종 작업 세션 (`claude` 프로파일, 스크립트 경로) | 정답·인용·경고 정확도 | 호출 수 | `filePath` 로그 경로 `[est.]` | 인라인 `text` 로그 1턴 경로 `[est.]` *(원문 인자 포함)* |
 |---|---:|---:|---:|---:|
 | **전체 텍스트 전달 기준** *(PDF·PPTX·XLSX·TS 전체 + 로그 원문 가정)* | 5/5 통과 | — | 37,649 tok | 37,649 tok |
-| **TRIM `v2.10.0` 다단계 경로** (`search`→`excerpt`→`range`, `outline`→`range`, `compress`→`refId`) | 5/5 통과 | 13회 | 6,632 tok *(-82%)* | 10,483 tok *(-72%)* |
-| **TRIM `v2.14.5` 직접 이동 경로** (`search`→`page`/`slide`/`cellRange`, `symbol`, `filePath`→`refId`) | **5/5 통과** | **9회** | **4,225 tok (원본 대비 -89% · 다단계 대비 -36%)** | **8,076 tok (-79%)** |
+| **TRIM `v2.10.0` 다단계 경로** (`search`→`excerpt`→`range`, `outline`→`range`, `compress`→`refId`) | 5/5 통과 | 13회 | 6,663 tok *(-82%)* | 10,515 tok *(-72%)* |
+| **TRIM `v2.14.6` 직접 이동 경로** (`search`→`page`/`slide`/`cellRange`, `symbol`, `filePath`→`refId`) | **5/5 통과** | **9회** | **4,256 tok (원본 대비 -89% · 다단계 대비 -36%)** | **8,108 tok (-78%)** |
 
-### 실제 호스트 실사용 검증 (도구 이름 미언급 자연어 질문)
+### 실제 호스트 실사용 검증 및 실측 API A/B (도구 이름 미언급 자연어 질문)
 
-- **OpenAI Codex (`v2.12.0`, Windows)**: 150줄 `pytest` 실패 로그(`7,008자`)에서 **셸 원문 읽기 0회 → `trim_compress_log(filePath)` 1회(`339자`) → `refId` 원문 복원 1회(`765자`)**, 총 전달 문자 **`7,008자 → 1,104자 (-84%)`**, 응답 시간 **`22초 → 16초`**, 실패·오류 건수 및 traceback 줄 번호 100% 일치
+- **실측 API A/B (`scripts/live-ab-bench.js`, Windows — Codex CLI & Antigravity CLI)**: 양쪽 모두 성공한 PDF·XLSX 작업에서 실제 제공자 과금 API 토큰이 **18~46% 감소**(Codex PDF `-46%`, Codex XLSX `-18%`, Antigravity PDF `-28%`)했고, Antigravity XLSX는 **Baseline 실패 → TRIM 성공**으로 개선됐습니다. 반면 셸이 열린 CLI에서 `pytest` 원문 인용을 요구한 로그(160줄·1,750줄, 3회 중앙값)에서는 `refId` 재조회 턴이 더해져 API 토큰이 **16~40% 증가**했습니다. 세부 표와 측정 범위는 [docs/BENCHMARK.md](docs/BENCHMARK.md#3-live-real-api-ab-measurements-scriptslive-ab-benchjs-windows)를 참고하세요.
 - **OpenAI Codex (전역 설치 + `AGENTS.md`, Windows)**: 실제 한국어 Excel 업무 파일에서 도구 이름 없이 질문했을 때 `trim_read_excerpt`를 자동 선택해 여러 시트의 근거 셀 범위를 인용하고 원문 날짜 오타를 그대로 식별했습니다. *(별도 `AGENTS.md` 없이 `npx`로만 등록한 격리 `CODEX_HOME`에서는 셸/Python 접근이 열려 있을 때 PowerShell·`openpyxl`로 폴백해, 셸 호스트에서는 `trim-mcp-install` + `AGENTS.md` 경로를 권장합니다.)*
 - **Claude Desktop (무료 플랜, `.mcpb` `v2.14.2`, Windows)**: 한 세션에서 3종 자연어 작업(혼합 PDF·PPTX·XLSX 근거 + 스캔/이미지 경고, TS `reconcileInvoice` 심볼 읽기, 150줄 `pytest` 로그 원문 복원)을 모두 TRIM 자동 호출로 완료하고 정확히 인용(`p.23` + `p.30` 스캔 경고, `Slide 2` 표·발표자 메모 + `Slide 3` 이미지 경고, `매출!B10`/`C10`·`운영시간!B2` `36:00:00`, 238~250행 심볼, traceback 원문), 인라인 대시보드 기준 **원본 약 `36.4K` → 총 전송 약 `6,972` 추정 토큰 (`-81%`, 5.2배 압축)** 기록 *(단일 세션 로컬 추정치이며 API 실제 과금과 별개)*
 
