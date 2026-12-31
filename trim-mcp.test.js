@@ -6615,3 +6615,53 @@ test('pytest summary includes verbatim ANSI-stripped > and E failure lines (inde
   assert.ok(capM, `Expected capped failing line preview at raw L6:\n${longRes.text}`);
   assert.ok(capM[1].length <= 160 && capM[1].endsWith('...'), `Expected <=160 chars ending in ..., got len=${capM[1].length}`);
 });
+
+test('pytest opt-in includeTracebacks returns full verbatim tracebacks within 4000-char budget and falls back to refId when exceeded', () => {
+  const { buildBenchmarkLargePytestLog } = require('./scripts/benchmark');
+  const raw = buildBenchmarkLargePytestLog();
+
+  // 1) Default (opt-in off): does not include full tracebacks
+  const defRes = compressLogText(raw);
+  assert.equal(defRes.verbatimTracebacksIncluded, 0);
+  assert.ok(!defRes.text.includes('[verbatim full traceback'), defRes.text);
+
+  // 2) includeTracebacks: true returns full multi-frame traceback verbatim on first call
+  const tbRes = compressLogText(raw, 80, { includeTracebacks: true });
+  assert.equal(tbRes.verbatimTracebacksIncluded, 3);
+  assert.ok(tbRes.text.includes('[verbatim full traceback, raw L1726-L1743, ANSI-stripped, indentation & trailing spaces preserved]:'), tbRes.text);
+  assert.ok(tbRes.text.includes('verify_token(token)') && tbRes.text.includes('decode_claims(token)') && tbRes.text.includes('src/auth/jwt_validator.py:92: ValueError'), tbRes.text);
+  assert.ok(tbRes.text.includes('no refId re-read needed for included spans'), tbRes.text);
+
+  // 3) Oversized traceback (>4000 chars) falls back cleanly to refId without dropping sibling failures
+  const bigLines = [
+    '============================= test session starts ==============================',
+    '=================================== FAILURES ===================================',
+    '_______________________________ test_huge_tb ___________________________________',
+    '',
+    '    def test_huge_tb():',
+  ];
+  for (let i = 0; i < 60; i++) {
+    bigLines.push(`        frame_${i} = "${'a'.repeat(80)}"`);
+  }
+  bigLines.push(
+    '>       assert False',
+    'E       AssertionError',
+    '',
+    'tests/test_big.py:65: AssertionError',
+    '_______________________________ test_small_sibling _____________________________',
+    '',
+    '    def test_small_sibling():',
+    '>       assert 1 == 2',
+    'E       assert 1 == 2',
+    '',
+    'tests/test_big.py:70: AssertionError',
+    '=========================== short test summary info ============================',
+    'FAILED tests/test_big.py::test_huge_tb - AssertionError',
+    'FAILED tests/test_big.py::test_small_sibling - assert 1 == 2',
+    '============================== 2 failed in 0.20s ==============================='
+  );
+  const bigRes = compressLogText(bigLines.join('\n'), 80, { includeTracebacks: true });
+  assert.equal(bigRes.verbatimTracebacksIncluded, 1, 'Huge traceback should be skipped while small sibling fits');
+  assert.ok(bigRes.text.includes('test_huge_tb') && bigRes.text.includes('test_small_sibling'), bigRes.text);
+  assert.ok(bigRes.text.includes('exceeded 4000-char/line budget; use refId'), bigRes.text);
+});

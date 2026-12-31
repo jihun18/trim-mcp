@@ -262,6 +262,10 @@ function buildToolsForProfile(profile) {
             type: 'boolean',
             description: 'Include verbatim ANSI-stripped pytest > and E failure lines (default true for <=5 failures within 1200 chars).',
           },
+          includeTracebacks: {
+            type: 'boolean',
+            description: 'Set true when user asks for full pytest traceback(s) to return verbatim tracebacks on first call within 4000 chars (default false; otherwise use refId).',
+          },
         },
       },
     },
@@ -669,6 +673,9 @@ function handleRequest(req) {
           const compressOpts = {};
           if (args.includeFailureLines !== undefined) {
             compressOpts.includeFailureLines = Boolean(args.includeFailureLines);
+          }
+          if (args.includeTracebacks !== undefined) {
+            compressOpts.includeTracebacks = Boolean(args.includeTracebacks);
           }
           const res = hasFilePath
             ? compressLogFile(args.filePath, maxLines, { allowedRoots: cliAllowedRoots, ...compressOpts })

@@ -3913,12 +3913,17 @@ function tryCompressPytestOutput(rawInput, maxLines = 80, options = {}) {
   }
 
   const VERBATIM_CHAR_BUDGET = 1200;
+  const TRACEBACK_CHAR_BUDGET = 4000;
+  const shouldIncludeTracebacks = Boolean(options && options.includeTracebacks === true);
   const optInclude = options && options.includeFailureLines;
   const shouldIncludeVerbatim =
     optInclude === true || (optInclude !== false && (failures.length + errors.length) <= 5);
   let verbatimBudgetUsed = 0;
   let verbatimIncludedCount = 0;
   let verbatimOmittedForBudget = false;
+  let tbBudgetUsed = 0;
+  let tbIncludedCount = 0;
+  let tbOmittedForBudget = false;
 
   const omittedItems = [];
   const emitGroup = (title, items, formatItem) => {
@@ -3935,7 +3940,7 @@ function tryCompressPytestOutput(rawInput, maxLines = 80, options = {}) {
         omittedItems.push(...items.slice(k));
         break;
       }
-      const formatted = formatItem(items[k], slotsLeft);
+      const formatted = formatItem(items[k], slotsLeft, remaining);
       if (Array.isArray(formatted)) {
         outLines.push(...formatted);
       } else {
@@ -3950,13 +3955,30 @@ function tryCompressPytestOutput(rawInput, maxLines = 80, options = {}) {
     return ` | failing line preview${lineTag}: > ${item.failingLine}`;
   };
 
-  const formatItemWithVerbatim = (headerBase, item, slotsLeft) => {
+  const formatItemWithVerbatim = (headerBase, item, slotsLeft, remaining = 1) => {
     const span = formatRawSpan(item.rawStartLine, item.rawEndLine);
+    const reserveSiblings = Math.max(0, remaining - 1);
+    if (shouldIncludeTracebacks && item.rawStartLine > 0 && item.rawEndLine >= item.rawStartLine) {
+      const tbLines = lines.slice(item.rawStartLine - 1, item.rawEndLine);
+      const tbChars = tbLines.reduce((sum, l) => sum + l.length + 1, 0);
+      const neededLines = 2 + tbLines.length;
+      const reserveForNote = tbIncludedCount === 0 && verbatimIncludedCount === 0 ? 1 : 0;
+      if (tbBudgetUsed + tbChars <= TRACEBACK_CHAR_BUDGET && neededLines + reserveForNote + reserveSiblings <= slotsLeft) {
+        tbBudgetUsed += tbChars;
+        tbIncludedCount += 1;
+        return [
+          `${headerBase} [traceback raw ${span}]`,
+          `  [verbatim full traceback, raw ${span}, ANSI-stripped, indentation & trailing spaces preserved]:`,
+          ...tbLines,
+        ];
+      }
+      tbOmittedForBudget = true;
+    }
     if (shouldIncludeVerbatim && Array.isArray(item.verbatimLines) && item.verbatimLines.length > 0) {
       const blockChars = item.verbatimLines.reduce((sum, l) => sum + l.length + 1, 0);
       const neededLines = 2 + item.verbatimLines.length; // header + raw-line label + verbatim lines
-      const reserveForNote = verbatimIncludedCount === 0 ? 1 : 0;
-      if (verbatimBudgetUsed + blockChars <= VERBATIM_CHAR_BUDGET && neededLines + reserveForNote <= slotsLeft) {
+      const reserveForNote = tbIncludedCount === 0 && verbatimIncludedCount === 0 ? 1 : 0;
+      if (verbatimBudgetUsed + blockChars <= VERBATIM_CHAR_BUDGET && neededLines + reserveForNote + reserveSiblings <= slotsLeft) {
         verbatimBudgetUsed += blockChars;
         verbatimIncludedCount += 1;
         const vSpan = formatRawSpan(item.verbatimStartLine, item.verbatimEndLine);
@@ -3971,16 +3993,16 @@ function tryCompressPytestOutput(rawInput, maxLines = 80, options = {}) {
     return `${headerBase}${formatFailingSource(item)} [traceback raw ${span}]`;
   };
 
-  emitGroup('COLLECTION / SETUP ERRORS', errors, (e, slotsLeft) => {
+  emitGroup('COLLECTION / SETUP ERRORS', errors, (e, slotsLeft, remaining) => {
     const label = e.nodeId || e.name;
     const loc = e.location ? ` (${e.location})` : '';
-    return formatItemWithVerbatim(`  [${e.subtype}] ${label}${loc}: ${e.reason}`, e, slotsLeft);
+    return formatItemWithVerbatim(`  [${e.subtype}] ${label}${loc}: ${e.reason}`, e, slotsLeft, remaining);
   });
 
-  emitGroup('FAILURES', failures, (f, slotsLeft) => {
+  emitGroup('FAILURES', failures, (f, slotsLeft, remaining) => {
     const label = f.nodeId || f.name;
     const loc = f.location ? ` (${f.location})` : '';
-    return formatItemWithVerbatim(`  ${label}${loc}: ${f.reason}`, f, slotsLeft);
+    return formatItemWithVerbatim(`  ${label}${loc}: ${f.reason}`, f, slotsLeft, remaining);
   });
 
   emitGroup('XPASSED', xpassedItems, (x) => {
@@ -3993,7 +4015,12 @@ function tryCompressPytestOutput(rawInput, maxLines = 80, options = {}) {
     outLines.push(`... [${omittedItems.length} more pytest failures/errors omitted, raw ${formatRawSpans(omRanges, lines)}] ...`);
   }
 
-  if (verbatimIncludedCount > 0 && outLines.length < effectiveLimit) {
+  if (tbIncludedCount > 0 && outLines.length < effectiveLimit) {
+    const budgetSuffix = tbOmittedForBudget ? ' (additional tracebacks exceeded 4000-char/line budget; use refId for those)' : '';
+    outLines.push(
+      `Note: full ANSI-stripped tracebacks are already included verbatim above (indentation & trailing spaces preserved); no refId re-read needed for included spans unless raw ANSI escape codes or outside lines are required.${budgetSuffix}`
+    );
+  } else if (verbatimIncludedCount > 0 && outLines.length < effectiveLimit) {
     const budgetSuffix = verbatimOmittedForBudget ? ' (additional blocks exceeded 1200-char budget; use refId)' : '';
     outLines.push(
       `Note: exact ANSI-stripped failing > and E lines are already included verbatim above (indentation & trailing spaces preserved); use refId only for full multi-frame traceback or surrounding context.${budgetSuffix}`
@@ -4023,6 +4050,7 @@ function tryCompressPytestOutput(rawInput, maxLines = 80, options = {}) {
     reportedErrorCount: reportedErrors,
     partialParse: countMismatch,
     verbatimFailureLinesIncluded: verbatimIncludedCount,
+    verbatimTracebacksIncluded: tbIncludedCount,
     savedPct,
     mode: 'cli-pytest',
   };
